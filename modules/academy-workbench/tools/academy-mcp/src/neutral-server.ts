@@ -53,8 +53,14 @@ const sha=(x:any)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 // The bound of one upstream tool call: the SDK's default of 60 s unless the
 // launch sets ACADEMY_MCP_UPSTREAM_TIMEOUT_MS (1000 to 600000).
 const upstreamTimeoutMs=(value=>value!==undefined&&/^[1-9][0-9]{3,5}$/.test(value)&&Number(value)<=600000?Number(value):60000)(process.env.ACADEMY_MCP_UPSTREAM_TIMEOUT_MS);
+// The tools that drive the PC executor (specs/academy-mcp/tool-surface.md R15): one call
+// runs several items of up to 300 s each on the user's PC, so the bridge bounds it by at
+// least 600 s; the executor's own bounds stay.
+const PC_EXECUTOR_TOOLS:ReadonlySet<string>=new Set(['academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_clinic_paper_save']);
+const pcExecutorTimeoutMs=600000;
+const upstreamCallTimeoutMs=(name:string)=>PC_EXECUTOR_TOOLS.has(name)?Math.max(upstreamTimeoutMs,pcExecutorTimeoutMs):upstreamTimeoutMs;
 class BoundedClient extends Client {
- override callTool(params:Parameters<Client['callTool']>[0],options?:Parameters<Client['callTool']>[1]){return super.callTool(params,{timeout:upstreamTimeoutMs,...options});}
+ override callTool(params:Parameters<Client['callTool']>[0],options?:Parameters<Client['callTool']>[1]){return super.callTool(params,{timeout:upstreamCallTimeoutMs(params.name),...options});}
 }
 // Each call starts its endpoint in a new process group and ends the whole
 // group when the call ends, whether it succeeded, failed or timed out

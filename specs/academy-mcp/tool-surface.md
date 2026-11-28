@@ -45,6 +45,10 @@ Writes
 - R13: No tool other than a `*_save` tool sends a request classed write; a `*_review` tool sends only requests classed read. Tests: `tool_surface_r13_no_write_route`, `tool_surface_i1_request_classes`, `tool_surface_i1_resolution_write_forbidden`.
 - R14: The consolidation trims repeated prose of the descriptions but keeps, in the description of each consolidated tool, every Korean trigger keyword of the descriptions of the old tools it replaces (each Hangul term of those descriptions at commit 76d04632) and their step and parameter contracts (the numbered steps, the parameters and their allowed values). Tests: `tool_surface_r6_r7_r14_descriptions`.
 
+Bridge bound
+
+- R15: The bridge bounds one upstream call of a tool that drives the PC executor, `academy_official_report_pdf_get`, `academy_paper_print_pdf_get` or `academy_clinic_paper_save`, by the greater of 600 s and the bound of every other tool (the SDK's 60 s, or `ACADEMY_MCP_UPSTREAM_TIMEOUT_MS` when the launch sets it), which every other tool keeps; the executor's own bounds of [pc-executor.md](pc-executor.md) R4 and [pc-paper-executor.md](pc-paper-executor.md) R2 stay. Tests: `bridge_pc_executor_tools_get_600_s_upstream_bound_and_others_keep_the_default`.
+
 ## Interface
 
 ### Compact `tools[]` JSON
@@ -161,7 +165,8 @@ name, not a tool.
 `bun test (academy-mcp)` of `./check`; it reads `surface.json` and the four skills and drives
 the tools through the bridge over recorded synthetic fixture endpoints
 (`tests/tool-surface-fixture.ts`). Its I1 tests class each LMS request by its named route and
-operation with the `write_forbidden` helper of `tests/network-deny.ts`. `surface.json` is
+operation with the `write_forbidden` helper of `tests/network-deny.ts`. The test of R15 is
+`tests/pc-executor-bound.test.ts`, over the fictional endpoint `tests/pc-bound-upstream-fixture.ts`. `surface.json` is
 built by `bun scripts/build-surface.ts` from `src/consolidated-tools.ts`.
 
 ## Not included
