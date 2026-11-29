@@ -111,7 +111,7 @@ describe('the replay server',()=>{
 
  test('eval_replay_matches_without_purpose_and_request_ref',async()=>{
   const dir=await copy(),log=join(S,'tool-'+copies+'.jsonl');
-  const synthetic={content:[{type:'text',text:JSON.stringify({invented:'purpose'})}],structuredContent:{invented:'purpose'}};
+  const synthetic={content:[{type:'text' as const,text:JSON.stringify({invented:'purpose'})}],structuredContent:{invented:'purpose'}};
   const recordedArgs={view:'study_schedule',filter:{purpose:'nested'},purpose:'a',currentRequestRef:'act-rq-invented-1'};
   await writeFile(join(dir,'000004-academy_lms_schedule_get.json'),JSON.stringify({tool:'academy_lms_schedule_get',arguments:recordedArgs,answer:synthetic,
    observedAt:'2040-01-07T01:00:00.000Z',durationMs:20,answerBytes:Buffer.byteLength(JSON.stringify(synthetic))}),{mode:0o600});
