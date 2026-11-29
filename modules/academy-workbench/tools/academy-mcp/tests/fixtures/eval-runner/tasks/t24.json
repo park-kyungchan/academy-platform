@@ -1,0 +1,24 @@
+{
+ "id": "t24",
+ "pattern": "completion_judgment",
+ "turns": [
+  {
+   "text": "Invented prompt t24: Invented Student"
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_student_resolve",
+   "arguments": {
+    "displayName": "Invented Student"
+   }
+  }
+ ],
+ "edu": [],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t24 pass \"$@\"",
+  "check"
+ ]
+}

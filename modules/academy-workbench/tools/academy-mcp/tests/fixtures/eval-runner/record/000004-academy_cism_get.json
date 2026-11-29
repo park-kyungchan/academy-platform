@@ -1,0 +1,1 @@
+{"tool":"academy_cism_get","arguments":{"date":"2040-01-16","scope":"week"},"answer":{"content":[{"type":"text","text":"{\"status\":\"ok\",\"week\":\"2040-01-16\",\"rows\":[]}"}],"structuredContent":{"status":"ok","week":"2040-01-16","rows":[]}},"observedAt":"2040-01-07T01:00:00.000Z","durationMs":3,"answerBytes":160}
