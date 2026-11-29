@@ -9,6 +9,8 @@ import type {ClinicPaperBackend} from '../src/clinic-write-tools.ts';
 // tests/network-deny.ts, and a request classed write is answered `write_forbidden` (403) while `allowWrite` is false.
 export const STUDENT='77001',COURSE='55001',BOOK='66001',TESTING='88001',TESTING2='88002',PAPER='99101';
 export const NAME_CANARY='Invented Student Canary',COOKIE_CANARY='invented-cookie-canary-4471';
+/** The invented section title (without the name suffix) and apply_date literal of the wrong-note row of a testing number. */
+export const noteSectionText=(testingNo:string)=>'[필수예제] [Invented Book] Section '+testingNo,noteDate=(testingNo:string)=>'01-'+testingNo.slice(-2);
 const ORIGIN='https://dc.gang-a.kr';
 const handlerPage=(name:string,body:string)=>`<html><body>\r\n<script>\r\nfunction ${name}(kind) {\r\n  ${body}\r\n}\r\nfunction other() { return 1; }\r\n</script>\r\n</body></html>`;
 export const bookPage=(body='var n = 1; return n + 1;')=>handlerPage('createBookIncorrectPapers',body);
@@ -62,7 +64,9 @@ export function fixtureLms(){
       const answer=(out:string|Response)=>typeof out==='string'?new Response(out):out;
       if(request.process==='getWrongAnswerNoteResult'){
         if(state.noteAnswer)return answer(state.noteAnswer());
-        return new Response(JSON.stringify({result:'ok',noteResultList:state.noteTestingNos.map(n=>({pri_no:Number(STUDENT),cls_no:state.noteClsNo,testing_no:Number(n),p_no:Number(PAPER),name:NAME_CANARY}))}));
+        // Each row's title ends with ' - <name>' and carries an apply_date, as the live note does, so the review sources are tested (direct-key-lookup.md R15).
+        return new Response(JSON.stringify({result:'ok',noteResultList:state.noteTestingNos.map(n=>({pri_no:Number(STUDENT),cls_no:state.noteClsNo,testing_no:Number(n),p_no:Number(PAPER),name:NAME_CANARY,
+          testing_name:noteSectionText(n)+' - '+NAME_CANARY,apply_date:noteDate(n)}))}));
       }
       if(role==='write')return answer(await state.writeAnswer());
       return answer(state.scoreAnswer());

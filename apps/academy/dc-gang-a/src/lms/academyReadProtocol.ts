@@ -141,6 +141,9 @@ export interface StoredSourceItem {
 export interface StoredSourceRecord {
   sourceTitle: string; studentKey: string; studentName: string; courseKey: string; bookNo: string;
   paperKey: string; attemptKey: string; score: number; items: StoredSourceItem[];
+  /** Present, and null, only when the paper search carried another paper number for this attempt than `paperKey`
+   * (specs/academy-mcp/direct-key-lookup.md R14): the record's paper number is then not tied to one source row. */
+  paperNo?: null;
   sourceDate: {literal:string|null;precision:'month_day'|'unknown';meaning:'source_apply_date_not_exact_grade_time'};
 }
 export interface AcademyReadResult {
@@ -235,7 +238,7 @@ export async function executeAcademyRead(plan:ScopedAcademyReadPlan,environment:
     ?deriveTextbookSectionTitlePattern(wrongRows.map(r=>r.sourceTitle),request.studentName):null;
   const attempts=paperSearch.status==='observed'
     ?mergeTextbookSectionRows(wrongRows,paperSearch.rows,titlePattern)
-    :wrongRows.map(row=>({...row,sources:['wrong_answer_note'] as const}));
+    :wrongRows.map(row=>({...row,sources:['wrong_answer_note'] as const,paperNo:row.paperKey}));
   const records:StoredSourceRecord[]=[];
   for(const title of request.sourceTitles) {
     const matches=attempts.filter(row=>row.sourceTitle===title);
@@ -257,7 +260,8 @@ export async function executeAcademyRead(plan:ScopedAcademyReadPlan,environment:
       scoring:item.scoring_result as 'O'|'X'})).sort((a,b)=>Number(a.originalOrdinal)-Number(b.originalOrdinal));
     const literal=row.sourceDateLiteral;
     records.push({sourceTitle:title,studentKey:request.studentKey,studentName:request.studentName,courseKey:request.courseKey,bookNo:request.bookNo,paperKey,attemptKey,
-      score:detail.score,items,sourceDate:{literal,precision:literal&&/^\d{2}-\d{2}$/.test(literal)?'month_day':'unknown',meaning:'source_apply_date_not_exact_grade_time'}});
+      score:detail.score,items,sourceDate:{literal,precision:literal&&/^\d{2}-\d{2}$/.test(literal)?'month_day':'unknown',meaning:'source_apply_date_not_exact_grade_time'},
+      ...(row.paperNo===null?{paperNo:null}:{})});
   }
   records.sort((a,b)=>a.sourceTitle<b.sourceTitle?-1:a.sourceTitle>b.sourceTitle?1:0);
   return {schemaVersion:1,family:'textbook',status:'observed',records,dailyResults:[],dayRecords:[],observedAt:new Date().toISOString(),coverage:'exact_selected_existing_records_not_whole_book',

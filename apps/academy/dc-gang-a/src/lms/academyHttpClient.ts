@@ -859,7 +859,8 @@ export class AcademyHttpClient {
     const pattern=deriveTextbookSectionTitlePattern(wrongRows.map(r=>r.sourceTitle),request.studentName);
     let paperSearch:{status:'observed';coverage:typeof TEXTBOOK_PAPER_SEARCH_COVERAGE;page:1;sourcePeriod:{from:string|null;to:string|null}|null;matchedRowCount:number}
       |{status:'unavailable'|'no_derivable_section_title_pattern';coverage:typeof TEXTBOOK_PAPER_SEARCH_COVERAGE;matchedRowCount:0};
-    let rows:({sourceTitle:string;paperKey:string;attemptKey:string;fieldNames?:string[];sourceDate:{literal:string|null;meaning:string};sources:readonly string[]})[]=wrongRows.map(r=>({...r,sources:['wrong_answer_note'] as const}));
+    // `paperNo: null` is present only on a row whose paper search row carried another paper number (direct-key-lookup.md R14).
+    let rows:({sourceTitle:string;paperKey:string;attemptKey:string;fieldNames?:string[];sourceDate:{literal:string|null;meaning:string};sources:readonly string[];paperNo?:null})[]=wrongRows.map(r=>({...r,sources:['wrong_answer_note'] as const}));
     if(!pattern){
       paperSearch={status:'no_derivable_section_title_pattern',coverage:TEXTBOOK_PAPER_SEARCH_COVERAGE,matchedRowCount:0};
     }else{
@@ -871,7 +872,7 @@ export class AcademyHttpClient {
         const fieldNamesByAttempt=new Map(wrongRows.map(r=>[r.attemptKey,r.fieldNames] as const));
         rows=merged.map(r=>({sourceTitle:r.sourceTitle,paperKey:r.paperKey,attemptKey:r.attemptKey,
           ...(fieldNamesByAttempt.has(r.attemptKey)?{fieldNames:fieldNamesByAttempt.get(r.attemptKey)!}:{}),
-          sourceDate:{literal:r.sourceDateLiteral,meaning:'source_apply_date_not_exact_grade_time' as const},sources:r.sources}));
+          sourceDate:{literal:r.sourceDateLiteral,meaning:'source_apply_date_not_exact_grade_time' as const},sources:r.sources,...(r.paperNo===null?{paperNo:null}:{})}));
         paperSearch={status:'observed',coverage:TEXTBOOK_PAPER_SEARCH_COVERAGE,page:1,sourcePeriod:paper.sourcePeriod,matchedRowCount:merged.filter(r=>r.sources.includes('student_paper_search')).length};
       }catch(error){
         if(error instanceof Error&&error.message==='textbook_section_title_conflict_for_attempt')throw error;

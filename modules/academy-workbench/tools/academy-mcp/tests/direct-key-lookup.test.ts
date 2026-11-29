@@ -67,7 +67,7 @@ function wire(answers:WireAnswers,reader:HistoricalBindingReader|null=null){
   const backend=new NativeDailyRecordBackend(client as never,admission,credential,null,null,null,null,reader);
   /** The operations after the login exchange, in order. */
   const ops=()=>guard.requests.filter(r=>r.role!=='login'&&!r.route.endsWith(' StudyCourse')).map(r=>r.route.split(' ')[1]);
-  return {guard,backend,service:new DailyRecordService(backend),ops,bodies};
+  return {guard,client,backend,service:new DailyRecordService(backend),ops,bodies};
 }
 const historicalAnswers=(over:WireAnswers={}):WireAnswers=>({getTextBookProgress:progress([liveBook]),getWrongAnswerNoteResult:note([noteRow()]),
   getCourseBookReport:envelope(reportRaw()),getStudyResultSingleTestingSingleUser:body=>single(JSON.parse(body.get('condition')!).testing_no===6002?OTHER_TITLE:TITLE),...over});
@@ -508,5 +508,91 @@ describe('direct-key historical lookup (specs/academy-mcp/direct-key-lookup.md)'
   expect(()=>verifyCourseBookReport(reportRaw({block1:[{'1':REPORT_TITLE,'2':'2040-01-01','3':'2040-03-01','4':'Other Invented'}]}),{studentName:STUDENT,studentKey:KEY,courseKey:COURSE,bookNo:BOOK})).toThrow('historical_key_unverified');
   expect(()=>readCourseBookReportEnvelope(loginPage)).toThrow('authentication_required');
   expect(()=>readCourseBookReportEnvelope('SERVER_RET = OK<BR>not json<END_DATA>')).toThrow('historical_key_unverified');
+ });
+});
+
+// specs/academy-mcp/direct-key-lookup.md R14: testingNo and paperNo on each row of index[] and records[] of
+// academy_textbook_section_results_get and of sections[] of academy_clinic_paper_status_get. The real LMS client over the recorded
+// synthetic LMS; the paper search UserBySearchTestResult is the client's own method, replaced on the instance by invented rows.
+describe('section keys (specs/academy-mcp/direct-key-lookup.md R14)',()=>{
+ const PERFECT='[필수예제] [가우스] 1-3 Invented perfect - '+STUDENT;
+ const liveArchived={courseKey:COURSE,bookNo:BOOK,label:MEMORY_LABEL};
+ const paperRow=(testingName:string,paperKey:string,attemptKey:string)=>({paperKey,attemptKey,titles:{testingName,applyDate:'2040-03-14 10:00:00'}});
+ const detailOf=(titles:Record<number,string>)=>(body:URLSearchParams)=>single(titles[JSON.parse(body.get('condition')!).testing_no as number]!);
+ /** A live book (getTextBookProgress holds it) whose note holds TITLE (6001/5001) and whose paper search answers `paper`. */
+ function liveWire(paper:ReturnType<typeof paperRow>[]){
+  const w=wire({getTextBookProgress:progress([liveArchived]),getWrongAnswerNoteResult:note([noteRow()]),
+   getStudyResultSingleTestingSingleUser:detailOf({6001:TITLE,6003:PERFECT})});
+  (w.client as unknown as {searchStudentPaperMetadata:()=>Promise<unknown>}).searchStudentPaperMetadata=async()=>({rows:paper,sourcePeriod:{from:'2040-01-01',to:'2040-03-31'}});
+  return w;
+ }
+ const keysOf=(rows:{sourceTitle:string;testingNo:unknown;paperNo:unknown}[])=>rows.map(({sourceTitle,testingNo,paperNo})=>({sourceTitle,testingNo,paperNo}));
+ const liveKeys={...request,...explicitKeys};
+
+ test('section_keys_rows_carry_attempt_and_paper_keys',async()=>{
+  // The live index: the wrong-note row joined with its paper-search row (the same paper number) and an all-correct paper-only row.
+  const live=liveWire([paperRow(TITLE,'5001','6001'),paperRow(PERFECT,'5003','6003')]);
+  const index=await live.service.textbookSectionsByName(liveKeys) as any;
+  expect(index).toMatchObject({status:'observed',indexBasis:'wrong_answer_note_plus_student_paper_search'});
+  expect(index.bindingSource).toBeUndefined();
+  expect(keysOf(index.index)).toEqual([{sourceTitle:TITLE,testingNo:'6001',paperNo:'5001'},{sourceTitle:PERFECT,testingNo:'6003',paperNo:'5003'}]);
+  expect(index.index.map((r:any)=>r.sources)).toEqual([['wrong_answer_note','student_paper_search'],['student_paper_search']]);
+  // The live records, full and compact, carry the keys of the attempt each was read from.
+  const records=await live.service.textbookSectionsByName({...liveKeys,sourceTitles:[TITLE,PERFECT]}) as any;
+  expect(keysOf(records.records)).toEqual([{sourceTitle:TITLE,testingNo:'6001',paperNo:'5001'},{sourceTitle:PERFECT,testingNo:'6003',paperNo:'5003'}]);
+  const compact=await live.service.textbookSectionsByName({...liveKeys,sourceTitles:[PERFECT],view:'compact'}) as any;
+  expect(compact.records).toEqual([expect.objectContaining({sourceTitle:PERFECT,testingNo:'6003',paperNo:'5003',score:50})]);
+  expect(compact.records[0].items).toBeUndefined();
+  // The clinic candidates: the index rows and the graded rows.
+  const clinicIndex=await live.service.clinicPaperStatus(request) as any;
+  expect(clinicIndex).toMatchObject({status:'observed'});
+  expect(keysOf(clinicIndex.sections)).toEqual([{sourceTitle:TITLE,testingNo:'6001',paperNo:'5001'},{sourceTitle:PERFECT,testingNo:'6003',paperNo:'5003'}]);
+  const clinicGraded=await live.service.clinicPaperStatus({...request,sourceTitles:[TITLE]}) as any;
+  expect(clinicGraded.sections).toEqual([expect.objectContaining({sourceTitle:TITLE,testingNo:'6001',paperNo:'5001',clinicEligible:true})]);
+  // The historical index and records of a book the live list does not hold: the wrong-note rows' testing_no and p_no.
+  const historical=wire(historicalAnswers({getWrongAnswerNoteResult:note([noteRow(),noteRow({testing_name:OTHER_TITLE,p_no:5002,testing_no:6002})])}));
+  const archived=await historical.service.textbookSectionsByName({...request,...explicitKeys}) as any;
+  expect(archived).toMatchObject({status:'observed',bindingSource:'historical_key_registry'});
+  expect(keysOf(archived.index)).toEqual([{sourceTitle:TITLE,testingNo:'6001',paperNo:'5001'},{sourceTitle:OTHER_TITLE,testingNo:'6002',paperNo:'5002'}]);
+  const graded=await historical.service.textbookSectionsByName({...request,...explicitKeys,sourceTitles:[OTHER_TITLE,TITLE]}) as any;
+  expect(keysOf(graded.records).sort((a,b)=>String(a.testingNo).localeCompare(String(b.testingNo)))).toEqual([{sourceTitle:TITLE,testingNo:'6001',paperNo:'5001'},{sourceTitle:OTHER_TITLE,testingNo:'6002',paperNo:'5002'}]);
+  // Only read requests; the inputs are as before (displayName required, no studentKey input added to the clinic read).
+  for(const w of [live,historical])expect(w.guard.requests.filter(r=>r.role==='write')).toEqual([]);
+  expect(clinicPaperStatusGetSchema.safeParse({...request,studentKey:KEY}).success).toBe(false);
+  expect(clinicPaperStatusGetSchema.safeParse({purpose:'x'}).success).toBe(false);
+  expect(textbookSectionResultsGetSchema.safeParse({purpose:'x',...explicitKeys}).success).toBe(false);
+ });
+
+ test('section_keys_untied_row_keys_are_null_not_guessed',async()=>{
+  // The paper search carries another paper number for the note's attempt: the shared testingNo, paperNo null; and two paper rows
+  // of one all-correct attempt with different paper numbers: the same.
+  const live=liveWire([paperRow(TITLE,'5009','6001'),paperRow(PERFECT,'5003','6003'),paperRow(PERFECT,'5004','6003')]);
+  const index=await live.service.textbookSectionsByName(liveKeys) as any;
+  expect(keysOf(index.index)).toEqual([{sourceTitle:TITLE,testingNo:'6001',paperNo:null},{sourceTitle:PERFECT,testingNo:'6003',paperNo:null}]);
+  const records=await live.service.textbookSectionsByName({...liveKeys,sourceTitles:[TITLE]}) as any;
+  expect(keysOf(records.records)).toEqual([{sourceTitle:TITLE,testingNo:'6001',paperNo:null}]);
+  const clinic=await live.service.clinicPaperStatus(request) as any;
+  expect(keysOf(clinic.sections)).toEqual([{sourceTitle:TITLE,testingNo:'6001',paperNo:null},{sourceTitle:PERFECT,testingNo:'6003',paperNo:null}]);
+  const clinicGraded=await live.service.clinicPaperStatus({...request,sourceTitles:[TITLE]}) as any;
+  expect(keysOf(clinicGraded.sections)).toEqual([{sourceTitle:TITLE,testingNo:'6001',paperNo:null}]);
+  // A source port whose rows carry no keys: both null, on the index, the records and the clinic sections.
+  const {port}=livePort([liveBinding]);
+  const keyless=new DailyRecordService(new NativeDailyRecordBackend(port as never,admission,credential));
+  const keylessIndex=await keyless.textbookSectionsByName(request) as any;
+  expect(keysOf(keylessIndex.index)).toEqual([{sourceTitle:'Live section of '+LIVE_BOOK,testingNo:null,paperNo:null}]);
+  const keylessRecords=await keyless.textbookSectionsByName({...request,sourceTitles:['Live section']}) as any;
+  expect(keysOf(keylessRecords.records)).toEqual([{sourceTitle:'Live section',testingNo:null,paperNo:null}]);
+  expect(keysOf((await keyless.clinicPaperStatus(request) as any).sections)).toEqual([{sourceTitle:'Live section of '+LIVE_BOOK,testingNo:null,paperNo:null}]);
+  // A backend row whose keys are not strings of digits, or a paper number without its attempt key: null, never repaired.
+  const observedAt='2040-01-16T09:00:00.000Z',student={studentId:KEY,displayName:STUDENT},sourceDate={literal:null,meaning:'source_apply_date_not_exact_grade_time'};
+  const odd=new DailyRecordService({readDailyRecord:async()=>({status:'unavailable',reasonCode:'not_used'}) as never,
+   readTextbookSectionsByName:async()=>({student,courseKey:COURSE,bookNo:BOOK,bookLabel:MEMORY_LABEL,observedAt,coverage:'x',index:[
+    {sourceTitle:'A',testingNo:'60x1',paperNo:'5001',sourceDate},{sourceTitle:'B',testingNo:6002 as never,paperNo:'5002',sourceDate},
+    {sourceTitle:'C',paperNo:'5003',sourceDate},{sourceTitle:'D',testingNo:'6004',paperNo:5004 as never,sourceDate},{sourceTitle:'E',testingNo:'6005',paperNo:'5005',sourceDate}]})});
+  const expected=[{sourceTitle:'A',testingNo:null,paperNo:null},{sourceTitle:'B',testingNo:null,paperNo:null},{sourceTitle:'C',testingNo:null,paperNo:null},
+   {sourceTitle:'D',testingNo:'6004',paperNo:null},{sourceTitle:'E',testingNo:'6005',paperNo:'5005'}];
+  expect(keysOf((await odd.textbookSectionsByName(request) as any).index)).toEqual(expected);
+  expect(keysOf((await odd.clinicPaperStatus(request) as any).sections)).toEqual(expected);
+  expect(live.guard.requests.filter(r=>r.role==='write')).toEqual([]);
  });
 });

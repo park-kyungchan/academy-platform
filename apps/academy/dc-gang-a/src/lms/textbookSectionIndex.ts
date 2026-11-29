@@ -27,6 +27,9 @@ export interface TextbookSectionRow {
   attemptKey: string;
   sourceDateLiteral: string | null;
   sources: readonly ('wrong_answer_note' | 'student_paper_search')[];
+  /** The paper number of the one source row this row is tied to (specs/academy-mcp/direct-key-lookup.md R14): `paperKey`,
+   * or null when another source row of the same attempt carries a different paper number. */
+  paperNo: string | null;
 }
 export interface TextbookPaperSearchRow {
   testingName: string;
@@ -86,21 +89,25 @@ export function isTextbookSectionPaperTitle(title: string, pattern: TextbookSect
 }
 /** Merge wrong-note rows with template-matching paper-search rows for the
  * exact student. Wrong-note rows always stay; a shared attempt key must
- * carry the same title in both sources or the merge refuses to guess. */
+ * carry the same title in both sources or the merge refuses to guess. A
+ * joined row keeps the wrong-note row's paper key; when a joined paper row
+ * carries another paper number, the row's `paperNo` is null, never chosen. */
 export function mergeTextbookSectionRows(
-  wrongNoteRows: readonly Omit<TextbookSectionRow, 'sources'>[],
+  wrongNoteRows: readonly Omit<TextbookSectionRow, 'sources' | 'paperNo'>[],
   paperRows: readonly TextbookPaperSearchRow[],
   pattern: TextbookSectionTitlePattern | null,
 ): TextbookSectionRow[] {
-  const merged: TextbookSectionRow[] = wrongNoteRows.map(row => ({...row, sources: ['wrong_answer_note'] as const}));
+  const merged: TextbookSectionRow[] = wrongNoteRows.map(row => ({...row, sources: ['wrong_answer_note'] as const, paperNo: row.paperKey}));
   const byAttempt = new Map(merged.map(row => [row.attemptKey, row] as const));
   for (const paper of paperRows) {
     const existing = byAttempt.get(paper.attemptKey);
     if (existing) {
       if (existing.sourceTitle !== paper.testingName) throw new Error('textbook_section_title_conflict_for_attempt');
-      if (!existing.sources.includes('student_paper_search')) {
+      const sources = existing.sources.includes('student_paper_search') ? existing.sources : ['wrong_answer_note', 'student_paper_search'] as const;
+      const paperNo = existing.paperNo === paper.paperKey ? existing.paperNo : null;
+      if (sources !== existing.sources || paperNo !== existing.paperNo) {
         const index = merged.indexOf(existing);
-        merged[index] = {...existing, sources: ['wrong_answer_note', 'student_paper_search']};
+        merged[index] = {...existing, sources, paperNo};
         byAttempt.set(paper.attemptKey, merged[index]!);
       }
       continue;
@@ -112,6 +119,7 @@ export function mergeTextbookSectionRows(
       attemptKey: paper.attemptKey,
       sourceDateLiteral: paper.applyDateLiteral,
       sources: ['student_paper_search'],
+      paperNo: paper.paperKey,
     };
     merged.push(row);
     byAttempt.set(row.attemptKey, row);
