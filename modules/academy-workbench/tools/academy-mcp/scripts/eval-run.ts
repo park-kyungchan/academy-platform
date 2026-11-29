@@ -278,7 +278,8 @@ export function prepareTask(ctx:Context,task:Task):Prepared{
  const viaRunner=(mode:string)=>`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(selfScript)} --stand-in ${mode} ${quote(standInConfig)} "$@"\n`;
  writeFileSync(join(bin,'ap'),viaRunner('ap'),{mode:0o700});
  writeFileSync(join(bin,'edu'),viaRunner('edu'),{mode:0o700});
- writeFileSync(join(bin,'edu-academy-memory'),`#!/bin/sh\nexec ${quote(ctx.memoryBin)} --store ${quote(memory)} "$@"\n`,{mode:0o700});
+ // R21: the engine's --store takes the SQLite store file, not its directory; writes land beside it, inside the copy.
+ writeFileSync(join(bin,'edu-academy-memory'),`#!/bin/sh\nexec ${quote(ctx.memoryBin)} --store ${quote(join(memory,'ontology.sqlite'))} "$@"\n`,{mode:0o700});
 
  // Route 3 and the instruction log hook (Interface "Session").
  const allowed=route3Tools(ctx.tools);
@@ -581,6 +582,8 @@ async function main(argv:string[]){
  if(insideWorkTree(suite.recordDir))refuse('eval_private_dir_refused');
  for(const part of ['edu-lessons','memory-store'])if(!existsSync(join(suite.recordDir,part))||!lstatSync(join(suite.recordDir,part)).isDirectory())refuse('replay_record_invalid');
  if(!existsSync(join(suite.recordDir,'edu-lessons','AGENTS.md')))refuse('replay_record_invalid');
+ const storeFile=join(suite.recordDir,'memory-store','ontology.sqlite');
+ if(!existsSync(storeFile)||!lstatSync(storeFile).isFile())refuse('replay_record_invalid');
  readEduRuns(suite.recordDir);
  for(const skill of skillNames)if(!existsSync(join(suite.skillsDir,skill,'SKILL.md')))refuse('eval_suite_invalid');
  const env={...process.env};
