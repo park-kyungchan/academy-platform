@@ -51,7 +51,7 @@ describe('the replay server',()=>{
    const surface=JSON.parse(surfaceBytes());
    expect(replayTools.map(t=>t.name)).toEqual(surface.tools.map((t:any)=>t.name));
    expect(replayTools.map(t=>t.description)).toEqual(surface.tools.map((t:any)=>t.description.replaceAll('{{admittedDates}}','any date')));
-   expect(replayTools.every(t=>t.annotations!==undefined)).toBe(true);
+   expect(replayTools.map(t=>t.annotations)).toEqual(bridgeTools.map(t=>t.annotations));
    const instructions=replayed.client.getInstructions();
    expect(instructions).toBe(bridge.client.getInstructions());
    expect(instructions).toBe('Invented instructions of the eval fixture; DailyRecord dates: any date.');
@@ -159,9 +159,11 @@ describe('the replay server',()=>{
    }
    send({jsonrpc:'2.0',id:9,method:'tools/call',params:{name:'academy_dailyrecord_save',arguments:{}}});
    expect((await response(9)).result.isError).toBe(true);
-   // No socket other than standard input, output and error (a spawned child's stdio are socket pairs).
-   const sockets=readdirSync(`/proc/${proc.pid}/fd`).filter(fd=>{try{return readlinkSync(`/proc/${proc.pid}/fd/${fd}`).startsWith('socket:');}catch{return false;}});
-   expect(sockets.filter(fd=>!['0','1','2'].includes(fd))).toEqual([]);
+   // No network socket: every socket the process holds is absent from its TCP and UDP tables (bun's own event-loop
+   // socket pair is a unix socket).
+   const inodes=readdirSync(`/proc/${proc.pid}/fd`).map(fd=>{try{return readlinkSync(`/proc/${proc.pid}/fd/${fd}`).match(/^socket:\[(\d+)\]$/)?.[1];}catch{return undefined;}}).filter((i):i is string=>!!i);
+   const net=['tcp','tcp6','udp','udp6'].map(t=>{try{return readFileSync(`/proc/${proc.pid}/net/${t}`,'utf8');}catch{return '';}}).join('\n');
+   expect(inodes.filter(i=>new RegExp(`\\s${i}\\s`).test(net))).toEqual([]);
   }finally{proc.stdin.end();proc.kill();await proc.exited;}
   expect(await new Response(proc.stderr).text()).not.toContain('verification_outbound_network_attempt_blocked');
   // No endpoint was started: the fixture endpoints recorded no request.

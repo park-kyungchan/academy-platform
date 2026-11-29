@@ -1,0 +1,27 @@
+saved academy_capabilities {"view":"operations","offset":0,"limit":5}
+paper1 academy_source_read_contracts {"studentId":"77001","kind":"printed_code"}
+paper1 academy_paper_read_contracts {"studentId":"77001"}
+dailyrecord academy_dailyrecord_intake {"sourceNamespace":"academy.lms.dayrecord","teacherId":"99001","studentId":"77001","lessonDate":"2040-01-16","suppliedValues":[]}
+dailyrecord academy_dailyrecord_execution_status {"scope":{"sourceNamespace":"academy.lms.dayrecord","teacherId":"99001","studentId":"77001","lessonDate":"2040-01-16"}}
+dailyrecord academy_student_resolve {"displayName":"Invented Student"}
+paper1 academy_daily_test_inventory {"studentId":"77001","periods":["11"]}
+dailyrecord academy_student_resolve {"displayName":"Invented Student"}
+paper1 academy_daily_test_inventory {"studentId":"77001","periods":["11"]}
+paper1 academy_paper_headers {"studentId":"77001","paperCodes":["#23"]}
+paper1 academy_paper_definition_lookup {"studentId":"77001","paperCode":"#23","view":"header"}
+paper1 academy_printed_paper_lookup {"studentId":"77001","paperCode":"#23","period":{"from":"2040-01-01","through":"2040-01-16"}}
+dailyrecord academy_textbook_section_results_get {"displayName":"Invented Student"}
+dailyrecord academy_clinic_paper_status_get {"displayName":"Invented Student"}
+dailyrecord academy_item_section_trace {"displayName":"Invented Student","labels":["101"]}
+dailyrecord academy_item_answer_lookup {"labels":["101"],"view":"compact"}
+dailyrecord academy_textbook_catalog {"schoolLevel":"middle","documentKind":"all","query":"가우스","offset":0,"limit":5}
+dailyrecord academy_textbook_toc_get {"book":"가우스 5-1-2","unit":"6"}
+dailyrecord academy_prestudy_get {"displayName":"Invented Student"}
+dailyrecord academy_prestudy_get {"displayName":"Invented Student","view":"teacher_summary"}
+dailyrecord academy_prestudy_report_get {"displayName":"Invented Student","prestudyKey":"5002"}
+dailyrecord academy_cism_weekly_get {"date":"2040-01-16"}
+dailyrecord academy_cism_month {"month":"2040-01"}
+dailyrecord academy_lms_schedule_get {"view":"attendance"}
+dailyrecord academy_student_resolve {"purpose":"academy_dailyrecord_get","currentRequestRef":"auto-b64a235b-b665-47cd-91b1-a9c86d56b28a","displayName":"Invented Student","lessonDate":"2040-01-16"}
+dailyrecord academy_dailyrecord_intake {"context":{"schemaVersion":"academy.dailyrecord-user-context/1","purpose":"academy_dailyrecord_get","currentRequestRef":"auto-b64a235b-b665-47cd-91b1-a9c86d56b28a","scope":{"sourceNamespace":"academy.lms.dayrecord","teacherId":"99001","studentId":"77001","lessonDate":"2040-01-16"},"selectedFields":["progress","homework","lessonMemo","attendance","dailyTestAssessment","previousHomeworkAssessment"],"memoAnswer":{"kind":"not_supplied"},"facts":[]},"suppliedValues":[]}
+dailyrecord academy_student_metadata_get {"displayName":"Invented Student","lessonDate":"2040-01-16","purpose":"academy_dailytest_history_with_headers","currentRequestRef":"auto-1934d955-07c3-4932-ae59-b9d554a88402","queries":[{"kind":"daily_history","periods":["11"]}]}
