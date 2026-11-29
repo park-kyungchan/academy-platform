@@ -45,6 +45,8 @@ const entrySchema=z.object({
  params:names,
  studentKeyParams:names,
  teacherKeyParams:names,
+ // Interface "Allowlist": the names whose caller value is the user's school key (CommDefine.getUserSchoolKey).
+ collegeKeyParams:names,
  studentKeyField:z.string().regex(FIELD_NAME).nullable(),
  // R1: the locator of the decompiled caller (or the site page and its script function); never empty.
  caller:z.string().max(1000).refine(text=>text.trim().length>0&&!/[\u0000-\u001f]/.test(text)),
@@ -55,7 +57,8 @@ const entrySchema=z.object({
  if(entry.via!==null&&entry.method!=='POST')bad('method');
  if(entry.studentKeyParams.some(n=>!entry.params.includes(n)))bad('studentKeyParams');
  if(entry.teacherKeyParams.some(n=>entry.params.includes(n)))bad('teacherKeyParams');
- for(const n of [...entry.params,...entry.teacherKeyParams])if(n==='request_servlet'||n===entry.nameParam)bad('params');
+ if(entry.collegeKeyParams.some(n=>entry.params.includes(n)||entry.teacherKeyParams.includes(n)))bad('collegeKeyParams');
+ for(const n of [...entry.params,...entry.teacherKeyParams,...entry.collegeKeyParams])if(n==='request_servlet'||n===entry.nameParam)bad('params');
 });
 const allowlistSchema=z.object({schemaVersion:z.literal(ALLOWLIST_SCHEMA),entries:z.array(entrySchema).max(500)}).strict();
 export type AllowlistEntry=z.infer<typeof entrySchema>;
@@ -106,7 +109,8 @@ export function entryForToolRead(entries:readonly AllowlistEntry[],servlet:strin
 export interface ProbeCall {entry:AllowlistEntry;params:[string,string][]}
 const callKeys=['method','name','nameParam','params','servlet'];
 /** R3: every call of the call list is an entry, by servlet, name parameter, name and method, and its `params` names
- * only names of the entry's `params` (so never a `teacherKeyParams` name, `request_servlet` or the name parameter).
+ * only names of the entry's `params` (so never a `teacherKeyParams` or `collegeKeyParams` name, `request_servlet` or
+ * the name parameter).
  * A list that is not an array, or holds more calls than the limit, refuses with `direct_call_list_invalid`. */
 export function checkCallList(value:unknown,entries:readonly AllowlistEntry[]):ProbeCall[]{
  if(!Array.isArray(value)||value.length>PROBE_LIMITS.calls)refuse('direct_call_list_invalid');
@@ -147,10 +151,14 @@ export function rosterOf(answer:unknown):Set<string>{
 /** Interface "Report line". */
 export interface ReportLine {call:string;httpStatus:number;contentType:string;json:boolean;fields:{name:string;type:string}[];
  opaqueFieldCount:number;rowCount:number;outOfScopeRows:number;bytes:number;wallMs:number}
+/** Interface "Run line", `rosterShape`: the shape of a refused roster answer (R13), never a value (R6). */
+export interface RosterShape {contentType:string;json:boolean;memberNames:string[];opaqueFieldCount:number;bytes:number}
 /** Interface "Run line"; `generation` is the caller's to fill (the endpoint does not know it). */
-export interface RunLine {run:true;generation:string|null;startedAt:string;loginMs:number|null;rosterMs:number|null;calls:number;requests:number|null;code:string}
+export interface RunLine {run:true;generation:string|null;startedAt:string;loginMs:number|null;rosterMs:number|null;rosterRows:number|null;
+ rosterShape:RosterShape|null;calls:number;requests:number|null;code:string}
 export const REPORT_LINE_MEMBERS=['call','httpStatus','contentType','json','fields','opaqueFieldCount','rowCount','outOfScopeRows','bytes','wallMs'] as const;
-export const RUN_LINE_MEMBERS=['run','generation','startedAt','loginMs','rosterMs','calls','requests','code'] as const;
+export const RUN_LINE_MEMBERS=['run','generation','startedAt','loginMs','rosterMs','rosterRows','rosterShape','calls','requests','code'] as const;
+export const ROSTER_SHAPE_MEMBERS=['contentType','json','memberNames','opaqueFieldCount','bytes'] as const;
 const typeOf=(v:unknown)=>v===null?'null':Array.isArray(v)?'array':typeof v==='object'?'object':typeof v==='number'?'number':typeof v==='boolean'?'boolean':'string';
 /** The media type of a Content-Type header, without parameters; '' when absent, `unparsed` when not a media type. */
 export function mediaTypeOf(header:string|null):string{
@@ -186,6 +194,24 @@ export function answerShape(body:Uint8Array,contentType:string|null,studentKeyFi
  }
  return {contentType:mediaTypeOf(contentType),json,fields,opaqueFieldCount,rowCount,
   outOfScopeRows:json&&studentKeyField!==null?outOfScope(parsed,studentKeyField,roster):0,bytes:body.length};
+}
+
+/** R13, Interface "Run line": the shape of a roster answer, for the run line's `rosterShape`: its media type, whether
+ * it parsed as JSON, the names of a JSON object's top-level members that R6 lets be written (in answer order) and the
+ * count of those it leaves out, and its bytes. */
+export function rosterShapeOf(body:Uint8Array,contentType:string|null):RosterShape{
+ let parsed:unknown,json=false;
+ try{parsed=JSON.parse(new TextDecoder('utf-8',{fatal:false}).decode(body));json=true;}catch{}
+ const memberNames:string[]=[];let opaqueFieldCount=0;
+ if(json&&parsed!==null&&typeof parsed==='object'&&!Array.isArray(parsed)){
+  for(const name of Object.keys(parsed as Record<string,unknown>))if(FIELD_NAME.test(name))memberNames.push(name);else opaqueFieldCount++;
+ }
+ return {contentType:mediaTypeOf(contentType),json,memberNames,opaqueFieldCount,bytes:body.length};
+}
+/** R13, Interface "Run line": the rows of the roster answer's `student_list` array; null when it has no such array. */
+export function rosterRowsOf(answer:unknown):number|null{
+ const list=answer!==null&&typeof answer==='object'&&!Array.isArray(answer)?(answer as Record<string,unknown>).student_list:undefined;
+ return Array.isArray(list)?list.length:null;
 }
 
 /** The transport of a probe run (R7): every request, the client's login exchange included, goes to an `https:` URL
@@ -238,12 +264,13 @@ export class ProbeTransport {
 }
 const loginOrSessionPath=/^\/(c_login\.jsp|servlet\/controller\.login\.LoginServlet)$|(normal|popup)_session_error\.jsp$/i;
 
-/** How an entry is sent (Interface "Allowlist"). */
-export function requestOf(entry:AllowlistEntry,params:readonly [string,string][],teacherKey:string):{path:string;method:'GET'|'POST';body?:string}{
+/** How an entry is sent (Interface "Allowlist"): its teacher and college keys are the verified login's. */
+export function requestOf(entry:AllowlistEntry,params:readonly [string,string][],keys:{teacherKey:string;collegeKey:string}):{path:string;method:'GET'|'POST';body?:string}{
  const form=new URLSearchParams();
  if(entry.via!==null)form.append('request_servlet',entry.servlet);
  form.append(entry.nameParam,entry.name);
- for(const name of entry.teacherKeyParams)form.append(name,teacherKey);
+ for(const name of entry.teacherKeyParams)form.append(name,keys.teacherKey);
+ for(const name of entry.collegeKeyParams)form.append(name,keys.collegeKey);
  for(const [name,value] of params)form.append(name,value);
  if(entry.via!==null)return {path:MOBILE_REDIRECT_PATH,method:'POST',body:form.toString()};
  return entry.method==='GET'?{path:entry.servlet+'?'+form.toString(),method:'GET'}:{path:entry.servlet,method:'POST',body:form.toString()};
@@ -268,7 +295,25 @@ export interface ProbeLogin {
  login():Promise<unknown>;
  /** The logged-in teacher's own key, as the login verified it. */
  teacherKey():string;
+ /** The logged-in user's college key, as the login verified it (its `g_clg_no` check), read after the login. */
+ collegeKey():string;
  close():void;
+}
+/** The college key of AcademyHttpClient.authenticate's answer (`{state:'authenticated', collegeKey}`, returned after
+ * its check that the logged-in page's `g_clg_no` equals the principal's), as the endpoint's own login passes it back;
+ * '' for any other answer, which the run refuses with `authentication_required`. */
+export function collegeKeyOfLogin(answer:unknown):string{
+ if(answer===null||typeof answer!=='object'||Array.isArray(answer))return '';
+ const {state,collegeKey}=answer as Record<string,unknown>;
+ return state==='authenticated'&&typeof collegeKey==='string'?collegeKey:'';
+}
+/** The ProbeLogin of the endpoint's owner launch (src/direct-probe-server.ts): the login is the backend's own
+ * `authenticateOwner()`, whose answer is AcademyHttpClient.authenticate's, so the college key is the one that login
+ * verified; the teacher key is the launch's configured teacher, which the same login verified. */
+export function ownerProbeLogin(native:{backend:{authenticateOwner():Promise<unknown>;admission:{teacherId:string}};close():void}):ProbeLogin{
+ let collegeKey='';
+ return {login:async()=>{const answer=await native.backend.authenticateOwner();collegeKey=collegeKeyOfLogin(answer);return answer;},
+  teacherKey:()=>native.backend.admission.teacherId,collegeKey:()=>collegeKey,close:()=>native.close()};
 }
 export interface ProbeRunInput {
  allowlist:unknown;
@@ -287,11 +332,14 @@ function codeOf(error:unknown,transport:ProbeTransport,fallback:string):string{
  return fallback;
 }
 
+const VERIFIED_KEY=/^[1-9][0-9]{0,15}$/;
+
 /** One probe run (R3, R5-R9, R13): checks, one login, the roster, then the calls in call-list order, one line per call
  * sent and the run line last. It ends at the first refusal, keeping the lines already emitted. */
 export async function runProbe(input:ProbeRunInput):Promise<string>{
  const startedAt=new Date().toISOString(),t=input.transport;
- let loginMs:number|null=null,rosterMs:number|null=null,calls=0,code='ok',login:ProbeLogin|null=null;
+ let loginMs:number|null=null,rosterMs:number|null=null,rosterRows:number|null=null,rosterShape:RosterShape|null=null;
+ let calls=0,code='ok',login:ProbeLogin|null=null;
  try{
   const entries=parseAllowlist(input.allowlist,input.classesWrite);
   const list=checkCallList(input.callList,entries);
@@ -305,10 +353,11 @@ export async function runProbe(input:ProbeRunInput):Promise<string>{
   loginMs=ms(loginStart);
   // The login went through this transport (a client that ignores an injected transport would bypass R7).
   if(t.requests===0)refuse('direct_probe_transport_unbound');
-  const teacherKey=login.teacherKey();
-  if(!/^[1-9][0-9]{0,15}$/.test(teacherKey))refuse('authentication_required');
+  const keys={teacherKey:login.teacherKey(),collegeKey:login.collegeKey()};
+  if(typeof keys.teacherKey!=='string'||!VERIFIED_KEY.test(keys.teacherKey))refuse('authentication_required');
+  if(typeof keys.collegeKey!=='string'||!VERIFIED_KEY.test(keys.collegeKey))refuse('authentication_required');
   const send=async(entry:AllowlistEntry,params:readonly [string,string][])=>{
-   const request=requestOf(entry,params,teacherKey),start=performance.now();
+   const request=requestOf(entry,params,keys),start=performance.now();
    let response:Response,answer:{body:Uint8Array;over:boolean};
    try{
     const signal=AbortSignal.timeout(PROBE_LIMITS.requestMs);
@@ -328,14 +377,18 @@ export async function runProbe(input:ProbeRunInput):Promise<string>{
   rosterMs=ms(rosterStart);
   if(roster.auth)refuse('authentication_required');
   if(roster.answer.over)refuse('source_rejected');
+  // The roster answer's refusal reports its shape, never a value (R13, R6).
+  const refuseRoster=():never=>{rosterShape=rosterShapeOf(roster.answer.body,roster.response.headers.get('content-type'));return refuse('direct_scope_refused');};
   let rosterAnswer:unknown;
-  try{rosterAnswer=JSON.parse(new TextDecoder().decode(roster.answer.body));}catch{refuse('direct_scope_refused');}
-  const students=rosterOf(rosterAnswer);
-  for(const call of list)for(const [name,value] of call.params)if(call.entry.studentKeyParams.includes(name)&&!students.has(value))refuse('direct_scope_refused');
+  try{rosterAnswer=JSON.parse(new TextDecoder().decode(roster.answer.body));}catch{refuseRoster();}
+  rosterRows=rosterRowsOf(rosterAnswer);
+  let students:Set<string>;
+  try{students=rosterOf(rosterAnswer);}catch(error){if(error instanceof DirectProbeRefusal)refuseRoster();throw error;}
+  for(const call of list)for(const [name,value] of call.params)if(call.entry.studentKeyParams.includes(name)&&!students!.has(value))refuse('direct_scope_refused');
   for(const call of list){
    const sent=await send(call.entry,call.params);
    const shape=sent.answer.over?{contentType:mediaTypeOf(sent.response.headers.get('content-type')),json:false,fields:[],opaqueFieldCount:0,rowCount:0,outOfScopeRows:0,bytes:sent.answer.body.length}
-    :answerShape(sent.answer.body,sent.response.headers.get('content-type'),call.entry.studentKeyField,students);
+    :answerShape(sent.answer.body,sent.response.headers.get('content-type'),call.entry.studentKeyField,students!);
    calls++;
    await input.emit({call:call.entry.servlet+' '+call.entry.name,httpStatus:sent.response.status,...shape,wallMs:sent.wallMs});
    if(sent.answer.over)refuse('source_rejected');
@@ -346,7 +399,9 @@ export async function runProbe(input:ProbeRunInput):Promise<string>{
  }finally{
   try{login?.close();}catch{}
  }
- await input.emit({run:true,generation:null,startedAt,loginMs,rosterMs,calls,requests:t.requests,code});
+ // rosterShape is the roster answer's only when that answer ended the run (R13).
+ if(code!=='direct_scope_refused')rosterShape=null;
+ await input.emit({run:true,generation:null,startedAt,loginMs,rosterMs,rosterRows,rosterShape,calls,requests:t.requests,code});
  return code;
 }
 

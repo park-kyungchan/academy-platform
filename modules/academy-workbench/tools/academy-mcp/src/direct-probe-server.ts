@@ -5,7 +5,7 @@
 // transport. Not an MCP endpoint: it lists no tool and is not in surface.json (R11).
 import allowlist from '../release/direct-reads-allowlist.json';
 import {nativeDailyRecordConfiguration} from './native-dailyrecord-backend.ts';
-import {DirectProbeRefusal,PROBE_BASE_URL} from './direct-reads.ts';
+import {DirectProbeRefusal,PROBE_BASE_URL,ownerProbeLogin} from './direct-reads.ts';
 import {serveProbeEndpoint} from './direct-probe-endpoint.ts';
 
 /** The owner launch arguments of the dailyrecord argv: `--dailyrecord-native <config> <sha256>`, exactly once. */
@@ -18,5 +18,7 @@ export function nativeLaunchArgs(argv:readonly string[]):string[]{
 await serveProbeEndpoint({allowlist,baseUrl:PROBE_BASE_URL,underlying:(url,init)=>fetch(url,init),open:async transport=>{
  const native=await nativeDailyRecordConfiguration(nativeLaunchArgs(process.argv.slice(2)),null,null,null,null,{transport});
  if(!native)throw new DirectProbeRefusal('direct_probe_not_configured');
- return {login:()=>native.backend.authenticateOwner(),teacherKey:()=>native.backend.admission.teacherId,close:native.close};
+ // The college key is the one AcademyHttpClient.authenticate returns after its g_clg_no check, passed back by
+ // authenticateOwner() (specs/academy-mcp/direct-reads.md, Interface "Allowlist", "Teacher keys").
+ return ownerProbeLogin(native);
 }});

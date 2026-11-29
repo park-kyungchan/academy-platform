@@ -15,7 +15,7 @@ import {closeSync,existsSync,fsyncSync,lstatSync,openSync,readFileSync,realpathS
 import {basename,dirname,join} from 'node:path';
 import {loadRuntimeRelease} from '../src/runtime-release.ts';
 import {lessonWindowRefuses,realEduLessons} from '../src/eval-record.ts';
-import {REPORT_LINE_MEMBERS,RUN_LINE_MEMBERS,FIELD_NAME,type RunLine} from '../src/direct-reads.ts';
+import {REPORT_LINE_MEMBERS,ROSTER_SHAPE_MEMBERS,RUN_LINE_MEMBERS,FIELD_NAME,type RunLine} from '../src/direct-reads.ts';
 
 class Refusal extends Error {constructor(readonly code:string,readonly exit=1){super(code);}}
 const refuse=(code:string,exit=1):never=>{throw new Refusal(code,exit);};
@@ -101,22 +101,29 @@ function launch(probe:Awaited<ReturnType<typeof installedProbe>>,stdin:Buffer):P
 const exact=(value:unknown,members:readonly string[])=>value!==null&&typeof value==='object'&&!Array.isArray(value)
  &&JSON.stringify(Object.keys(value).sort())===JSON.stringify([...members].sort());
 const count=(v:unknown)=>typeof v==='number'&&Number.isInteger(v)&&v>=0;
+const mediaType=(v:unknown)=>typeof v==='string'&&/^([a-z0-9][a-z0-9.+-]{0,63}\/[a-z0-9][a-z0-9.+-]{0,63}|unparsed|)$/.test(v);
 const time=(v:unknown)=>v===null||(typeof v==='number'&&Number.isFinite(v)&&v>=0);
 /** A report line of exactly the members of Interface "Report line", each a shape, never a value (R5, R6). */
 function reportLineQualified(v:any){
  return exact(v,REPORT_LINE_MEMBERS)&&typeof v.call==='string'&&/^[A-Za-z0-9./]{1,200} [A-Za-z][A-Za-z0-9_]{0,63}$/.test(v.call)
-  &&count(v.httpStatus)&&typeof v.contentType==='string'&&/^([a-z0-9][a-z0-9.+-]{0,63}\/[a-z0-9][a-z0-9.+-]{0,63}|unparsed|)$/.test(v.contentType)
+  &&count(v.httpStatus)&&mediaType(v.contentType)
   &&typeof v.json==='boolean'&&Array.isArray(v.fields)&&v.fields.every((f:any)=>exact(f,['name','type'])&&typeof f.name==='string'&&FIELD_NAME.test(f.name)
    &&['string','number','boolean','null','array','object'].includes(f.type))
   &&count(v.opaqueFieldCount)&&count(v.rowCount)&&count(v.outOfScopeRows)&&count(v.bytes)&&time(v.wallMs)&&v.wallMs!==null;
 }
+/** The run line's `rosterShape` (Interface "Run line"): null, or the shape of a refused roster answer, each member name
+ * checked against FIELD_NAME (R6). */
+function rosterShapeQualified(v:any){
+ return v===null||(exact(v,ROSTER_SHAPE_MEMBERS)&&mediaType(v.contentType)&&typeof v.json==='boolean'&&Array.isArray(v.memberNames)
+  &&v.memberNames.every((n:unknown)=>typeof n==='string'&&FIELD_NAME.test(n))&&count(v.opaqueFieldCount)&&count(v.bytes));
+}
 function runLineQualified(v:any){
  return exact(v,RUN_LINE_MEMBERS)&&v.run===true&&typeof v.startedAt==='string'&&!Number.isNaN(Date.parse(v.startedAt))
-  &&time(v.loginMs)&&time(v.rosterMs)&&count(v.calls)&&(v.requests===null||count(v.requests))&&typeof v.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(v.code);
+  &&time(v.loginMs)&&time(v.rosterMs)&&(v.rosterRows===null||count(v.rosterRows))&&rosterShapeQualified(v.rosterShape)&&count(v.calls)&&(v.requests===null||count(v.requests))&&typeof v.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(v.code);
 }
 /** The report lines of the endpoint's output, then the run line, with the active generation filled. */
 function reportOf(stdout:string,exitCode:number|null,generation:string,startedAt:string):{lines:unknown[];run:RunLine}{
- const fallback=(code:string,requests:number|null):RunLine=>({run:true,generation,startedAt,loginMs:null,rosterMs:null,calls:0,requests,code});
+ const fallback=(code:string,requests:number|null):RunLine=>({run:true,generation,startedAt,loginMs:null,rosterMs:null,rosterRows:null,rosterShape:null,calls:0,requests,code});
  // R8: only exit 75 is busy; the endpoint never started, and no request was sent.
  if(exitCode===75)return {lines:[],run:fallback('owner_account_busy',0)};
  const lines:unknown[]=[];

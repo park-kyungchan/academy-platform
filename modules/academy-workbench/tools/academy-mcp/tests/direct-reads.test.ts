@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {ACADEMY_ORIGIN,AcademyHttpClient} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
 import {ALLOWLIST_SCHEMA,DirectProbeRefusal,MOBILE_REDIRECT_PATH,NON_MCP_ENDPOINTS,PROBE_BASE_URL,ProbeTransport,REPORT_LINE_MEMBERS,RUN_LINE_MEMBERS,
- WRITE_PREFIXES,entryForToolRead,parseAllowlist,runProbe,servletPathOf,type AllowlistEntry} from '../src/direct-reads.ts';
+ WRITE_PREFIXES,collegeKeyOfLogin,entryForToolRead,ownerProbeLogin,parseAllowlist,runProbe,servletPathOf,type AllowlistEntry} from '../src/direct-reads.ts';
+import {NativeDailyRecordBackend} from '../src/native-dailyrecord-backend.ts';
 import {explicitRouteRole,lmsRequestRole} from './network-deny.ts';
 import {CANARY,FIXTURE_PRINCIPAL,LOGIN_PAGE,OFF_ROSTER,ROSTER,fixtureLms,json,rosterAnswer,type FixtureAnswer,type FixtureRequest} from './direct-reads-fixture.ts';
 
@@ -28,7 +29,7 @@ const clone=<T,>(value:T):T=>JSON.parse(JSON.stringify(value));
 const withEntries=(list:unknown[])=>({schemaVersion:ALLOWLIST_SCHEMA,entries:list});
 const appEntry=(over:Partial<AllowlistEntry>={})=>({...clone(entry('getUserWorkBookList')),...over});
 const siteEntry=(over:Partial<AllowlistEntry>={})=>({...clone(entry('getUserWorkBookList')),via:null,servlet:'/servlet/controller.coursemanage.TextBookManageServlet',
- nameParam:'reqCmd',name:'getTextBookProgress',params:['student_name'],studentKeyParams:[],teacherKeyParams:[],studentKeyField:null,
+ nameParam:'reqCmd',name:'getTextBookProgress',params:['student_name'],studentKeyParams:[],teacherKeyParams:[],collegeKeyParams:[],studentKeyField:null,
  caller:'site page TextBookManageServlet getTextBookMain, script function invented',...over});
 const refusalOf=(fn:()=>unknown)=>{try{fn();}catch(error){return error instanceof DirectProbeRefusal?error.code:'other:'+String(error);}return null;};
 
@@ -44,9 +45,12 @@ const defaultAnswers:Record<string,FixtureAnswer>={
  'first.RegAppCommandServlet getUserWorkBookList':()=>json({result:'OK',workbook_list:[{book_code:CANARY.key,book_name:CANARY.answer},{book_code:'x',book_name:'y'}],empty:null,flag:true,count:CANARY.number}),
 };
 
-/** One probe run in process: the real AcademyHttpClient and its login, on the probe's transport, against the fixture. */
+/** One probe run in process: the real AcademyHttpClient and its login, on the probe's transport, against the fixture.
+ * The college key is the one the client's login returns after its g_clg_no check, as src/direct-probe-server.ts reads
+ * it; `loginAnswer` stands in for that answer. */
 async function probe(options:{calls:unknown;allowlist?:unknown;baseUrl?:string;answers?:Record<string,FixtureAnswer>;roster?:FixtureAnswer;
- login?:()=>Response|Promise<Response>;studyCourse?:()=>Response;classesWrite?:(path:string,name:string,method:string)=>boolean;onRequest?:(r:FixtureRequest)=>void}){
+ login?:()=>Response|Promise<Response>;studyCourse?:()=>Response;classesWrite?:(path:string,name:string,method:string)=>boolean;onRequest?:(r:FixtureRequest)=>void;
+ loginAnswer?:(answer:unknown)=>unknown}){
  const allowlist=options.allowlist??committed;
  const allowed=(allowlist as any)?.entries?.map?.((e:any)=>e.servlet+' '+e.name)??[];
  const lms=fixtureLms({allowed,answers:{...defaultAnswers,...options.answers},roster:options.roster,login:options.login,studyCourse:options.studyCourse,onRequest:options.onRequest});
@@ -55,7 +59,12 @@ async function probe(options:{calls:unknown;allowlist?:unknown;baseUrl?:string;a
  const code=await runProbe({allowlist,callList:options.calls,transport,classesWrite:options.classesWrite,emit:line=>{lines.push(line);},open:async fetchFn=>{
   opened++;
   const client=new AcademyHttpClient(FIXTURE_PRINCIPAL,fetchFn);
-  return {login:()=>{logins++;return client.authenticate({username:CANARY.user,password:CANARY.password});},teacherKey:()=>FIXTURE_PRINCIPAL.teacherKey,close:()=>client.close()};
+  let collegeKey='';
+  return {login:async()=>{
+   logins++;let answer:unknown=await client.authenticate({username:CANARY.user,password:CANARY.password});
+   if(options.loginAnswer)answer=options.loginAnswer(answer);
+   collegeKey=collegeKeyOfLogin(answer);return answer;
+  },teacherKey:()=>FIXTURE_PRINCIPAL.teacherKey,collegeKey:()=>collegeKey,close:()=>client.close()};
  }});
  return {code,lines,lms,opened,logins,run:lines.at(-1),reports:lines.slice(0,-1)};
 }
@@ -134,7 +143,7 @@ test('direct_reads_r1_an_entry_names_its_decompiled_caller',()=>{
   expect(e.caller).toContain('com.otwoline.ganga 7.7');
   expect({via:e.via,nameParam:e.nameParam,method:e.method,contentType:e.contentType,confirmed:e.confirmed}).toEqual({via:'MobileRedirectServlet',nameParam:'reqCmd',method:method,contentType:'application/json',confirmed:null});
   const listed=params!.match(/[a-z][a-z_]*/g)!.filter(t=>!['selection','and'].includes(t)).sort();
-  expect({name,params:[...e.params,...e.teacherKeyParams].sort()}).toEqual({name,params:listed});
+  expect({name,params:[...e.params,...e.teacherKeyParams,...e.collegeKeyParams].sort()}).toEqual({name,params:listed});
  }
  // The key parameters of the caller readings (specs/academy-mcp/direct-reads.md, Interface "Allowlist", Example).
  const keys:Record<string,[string[],string[]]>={GetStudentClassStatusList:[['student_pri_no'],[]],getStudentExamResult:[['student_pri_no'],['teacher_pri_no']],
@@ -283,7 +292,7 @@ test('direct_reads_r4_an_unconfirmed_entry_is_refused_to_a_tool_read',()=>{
 
 // R5
 test('direct_reads_r5_one_line_per_call_with_its_members',async()=>{
- const calls=[call('GetMyCourseList',{student_pri_no:ROSTER[0]!,clg_no:'88001'}),call('getUserWorkBookList',{pri_no:ROSTER[1]!}),
+ const calls=[call('GetMyCourseList',{student_pri_no:ROSTER[0]!}),call('getUserWorkBookList',{pri_no:ROSTER[1]!}),
   call('GetPreStudyInfo',{prestudy_key:'5001'}),call('GetMyCourseList',{student_pri_no:ROSTER[1]!})];
  const run=await probe({calls,answers:{'coursemanage.CourseDManageServlet GetPreStudyInfo':()=>new Response('<html>invented</html>',{headers:{'content-type':'text/html;charset=EUC-KR'}})}});
  expect(run.code).toBe('ok');
@@ -299,7 +308,7 @@ test('direct_reads_r5_one_line_per_call_with_its_members',async()=>{
  expect(run.reports[2]).toMatchObject({httpStatus:200,contentType:'text/html',json:false,fields:[],rowCount:0,bytes:21});
  // The calls are sent in call-list order, on the session, with the app form.
  expect(run.lms.calls().map(r=>r.call)).toEqual(['first.RegAppCommandServlet getStudentList',...run.reports.map(l=>l.call)]);
- expect(run.lms.calls()[1]!.params).toEqual({request_servlet:'coursemanage.CourseDManageServlet',reqCmd:'GetMyCourseList',student_pri_no:ROSTER[0],clg_no:'88001'});
+ expect(run.lms.calls()[1]!.params).toEqual({request_servlet:'coursemanage.CourseDManageServlet',reqCmd:'GetMyCourseList',student_pri_no:ROSTER[0],clg_no:FIXTURE_PRINCIPAL.collegeKey});
  expect(run.lms.unexpected()).toEqual([]);
 });
 test('direct_reads_r5_the_run_line_holds_the_login_time',async()=>{
@@ -312,7 +321,7 @@ test('direct_reads_r5_the_run_line_holds_the_login_time',async()=>{
  expect(Object.keys(run.run)).toEqual([...RUN_LINE_MEMBERS]);
  const {loginMs,rosterMs,...rest}=run.run;
  const {startedAt,...counts}=rest;
- expect(counts).toEqual({run:true,generation:null,calls:2,requests:6,code:'ok'});
+ expect(counts).toEqual({run:true,generation:null,rosterRows:2,rosterShape:null,calls:2,requests:6,code:'ok'});
  // startedAt is read from the clock.
  expect(startedAt.startsWith('2040-01-07T01:02:0')).toBe(true);
  expect(loginMs).toBeGreaterThanOrEqual(75);expect(rosterMs).toBeGreaterThanOrEqual(0);
@@ -321,13 +330,13 @@ test('direct_reads_r5_the_run_line_holds_the_login_time',async()=>{
 
 // R6
 test('direct_reads_r6_no_canary_value_of_the_answer_or_the_call_is_in_the_report_or_the_output',async()=>{
- const calls=[call('GetTodayClassStudentList',{clg_no:FIXTURE_PRINCIPAL.collegeKey,user_id:CANARY.user}),call('getUserWorkBookList',{pri_no:ROSTER[0]!,clg_no:CANARY.param}),
-  call('GetMyCourseList',{student_pri_no:ROSTER[1]!,clg_no:CANARY.param})];
+ const calls=[call('GetTodayClassStudentList',{user_id:CANARY.user}),call('getUserWorkBookList',{pri_no:ROSTER[0]!}),
+  call('GetMyCourseList',{student_pri_no:ROSTER[1]!})];
  const inProcess=await probe({calls});
  expect(inProcess.code).toBe('ok');
  expect(canariesIn(JSON.stringify(inProcess.lines))).toEqual([]);
  // The values did reach the fixture: the teacher key filled, the call's own values sent.
- expect(inProcess.lms.calls()[1]!.params).toMatchObject({teacher_pri_no:FIXTURE_PRINCIPAL.teacherKey,user_id:CANARY.user});
+ expect(inProcess.lms.calls()[1]!.params).toMatchObject({teacher_pri_no:FIXTURE_PRINCIPAL.teacherKey,user_id:CANARY.user,clg_no:FIXTURE_PRINCIPAL.collegeKey});
  // And through the installed caller: its report file, standard output and standard error.
  const s=await stage();
  current=fixtureLms({allowed:allowedOf(committed),answers:defaultAnswers});
@@ -386,7 +395,7 @@ test('direct_reads_r8_a_lock_held_past_45_s_ends_with_owner_account_busy_and_0_r
   const run=await runCaller(s,[call('getUserWorkBookList',{pri_no:ROSTER[0]!})]);
   expect(Date.now()-started).toBeGreaterThanOrEqual(44000);
   expect({exitCode:run.exitCode,stderr:run.stderr,launched:run.launched,lms:current.requests.length}).toEqual({exitCode:1,stderr:'owner_account_busy\n',launched:false,lms:0});
-  expect(run.report).toEqual([{run:true,generation:'g1',startedAt:expect.any(String),loginMs:null,rosterMs:null,calls:0,requests:0,code:'owner_account_busy'}]);
+  expect(run.report).toEqual([{run:true,generation:'g1',startedAt:expect.any(String),loginMs:null,rosterMs:null,rosterRows:null,rosterShape:null,calls:0,requests:0,code:'owner_account_busy'}]);
  }finally{holder.kill('SIGKILL');await holder.exited;}
 },90000);
 test('direct_reads_r8_the_lock_is_held_from_before_the_login_to_after_the_last_request',async()=>{
@@ -529,8 +538,10 @@ test('direct_reads_r13_a_call_of_a_student_off_the_roster_refuses_the_run_before
   .toEqual({code:'direct_scope_refused',lines:1,calls:['first.RegAppCommandServlet getStudentList'],requests:4,logins:1});
 });
 test('direct_reads_r13_rows_of_other_students_are_counted_not_kept',async()=>{
- const run=await probe({calls:[call('GetTodayClassStudentList',{clg_no:'88001'}),call('GetMyCourseList',{student_pri_no:ROSTER[0]!})]});
+ const run=await probe({calls:[call('GetTodayClassStudentList'),call('GetMyCourseList',{student_pri_no:ROSTER[0]!})]});
  expect(run.code).toBe('ok');
+ expect(run.lms.calls()[1]!.params).toEqual({request_servlet:'coursemanage.CourseDManageServlet',reqCmd:'GetTodayClassStudentList',
+  teacher_pri_no:FIXTURE_PRINCIPAL.teacherKey,clg_no:FIXTURE_PRINCIPAL.collegeKey});
  expect(entry('GetTodayClassStudentList').studentKeyField).toBe('student_pri_no');
  expect(run.reports[0]).toMatchObject({outOfScopeRows:1,rowCount:1,fields:[{name:'result',type:'string'},{name:'total_today_student_list',type:'array'}]});
  // An entry without a studentKeyField counts none.
@@ -542,7 +553,7 @@ test('direct_reads_r13_the_roster_is_the_user_keys_of_get_student_list',async()=
  expect(run.code).toBe('ok');
  const roster=run.lms.calls()[0]!;
  expect({call:roster.call,params:roster.params,session:roster.session}).toEqual({call:'first.RegAppCommandServlet getStudentList',
-  params:{request_servlet:'first.RegAppCommandServlet',reqCmd:'getStudentList',pri_no:FIXTURE_PRINCIPAL.teacherKey,search_type:'0'},session:true});
+  params:{request_servlet:'first.RegAppCommandServlet',reqCmd:'getStudentList',pri_no:FIXTURE_PRINCIPAL.teacherKey,clg_no:FIXTURE_PRINCIPAL.collegeKey,search_type:'0'},session:true});
  // The roster read is counted in the run line, not as a call.
  expect({calls:run.run.calls,requests:run.run.requests,lines:run.reports.map(l=>l.call)}).toEqual({calls:2,requests:6,lines:Array(2).fill('coursemanage.CourseDManageServlet GetMyCourseList')});
  const off=await probe({roster:()=>rosterAnswer(['770011',770013]),calls:[call('GetMyCourseList',{student_pri_no:'770012'})]});
@@ -573,6 +584,142 @@ test('direct_reads_r13_no_roster_entry_or_a_malformed_roster_refuses',async()=>{
  // An empty roster is a roster: a call with no student key runs.
  const empty=await probe({roster:()=>rosterAnswer([]),calls:[call('GetPreStudyInfo',{prestudy_key:'5001'})]});
  expect(empty.code).toBe('ok');
+});
+
+test('direct_reads_r13_the_roster_read_sends_the_college_key',async()=>{
+ // The committed roster entry: the teacher's key in pri_no, the college key in clg_no (exam/ExamResultActivity.java:384).
+ const rosterEntry=entry('getStudentList');
+ expect({params:rosterEntry.params,teacher:rosterEntry.teacherKeyParams,college:rosterEntry.collegeKeyParams}).toEqual({params:['search_type'],teacher:['pri_no'],college:['clg_no']});
+ // A fixture that answers the roster only when the college key is sent, as the first live run suggested the server does.
+ const strict:FixtureAnswer=params=>params.clg_no===FIXTURE_PRINCIPAL.collegeKey?rosterAnswer():json({result:'FAIL'});
+ const run=await probe({roster:strict,calls:[call('GetMyCourseList',{student_pri_no:ROSTER[0]!})]});
+ expect(run.code).toBe('ok');
+ const roster=run.lms.calls()[0]!;
+ expect({call:roster.call,params:roster.params,session:roster.session}).toEqual({call:'first.RegAppCommandServlet getStudentList',params:{request_servlet:'first.RegAppCommandServlet',
+  reqCmd:'getStudentList',search_type:'0',pri_no:FIXTURE_PRINCIPAL.teacherKey,clg_no:FIXTURE_PRINCIPAL.collegeKey},session:true});
+ // The run line carries the roster's rows: 2 here, 0 for an empty list, null when no roster read was sent.
+ expect({rosterRows:run.run.rosterRows,rosterShape:run.run.rosterShape}).toEqual({rosterRows:2,rosterShape:null});
+ const empty=await probe({roster:()=>rosterAnswer([]),calls:[call('GetPreStudyInfo',{prestudy_key:'5001'})]});
+ expect({code:empty.code,rosterRows:empty.run.rosterRows,rosterShape:empty.run.rosterShape}).toEqual({code:'ok',rosterRows:0,rosterShape:null});
+ const none=await probe({allowlist:withEntries(committed.entries.filter((e:any)=>e.name!=='getStudentList')),calls:[]});
+ expect({code:none.code,rosterRows:none.run.rosterRows,rosterShape:none.run.rosterShape}).toEqual({code:'direct_scope_refused',rosterRows:null,rosterShape:null});
+ // A call of a student off the roster is no refusal of the roster answer: its rows are counted and it has no shape.
+ const off=await probe({calls:[call('GetMyCourseList',{student_pri_no:OFF_ROSTER})]});
+ expect({code:off.code,rosterRows:off.run.rosterRows,rosterShape:off.run.rosterShape}).toEqual({code:'direct_scope_refused',rosterRows:2,rosterShape:null});
+ // Through the installed caller: the run line of the report holds rosterRows.
+ const s=await stage();
+ current=fixtureLms({allowed:allowedOf(committed),answers:defaultAnswers,roster:strict});
+ const caller=await runCaller(s,[call('GetMyCourseList',{student_pri_no:ROSTER[0]!})]);
+ expect({exitCode:caller.exitCode,stderr:caller.stderr}).toEqual({exitCode:0,stderr:''});
+ expect(caller.report.at(-1)).toMatchObject({run:true,generation:'g1',rosterRows:2,rosterShape:null,code:'ok'});
+ expect(Object.keys(caller.report.at(-1))).toEqual([...RUN_LINE_MEMBERS]);
+ expect(current.calls()[0]!.params.clg_no).toBe(FIXTURE_PRINCIPAL.collegeKey);
+},60000);
+test('direct_reads_r13_a_refused_roster_answer_reports_its_shape_without_values',async()=>{
+ const bytesOf=async(answer:()=>Response)=>(await answer().arrayBuffer()).byteLength;
+ const valued=()=>json({result:CANARY.answer,message:CANARY.param,[ROSTER[0]!]:CANARY.number,'학생':CANARY.key});
+ const cases:{label:string;answer:()=>Response;shape:Record<string,unknown>;rows:number|null}[]=[
+  {label:'object without a list',answer:valued,shape:{contentType:'application/json',json:true,memberNames:['result','message'],opaqueFieldCount:2},rows:null},
+  {label:'rows without a key',answer:()=>json({result:'OK',student_list:[{user_name:CANARY.answer},{user_key:1.5}]}),
+   shape:{contentType:'application/json',json:true,memberNames:['result','student_list'],opaqueFieldCount:0},rows:2},
+  {label:'list not an array',answer:()=>json({student_list:{[ROSTER[0]!]:CANARY.answer}}),shape:{contentType:'application/json',json:true,memberNames:['student_list'],opaqueFieldCount:0},rows:null},
+  {label:'array',answer:()=>json([{user_key:ROSTER[0]}]),shape:{contentType:'application/json',json:true,memberNames:[],opaqueFieldCount:0},rows:null},
+  {label:'page',answer:()=>new Response('<html>'+CANARY.answer+'</html>',{headers:{'content-type':'text/html;charset=EUC-KR'}}),
+   shape:{contentType:'text/html',json:false,memberNames:[],opaqueFieldCount:0},rows:null},
+ ];
+ for(const c of cases){
+  const run=await probe({roster:c.answer,calls:[call('getUserWorkBookList',{pri_no:ROSTER[0]!})]});
+  expect({label:c.label,code:run.code,calls:run.lms.calls().length,lines:run.lines.length,rosterRows:run.run.rosterRows,rosterShape:run.run.rosterShape})
+   .toEqual({label:c.label,code:'direct_scope_refused',calls:1,lines:1,rosterRows:c.rows,rosterShape:{...c.shape,bytes:await bytesOf(c.answer)}});
+  expect(Object.keys(run.run.rosterShape)).toEqual(['contentType','json','memberNames','opaqueFieldCount','bytes']);
+  expect({label:c.label,canaries:canariesIn(JSON.stringify(run.lines))}).toEqual({label:c.label,canaries:[]});
+ }
+ // Through the installed caller: the report's run line holds the shape, and no value is in the report or the output.
+ const s=await stage();
+ current=fixtureLms({allowed:allowedOf(committed),answers:defaultAnswers,roster:valued});
+ const run=await runCaller(s,[call('getUserWorkBookList',{pri_no:ROSTER[0]!})]);
+ expect({exitCode:run.exitCode,stderr:run.stderr,lines:run.report.length}).toEqual({exitCode:1,stderr:'direct_scope_refused\n',lines:1});
+ expect(run.report[0]).toMatchObject({run:true,generation:'g1',code:'direct_scope_refused',rosterRows:null,
+  rosterShape:{contentType:'application/json',json:true,memberNames:['result','message'],opaqueFieldCount:2,bytes:await bytesOf(valued)}});
+ expect(canariesIn(run.stdout+run.stderr+readFileSync(join(run.reportDir,run.reports[0]!),'utf8'))).toEqual([]);
+ // The caller checks the run line's rosterShape and rosterRows: a member name that R6 leaves out, a member off the
+ // table or a count that is not one ends the run as an endpoint failure, and the line is not written.
+ const runLine={run:true,generation:null,startedAt:'2040-01-07T01:00:00.000Z',loginMs:1,rosterMs:1,rosterRows:null,
+  rosterShape:{contentType:'application/json',json:true,memberNames:['result'],opaqueFieldCount:0,bytes:10},calls:0,requests:4,code:'direct_scope_refused'};
+ const printing=(line:unknown)=>`process.stdout.write(${JSON.stringify(JSON.stringify(line)+'\n')});process.exitCode=1;\n`;
+ const good=await runCaller(await stage({bundle:printing(runLine)}),[]);
+ expect({stderr:good.stderr,line:good.report.at(-1)}).toEqual({stderr:'direct_scope_refused\n',line:{...runLine,generation:'g1'}});
+ const bad=[{rosterShape:{...runLine.rosterShape,memberNames:[CANARY.answer]}},{rosterShape:{...runLine.rosterShape,memberNames:['학생']}},
+  {rosterShape:{...runLine.rosterShape,extra:1}},{rosterShape:{...runLine.rosterShape,bytes:-1}},{rosterShape:'shape'},{rosterRows:-1},{rosterRows:'2'},{rosterRows:1.5}];
+ for(const over of bad){
+  const r=await runCaller(await stage({bundle:printing({...runLine,...over})}),[]);
+  expect({over,stderr:r.stderr,code:r.report.at(-1)?.code,shape:r.report.at(-1)?.rosterShape,rows:r.report.at(-1)?.rosterRows})
+   .toEqual({over,stderr:'direct_probe_endpoint_failed\n',code:'direct_probe_endpoint_failed',shape:null,rows:null});
+  expect(canariesIn(r.stdout+r.stderr+(r.reports[0]?readFileSync(join(r.reportDir,r.reports[0]),'utf8'):''))).toEqual([]);
+ }
+},120000);
+test('direct_reads_college_key_params_are_filled_from_the_verified_login',async()=>{
+ // The caller readings (specs/academy-mcp/direct-reads.md, Interface "Allowlist", Example): the names whose caller value
+ // is CommDefine.getUserSchoolKey, out of params.
+ const college:Record<string,string[]>={GetTodayClassStudentList:['clg_no'],GetStudentClassStatusList:['clg_no'],getStudentList:['clg_no'],
+  getStudentExamResult:['clg_no'],actTestingSearchList:['clg_no'],actTestingResultDetail:[],appTestingList:[],GetMyPreStudyList:['school_key'],
+  GetCtPreStudyListInfo:[],GetUnPreStudyListInfo:[],GetPreStudyInfo:[],getUserWorkBookList:['clg_no'],GetMyCourseList:['clg_no'],GetMyCourseUnitList:['clg_no']};
+ expect(Object.fromEntries(entries.map(e=>[e.name,e.collegeKeyParams]))).toEqual(college);
+ for(const e of entries)expect({name:e.name,inParams:e.params.filter(n=>['clg_no','school_key'].includes(n))}).toEqual({name:e.name,inParams:[]});
+ // Each is filled with the college key of the verified login, on every call of its entry.
+ for(const e of entries.filter(x=>x.collegeKeyParams.length)){
+  const params=e.studentKeyParams.length?{[e.studentKeyParams[0]!]:ROSTER[0]!}:{};
+  const run=await probe({calls:[call(e.name,params)]});
+  const sent=run.lms.calls().at(-1)!;
+  expect({name:e.name,code:run.code,call:sent.call,keys:e.collegeKeyParams.map(n=>sent.params[n])})
+   .toEqual({name:e.name,code:'ok',call:e.servlet+' '+e.name,keys:e.collegeKeyParams.map(()=>FIXTURE_PRINCIPAL.collegeKey)});
+ }
+ const noKey=await probe({calls:[call('GetPreStudyInfo',{prestudy_key:'5001'})]});
+ expect(Object.keys(noKey.lms.calls().at(-1)!.params).sort()).toEqual(['prestudy_key','reqCmd','request_servlet']);
+ // A call never carries one: it is not that entry, and the run sends nothing.
+ for(const bad of [call('getUserWorkBookList',{pri_no:ROSTER[0]!,clg_no:FIXTURE_PRINCIPAL.collegeKey}),call('GetMyPreStudyList',{user_key:ROSTER[0]!,school_key:'88001'}),
+  call('getStudentList',{search_type:'0',clg_no:'88001'})]){
+  const run=await probe({calls:[bad]});
+  expect({code:run.code,requests:run.run.requests,lms:run.lms.requests.length,opened:run.opened}).toEqual({code:'direct_call_not_allowlisted',requests:0,lms:0,opened:0});
+ }
+ // The allowlist refuses a collegeKeyParams member that is missing, not a list of names, or shares a name with params,
+ // teacherKeyParams, request_servlet or the name parameter.
+ const missing=appEntry();delete (missing as any).collegeKeyParams;
+ for(const bad of [missing,appEntry({collegeKeyParams:['pri_no']}),appEntry({teacherKeyParams:['clg_no']}),appEntry({collegeKeyParams:['request_servlet']}),
+  appEntry({collegeKeyParams:['reqCmd']}),appEntry({collegeKeyParams:['clg_no','clg_no']}),appEntry({collegeKeyParams:'clg_no' as any}),appEntry({collegeKeyParams:['clg no']})]){
+  expect(refusalOf(()=>parseAllowlist(withEntries([bad])))).toBe('direct_allowlist_invalid');
+ }
+ expect(refusalOf(()=>parseAllowlist(withEntries([appEntry({collegeKeyParams:[]})])))).toBeNull();
+ // The value is the login's: the login refuses a page of another college (AcademyHttpClient's g_clg_no check) before
+ // the roster read, and the key the login answers is the one sent.
+ const otherCollege='<a>[로그아웃]</a><form name="userForm"><input name="pri_no" value="99001"></form><form name="form1"><input name="g_pri_no" value="99001"><input name="g_clg_no" value="88002"><input name="g_mem_type" value="teacher"></form>';
+ const conflict=await probe({calls:[call('getUserWorkBookList',{pri_no:ROSTER[0]!})],studyCourse:()=>new Response(otherCollege,{headers:{'content-type':'text/html'}})});
+ expect({code:conflict.code,calls:conflict.lms.calls().length,lines:conflict.lines.length}).toEqual({code:'authentication_required',calls:0,lines:1});
+ const answered=await probe({calls:[call('getUserWorkBookList',{pri_no:ROSTER[0]!})],loginAnswer:answer=>({...(answer as object),collegeKey:'88003'})});
+ expect({code:answered.code,keys:answered.lms.calls().map(r=>r.params.clg_no)}).toEqual({code:'ok',keys:['88003','88003']});
+ // A login answer with no verified college key refuses before any call, and its value is not reported.
+ for(const answer of [{state:'authenticated'},{state:'authenticated',collegeKey:'0'},{state:'authenticated',collegeKey:CANARY.param},
+  {state:'authenticated',collegeKey:88001},{state:'pending',collegeKey:'88001'},null,'88001']){
+  const run=await probe({calls:[call('getUserWorkBookList',{pri_no:ROSTER[0]!})],loginAnswer:()=>answer});
+  expect({answer,code:run.code,calls:run.lms.calls().length,lines:run.lines.length,canaries:canariesIn(JSON.stringify(run.lines))})
+   .toEqual({answer,code:'authentication_required',calls:0,lines:1,canaries:[]});
+ }
+ expect(collegeKeyOfLogin({state:'authenticated',principalKey:'99001',collegeKey:'88001',transport:'direct_http_api'})).toBe('88001');
+ // The endpoint's own login (src/direct-probe-server.ts): the owner backend's authenticateOwner() passes back the
+ // client's answer, so the college key is the one its login verified.
+ expect(readFileSync(join(MODULE,'src/direct-probe-server.ts'),'utf8')).toContain('return ownerProbeLogin(native);');
+ for(const page of [undefined,otherCollege]){
+  const lms=fixtureLms({allowed:allowedOf(committed),studyCourse:page?()=>new Response(page,{headers:{'content-type':'text/html'}}):undefined});
+  const client=new AcademyHttpClient(FIXTURE_PRINCIPAL,(url,init)=>lms.handler(new Request(url,init)));
+  const backend=new NativeDailyRecordBackend(client as never,{teacherId:FIXTURE_PRINCIPAL.teacherKey,teacherLabel:FIXTURE_PRINCIPAL.teacherLabel,students:[],sourceBundleSha256:''},
+   ()=>({username:CANARY.user,password:CANARY.password}));
+  const login=ownerProbeLogin({backend,close:()=>client.close()});
+  const outcome=await login.login().then(()=>'ok',()=>'refused');
+  expect({page:page?'other college':'own college',outcome,teacherKey:login.teacherKey(),collegeKey:login.collegeKey()})
+   .toEqual(page?{page:'other college',outcome:'refused',teacherKey:FIXTURE_PRINCIPAL.teacherKey,collegeKey:''}
+    :{page:'own college',outcome:'ok',teacherKey:FIXTURE_PRINCIPAL.teacherKey,collegeKey:FIXTURE_PRINCIPAL.collegeKey});
+  login.close();
+ }
 });
 
 // R15

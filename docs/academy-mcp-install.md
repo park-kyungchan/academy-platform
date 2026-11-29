@@ -153,6 +153,11 @@ The call list is a JSON array of `{servlet, nameParam, name, method, params}` ca
 `release/direct-reads-allowlist.json`; the report holds shapes and timings, never a value. A refusal prints its code on
 standard error with exit 1 (`lesson_window`, `direct_probe_not_installed`, `direct_call_not_allowlisted`,
 `direct_scope_refused`, `owner_account_busy`, `authentication_required` and the others of the specification's "Codes").
+The report's last line is the run line. Its `rosterRows` is the number of rows of the roster read's `student_list`
+(`null` when the answer has none or no roster read was sent); when the run ends with `direct_scope_refused` because of
+the roster answer, its `rosterShape` holds that answer's media type, whether it parsed as JSON, its top-level member
+names and byte count, never a value. The probe fills the teacher's key and the college key of the verified login
+itself: a call list never carries `clg_no` or `school_key` where the allowlist entry names them in `collegeKeyParams`.
 
 The script's test hook (`ACADEMY_MCP_INSTALL_TEST_BUILD`, used by `scripts/test-academy-mcp-install.sh` only) replaces
 the build by a script that writes a fixed stub; it requires `ACADEMY_MCP_INSTALL_TEST_ROOT` (`install_test_root_missing`),
