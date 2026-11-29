@@ -88,8 +88,18 @@ export const textbookSectionResultsSchema=z.object({displayName:z.string().trim(
   sourceTitles:z.array(z.string().trim().min(1).max(200)).min(1).max(12).refine(v=>new Set(v).size===v.length,'unique_source_titles_required')}).strict();
 export type TextbookSectionResults=WithRequest<z.infer<typeof textbookSectionResultsSchema>>;
 export type TextbookSectionObservation={student:{studentId:string;displayName:string};courseKey:string;bookNo:string;
-  records:{sourceTitle:string;score:number;correctCount:number;itemCount:number;items:{ordinal:string;lectureKey:string|null;outerLectureKey:string|null;scoring:'O'|'X'}[];sourceDate:{literal:string|null;precision:string;meaning:string}}[];observedAt:string;coverage:string;bookSelection?:BookSelection;
+  records:({sourceTitle:string;score:number;correctCount:number;itemCount:number;items:{ordinal:string;lectureKey:string|null;outerLectureKey:string|null;scoring:'O'|'X'}[];sourceDate:{literal:string|null;precision:string;meaning:string}}&SectionAttemptKeys)[];observedAt:string;coverage:string;bookSelection?:BookSelection;
   bindingSource?:'historical_key_registry'};
+/** The attempt keys of a section row (specs/academy-mcp/direct-key-lookup.md R14), as a backend gives them: the attempt key
+ * (`testing_no`) and paper number (`p_no`, `pNo`) of the one source row, strings of digits, or null when the row is not tied to
+ * one source row. A row whose backend gives neither answers both null. */
+export type SectionAttemptKeys={testingNo?:string|null;paperNo?:string|null};
+const digitKey=(value:unknown)=>typeof value==='string'&&/^[0-9]{1,16}$/.test(value)?value:null;
+/** The row with its `testingNo` and `paperNo` members, null where the backend gives no key of digits; never another row's. */
+function withAttemptKeys<T extends SectionAttemptKeys>(row:T):Omit<T,'testingNo'|'paperNo'>&{testingNo:string|null;paperNo:string|null}{
+  const testingNo=digitKey(row.testingNo);
+  return {...row,testingNo,paperNo:testingNo===null?null:digitKey(row.paperNo)};
+}
 /** Prestudy video read by exact student name. Upload (waiting list), completed
  * list membership, AI score/star literals and teacher review are four
  * distinct axes; teacherJudgment is never derived from a source OK/score. */
@@ -150,7 +160,7 @@ export type TextbookSectionResultsByNameInput=Omit<TextbookSectionResultsGet,'co
 export const clinicPaperStatusGetSchema=z.object(textbookByNameShape).strict();
 export type ClinicPaperStatusGet=WithRequest<z.infer<typeof clinicPaperStatusGetSchema>>;
 export type ClinicPaperStatusObservation={student:{studentId:string;displayName:string};courseKey:string;bookNo:string;bookLabel:string;
-  sections:{sourceTitle:string;originalAttempt:'observed_original_attempt'|'paper_row_observed'|'not_observed_in_scope';
+  sections:{sourceTitle:string;testingNo:string|null;paperNo:string|null;originalAttempt:'observed_original_attempt'|'paper_row_observed'|'not_observed_in_scope';
     score:number|null;correctCount:number|null;itemCount:number|null;
     wrongItems:{ordinal:string;lectureKey:string|null;outerLectureKey:string|null}[]|null;
     clinicEligible:boolean|null;sourceDate:{literal:string|null;meaning:string}|{literal:string|null;precision:string;meaning:string}}[];
@@ -176,7 +186,7 @@ export type ItemSectionTraceObservation=
 export type HistoricalBindingSource={bindingSource?:'historical_key_registry'};
 export type HistoricalReportSummary={bookTitle:string;period:string;myAverage:number;allAverage:number;chapterCount:number};
 export type TextbookSectionIndexObservation={student:{studentId:string;displayName:string};courseKey:string;bookNo:string;bookLabel:string;
-  index:{sourceTitle:string;sourceDate:{literal:string|null;meaning:string};sources?:string[]}[];observedAt:string;coverage:string;indexBasis?:string;bookSelection?:BookSelection;
+  index:({sourceTitle:string;sourceDate:{literal:string|null;meaning:string};sources?:string[]}&SectionAttemptKeys)[];observedAt:string;coverage:string;indexBasis?:string;bookSelection?:BookSelection;
   reportSummary?:HistoricalReportSummary}&HistoricalBindingSource;
 export type TextbookSectionInterviewObservation={kind:'interview_required';student:{studentId:string;displayName:string};bindings:{bookLabel:string;bookNo:string;hint?:string}[];reason:'multiple_book_bindings_select_one';observedAt:string;bookSelection?:BookSelection};
 export type TextbookSectionResultsByNameObservation=TextbookSectionObservation|TextbookSectionIndexObservation|TextbookSectionInterviewObservation;
@@ -550,9 +560,12 @@ export class DailyRecordService {
           if(!Array.isArray(records)||records.length!==input.sourceTitles.length
             ||new Set(records.map(r=>r.sourceTitle)).size!==input.sourceTitles.length
             ||records.some(r=>!input.sourceTitles!.includes(r.sourceTitle)))throw Error('textbook_section_scope_conflict');
-          if(input.view==='compact')return {...base,status:'observed' as const,...observation,records:records.map(({items:_items,...rest})=>rest)};
-        }else if(!Array.isArray((observation as TextbookSectionIndexObservation).index))throw Error('textbook_section_scope_conflict');
-        return {...base,status:'observed' as const,...observation};
+          if(input.view==='compact')return {...base,status:'observed' as const,...observation,records:records.map(({items:_items,...rest})=>withAttemptKeys(rest))};
+          return {...base,status:'observed' as const,...observation,records:records.map(withAttemptKeys)};
+        }
+        const index=(observation as TextbookSectionIndexObservation).index;
+        if(!Array.isArray(index))throw Error('textbook_section_scope_conflict');
+        return {...base,status:'observed' as const,...observation,index:index.map(withAttemptKeys)};
       });
       if(toolResultBytes(result)>512*1024)throw Error('textbook_section_result_too_large');
       return freezeLabelData(result);
@@ -584,15 +597,16 @@ export class DailyRecordService {
             ||grading.records.some(r=>!input.sourceTitles!.includes(r.sourceTitle)))throw Error('clinic_paper_scope_conflict');
           sections=grading.records.map(r=>{
             const wrongItems=r.items.filter(i=>i.scoring==='X').map(i=>({ordinal:i.ordinal,lectureKey:i.lectureKey,outerLectureKey:i.outerLectureKey}));
-            return {sourceTitle:r.sourceTitle,originalAttempt:'observed_original_attempt' as const,score:r.score,
+            const keys=withAttemptKeys(r);
+            return {sourceTitle:r.sourceTitle,testingNo:keys.testingNo,paperNo:keys.paperNo,originalAttempt:'observed_original_attempt' as const,score:r.score,
               correctCount:r.correctCount,itemCount:r.itemCount,wrongItems,clinicEligible:wrongItems.length>0,sourceDate:r.sourceDate};
           });
           observedAt=grading.observedAt;coverage=grading.coverage;
         }else{
           const indexObs=first as TextbookSectionIndexObservation;
           if(!Array.isArray(indexObs.index))throw Error('clinic_paper_scope_conflict');
-          sections=indexObs.index.map(r=>({sourceTitle:r.sourceTitle,originalAttempt:'paper_row_observed' as const,score:null,
-            correctCount:null,itemCount:null,wrongItems:null,clinicEligible:null,sourceDate:r.sourceDate}));
+          sections=indexObs.index.map(r=>{const keys=withAttemptKeys(r);return {sourceTitle:r.sourceTitle,testingNo:keys.testingNo,paperNo:keys.paperNo,originalAttempt:'paper_row_observed' as const,score:null,
+            correctCount:null,itemCount:null,wrongItems:null,clinicEligible:null,sourceDate:r.sourceDate};});
           observedAt=indexObs.observedAt;coverage=indexObs.coverage;indexBasis=indexObs.indexBasis;
         }
         const observation:ClinicPaperStatusObservation={student:first.student,courseKey:first.courseKey,bookNo:first.bookNo,

@@ -9,12 +9,12 @@ import {lmsRequestRole} from './network-deny.ts';
 import {ClinicPaperService} from '../src/clinic-write-tools.ts';
 import {keptTools,newSurfaceTools,surfaceOrder} from '../src/consolidated-tools.ts';
 import {
-  BOOK_INCORRECT_WIRE_SHA256,CLINIC_TOOL_FAMILY,CLINIC_WIRE_SHA256,expectedWireHash,wireSha256OfPage,qualifyClinicRequest,writeFields,
+  BOOK_INCORRECT_WIRE_SHA256,CLINIC_TOOL_FAMILY,CLINIC_WIRE_SHA256,expectedWireHash,parseWrongNoteSources,wireSha256OfPage,qualifyClinicRequest,writeFields,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts';
 import {GatedWriteLedger,changeSha256Of,ledgerRefusedRoot,gatedWriteLedgerConfiguration,reviewTokenOf,type AttemptRecord} from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger.ts';
 import {clinicRequestEffect,testpageSelectExRequestEffect} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry.ts';
 import {
-  BOOK,COOKIE_CANARY,COURSE,NAME_CANARY,PAPER,STUDENT,TESTING,TESTING2,answerItemPrintList,answerPaper,bookPage,clinicPage,fixtureLms,fixturePort,pageHashes,scoreAnswer,type FixtureLms,
+  BOOK,COOKIE_CANARY,COURSE,NAME_CANARY,PAPER,STUDENT,TESTING,TESTING2,answerItemPrintList,answerPaper,bookPage,clinicPage,fixtureLms,fixturePort,noteDate,noteSectionText,pageHashes,scoreAnswer,type FixtureLms,
 } from './gated-write-fixture-lms.ts';
 
 // specs/academy-mcp/gated-writes.md R1-R16 for academy_clinic_paper_review and academy_clinic_paper_save. Invented numeric keys, synthetic
@@ -945,6 +945,65 @@ describe('gated writes R15, R16: no write after a refusal, and nothing private i
   });
 });
 
+// ---- review sources (specs/academy-mcp/direct-key-lookup.md R15, gated-writes.md R16) ----------------------------
+describe('review sources: testingSources beside the book_incorrect change',()=>{
+  const source=(testingNo:string)=>({testingNo,sectionText:noteSectionText(testingNo),dateLiteral:noteDate(testingNo)});
+  const noteOf=(rows:Record<string,unknown>[])=>JSON.stringify({result:'ok',noteResultList:rows.map(r=>({pri_no:Number(STUDENT),cls_no:0,p_no:Number(PAPER),name:NAME_CANARY,...r}))});
+  test('section_keys_book_incorrect_review_lists_sources',async()=>{
+    const s=await scratch();
+    try{
+      const lms=fixtureLms();lms.state.allowWrite=false;lms.state.noteTestingNos=[TESTING,TESTING2];
+      const h=harness(s.ledger,{lms});
+      // Every testing number of the change, in the change's order, from the note rows the review read.
+      const all=await h.reviewed(bookInput());
+      expect(all.change.testingNos).toEqual([TESTING,TESTING2]);
+      expect(all.testingSources).toEqual([source(TESTING),source(TESTING2)]);
+      const chosen=await h.reviewed(bookInput({testingNos:[TESTING2]}));
+      expect(chosen.testingSources).toEqual([source(TESTING2)]);
+      // Outside the change: neither the change, the token nor the ledger's record holds it.
+      expect(Object.keys(all.change).sort()).toEqual(['bookNo','courseKey','kind','studentKey','testingNos']);
+      expect(all.reviewToken).toBe(reviewTokenOf({tool:CLINIC_TOOL_FAMILY,change:all.change,studentKey:STUDENT,scopeKey:SAVE_SCOPE_BOOK,wireSha256:pageHashes().bookIncorrect,expiresAt:all.expiresAt}));
+      expect(h.records().find((r:any)=>r.reviewToken===all.reviewToken)).toMatchObject({kind:'reviewed',changeSha256:changeSha256Of(all.change)});
+      // The review reads only the note it reads today (one wire page and one note read), and sends no write.
+      expect(sig(lms).slice(-2)).toEqual([`GET ${PAGE_BOOK} getTextBookMain read`,`POST ${SELECT} getWrongAnswerNoteResult read`]);
+      expect(lms.writes()).toEqual([]);
+      // A clinic review has no review sources.
+      expect((await h.reviewed(clinicInput())).testingSources).toBeUndefined();
+      // The save neither takes nor answers it.
+      expect(await h.service.save(h.approve(all,{testingSources:all.testingSources}))).toMatchObject({status:'refused',code:'tool_input_invalid'});
+      lms.state.allowWrite=true;
+      const saved:any=await h.service.save(h.approve(all));
+      expect(saved.status).toBe('saved');expect(saved.testingSources).toBeUndefined();
+      // The reconciling review of an open attempt lists them from its own note read.
+      new GatedWriteLedger(s.ledger).append({kind:'attempt',attemptId:'crashed-sources',tool:CLINIC_TOOL_FAMILY,reviewToken:'1'.repeat(64),changeSha256:'2'.repeat(64),
+        studentKey:STUDENT,scopeKey:SAVE_SCOPE_BOOK,step:'before_write',state:'open',at:new Date(T0).toISOString(),runId:'crashed-run'});
+      const reconciled=await h.reviewed(bookInput());
+      expect(reconciled.testingSources).toEqual([source(TESTING),source(TESTING2)]);
+      expect(h.attempts().filter(a=>a.attemptId==='crashed-sources').map(a=>a.step+':'+a.state)).toEqual(['before_write:open','reconciled:absent']);
+      // Several rows of one testing number agree or give null; a title without the name suffix, a rest that holds the name,
+      // no name, or an apply_date that is not a string give null.
+      const odd=fixtureLms();
+      odd.state.noteAnswer=()=>noteOf([
+        {testing_no:88011,testing_name:'Same section - '+NAME_CANARY,apply_date:'02-01'},{testing_no:88011,testing_name:'Same section - '+NAME_CANARY,apply_date:'02-01'},
+        {testing_no:88012,testing_name:'One section - '+NAME_CANARY,apply_date:'02-02'},{testing_no:88012,testing_name:'Other section - '+NAME_CANARY,apply_date:'02-03'},
+        {testing_no:88013,testing_name:'No suffix section',apply_date:2},
+        {testing_no:88014,testing_name:'Section of '+NAME_CANARY+' - '+NAME_CANARY,apply_date:null},
+        {testing_no:88015,testing_name:'Unnamed section - ',name:'',apply_date:'02-05'},
+      ]);
+      const oddReview=await harness(s.ledger,{lms:odd}).reviewed(bookInput());
+      expect(oddReview.change.testingNos).toEqual(['88011','88012','88013','88014','88015']);
+      expect(oddReview.testingSources).toEqual([
+        {testingNo:'88011',sectionText:'Same section',dateLiteral:'02-01'},{testingNo:'88012',sectionText:null,dateLiteral:null},
+        {testingNo:'88013',sectionText:null,dateLiteral:null},{testingNo:'88014',sectionText:null,dateLiteral:null},{testingNo:'88015',sectionText:null,dateLiteral:'02-05'},
+      ]);
+      // A testing number without a note row, and a body that cannot be read, give both null.
+      expect(parseWrongNoteSources(noteOf([{testing_no:88011,testing_name:'A - '+NAME_CANARY,apply_date:'02-01'}]),['88019','88011'])).toEqual([
+        {testingNo:'88019',sectionText:null,dateLiteral:null},{testingNo:'88011',sectionText:'A',dateLiteral:'02-01'}]);
+      expect(parseWrongNoteSources('not json',['88011'])).toEqual([{testingNo:'88011',sectionText:null,dateLiteral:null}]);
+    }finally{await s.cleanup();}
+  });
+});
+
 // ---- through the endpoint and the bridge ----------------------------------------------------------------
 describe('gated writes: the audited endpoint and the bridge',()=>{
   const deny=resolve(import.meta.dir,'network-deny.ts'),fixture=resolve(import.meta.dir,'gated-write-fixture.ts'),entry=resolve(import.meta.dir,'../src/neutral-server.ts');
@@ -967,6 +1026,43 @@ describe('gated writes: the audited endpoint and the bridge',()=>{
     }finally{await client?.close();await transport?.close();await rm(base,{recursive:true,force:true});}
   }
   const receipts=async(base:string)=>Promise.all((await readdir(resolve(base,'receipts'))).map(async n=>({name:n,value:JSON.parse(await readFile(resolve(base,'receipts',n),'utf8'))})));
+  test('section_keys_review_sources_hold_no_name',async()=>{
+    const s=await scratch();
+    try{
+      const lms=fixtureLms();lms.state.noteTestingNos=[TESTING,TESTING2];
+      const h=harness(s.ledger,{lms});
+      const review=await h.reviewed(bookInput());
+      // The note's titles end with the name; the review sources are those titles without it.
+      expect(review.testingSources.map((t:any)=>t.sectionText)).toEqual([noteSectionText(TESTING),noteSectionText(TESTING2)]);
+      expect(JSON.stringify(review)).not.toContain(NAME_CANARY);
+      const saved:any=await h.service.save(h.approve(review));
+      expect(saved.status).toBe('saved');
+      // A refusal after the note read names no section text.
+      const drifted=fixtureLms();drifted.state.noteTestingNos=[TESTING];
+      const refused:any=await harness(s.ledger,{lms:drifted}).service.review(bookInput({testingNos:[TESTING2]}));
+      expect(refused).toMatchObject({status:'refused',code:'clinic_scope_unresolved'});
+      // An unparsed write answer leaves the attempt open; its answer and its ledger record name no section text either.
+      const failed=fixtureLms();failed.state.noteTestingNos=[TESTING];failed.state.writeAnswer=()=>'not an answer';
+      const f=harness(s.ledger,{lms:failed}),unverified:any=await f.service.save(f.approve(await f.reviewed(bookInput())));
+      expect(unverified.status).toBe('unverified');
+      // The section text appears in the review's answer only: never in a save answer, an error or the ledger.
+      const elsewhere=JSON.stringify([saved,refused,unverified])+readFileSync(s.ledger,'utf8');
+      for(const canary of [NAME_CANARY,noteSectionText(TESTING),noteSectionText(TESTING2),'testingSources'])
+        expect({canary,found:elsewhere.includes(canary)}).toEqual({canary,found:false});
+    }finally{await s.cleanup();}
+    // Through the audited endpoint and the bridge: the answer holds the section text, no receipt, event or ledger line does.
+    await bridge(async({base,client})=>{
+      const review:any=await client.callTool({name:'academy_clinic_paper_review',arguments:bookInput()});
+      expect(review.structuredContent).toMatchObject({status:'reviewed',testingSources:[{testingNo:TESTING,sectionText:noteSectionText(TESTING),dateLiteral:noteDate(TESTING)}]});
+      expect(JSON.stringify(review)).not.toContain(NAME_CANARY);
+      const saved:any=await client.callTool({name:'academy_clinic_paper_save',arguments:{reviewToken:review.structuredContent.reviewToken,userApproved:true,change:review.structuredContent.change}});
+      expect(saved.structuredContent).toMatchObject({status:'saved'});
+      const files=async(dir:string):Promise<string[]>=>(await Promise.all((await readdir(dir,{withFileTypes:true})).map(e=>e.isDirectory()?files(resolve(dir,e.name)):[resolve(dir,e.name)]))).flat();
+      const written=(await Promise.all((await files(base)).map(f=>readFile(f,'utf8')))).join('\n')+JSON.stringify(saved);
+      // The member's name is in the tool's description, which the bridge's discovery writes; its values are not.
+      for(const canary of [NAME_CANARY,noteSectionText(TESTING),noteDate(TESTING)])expect({canary,found:written.includes(canary)}).toEqual({canary,found:false});
+    });
+  },60000);
   test('gated_writes_bridge_a_saved_paper_records_academy_writes_1_and_an_unconfirmed_post_records_an_unknown_effect',async()=>{
     await bridge(async({base,client})=>{
       const tools=(await client.listTools()).tools.map(t=>t.name);

@@ -81,7 +81,7 @@ interface SourcePort {
   writeExamMultipart?(path:string,members:readonly (readonly [string,string])[]):Promise<string>;
   readPrestudyReport?(input:{teacherLabel:string;studentName:string;studentKey:string;prestudyKey:string}):Promise<{sections:unknown[];scores:number[];prestudyKey:string;sourceRecord:{prestudyKey:string;unitLabel:string|null;dateLiteral:string|null};encodingResult:string|null;observedAt:string;coverage:string}>;
   readTextbookBindings?(input:{teacherLabel:string;studentName:string;studentKey:string}):Promise<{courseKey:string;bookNo:string;studentKey:string;bookLabel:string}[]>;
-  inspectTextbookIndex?(input:unknown):Promise<{rows:{sourceTitle:string;sourceDate:{literal:string|null;meaning:string};sources?:string[]}[];indexBasis?:string;coverage?:string}>;
+  inspectTextbookIndex?(input:unknown):Promise<{rows:{sourceTitle:string;paperKey?:string;attemptKey?:string;paperNo?:null;sourceDate:{literal:string|null;meaning:string};sources?:string[]}[];indexBasis?:string;coverage?:string}>;
   /** Direct-key historical reads (specs/academy-mcp/direct-key-lookup.md R3): the wrong-answer
    * note, the course-book report and, for sourceTitles, the single-user result of a verified attempt. */
   readHistoricalTextbookIndex?(input:HistoricalKeys):Promise<{rows:{sourceTitle:string;paperKey:string;attemptKey:string;sourceDate:{literal:string|null;meaning:string}}[];observedAt:string}>;
@@ -92,9 +92,20 @@ interface SourcePort {
   readHistoricalTextbookSections?(input:HistoricalKeys&{attempts:{sourceTitle:string;paperKey:string;attemptKey:string;sourceDateLiteral:string|null}[]}):Promise<{family:string;status:string;records:SectionRecord[];observedAt:string;coverage:string}>;
 }
 type HistoricalKeys={teacherLabel:string;studentKey:string;studentName:string;courseKey:string;bookNo:string};
-type SectionRecord={sourceTitle:string;studentKey:string;studentName:string;courseKey:string;bookNo:string;
+type SectionRecord={sourceTitle:string;studentKey:string;studentName:string;courseKey:string;bookNo:string;paperKey?:string;attemptKey?:string;paperNo?:null;
   score:number;items:{originalOrdinal:string;lectureKey?:string|number|null;outerLectureKey?:string|number|null;scoring:string}[];sourceDate:{literal:string|null;precision:string;meaning:string}};
 type LiveBinding={courseKey:string;bookNo:string;studentKey:string;bookLabel:string};
+/**
+ * The attempt keys of an answer row (specs/academy-mcp/direct-key-lookup.md R14): `testingNo` is the source row's attempt key and
+ * `paperNo` its paper number, strings of decimal digits. A row without its attempt key, or whose paper number the client marked
+ * `paperNo: null` (another source row of the attempt carries another one), is not tied to one source row: null, never another row's.
+ */
+export function attemptKeysOf(row:object):{testingNo:string|null;paperNo:string|null}{
+  const digits=(value:unknown)=>typeof value==='string'&&/^[0-9]{1,16}$/.test(value)?value:null;
+  const source=row as {attemptKey?:unknown;paperKey?:unknown;paperNo?:unknown};
+  const testingNo=digits(source.attemptKey);
+  return {testingNo,paperNo:testingNo===null||source.paperNo===null?null:digits(source.paperKey)};
+}
 /** The positive-integer key rule of R6, as readLiteralKey of the LMS client takes it. */
 const directKey=(value:string)=>/^[1-9][0-9]{0,15}$/.test(value)&&Number(value)<=Number.MAX_SAFE_INTEGER;
 /** The book a call reads: a live binding (R1), historical keys (R2), or a question to the teacher. */
@@ -321,8 +332,7 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     await this.#authenticate();
     const raw=await this.client.execute({family:'textbook',teacherLabel:this.admission.teacherLabel,studentKey:student.studentId,
       studentName:student.displayName,courseKey:input.courseKey,bookNo:input.bookNo,sourceTitles:[...input.sourceTitles],gradeViewAdmission:true}) as unknown as {
-        family:string;status:string;records:{sourceTitle:string;studentKey:string;studentName:string;courseKey:string;bookNo:string;
-          score:number;items:{originalOrdinal:string;lectureKey?:string|number|null;outerLectureKey?:string|number|null;scoring:string}[];sourceDate:{literal:string|null;precision:string;meaning:string}}[];observedAt:string;coverage:string};
+        family:string;status:string;records:SectionRecord[];observedAt:string;coverage:string};
     if(raw.family!=='textbook'||raw.status!=='observed'||!Array.isArray(raw.records)||raw.records.length!==input.sourceTitles.length)
       throw Error('textbook_section_result_unqualified');
     const records=raw.records.map(r=>{
@@ -330,7 +340,7 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
         ||!input.sourceTitles.includes(r.sourceTitle)||typeof r.score!=='number'||!Array.isArray(r.items)
         ||r.items.some(i=>i.scoring!=='O'&&i.scoring!=='X'))throw Error('textbook_section_result_unqualified');
       const items=r.items.map(i=>({ordinal:String(i.originalOrdinal),lectureKey:i.lectureKey==null?null:String(i.lectureKey),outerLectureKey:i.outerLectureKey==null?null:String(i.outerLectureKey),scoring:i.scoring as 'O'|'X'}));
-      return {sourceTitle:r.sourceTitle,score:r.score,correctCount:items.filter(i=>i.scoring==='O').length,itemCount:items.length,items,
+      return {sourceTitle:r.sourceTitle,...attemptKeysOf(r),score:r.score,correctCount:items.filter(i=>i.scoring==='O').length,itemCount:items.length,items,
         sourceDate:{literal:r.sourceDate?.literal??null,precision:String(r.sourceDate?.precision??'unknown'),meaning:String(r.sourceDate?.meaning??'source_apply_date_not_exact_grade_time')}};
     });
     return {student:{studentId:student.studentId,displayName:student.displayName},courseKey:input.courseKey,bookNo:input.bookNo,
@@ -476,7 +486,7 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     const index=z.array(z.object({sourceTitle:z.string().min(1).max(2000),
       sourceDate:z.object({literal:z.string().nullable(),meaning:z.string().max(200)}).passthrough(),
       sources:z.array(z.string().max(64)).max(4).optional()}).passthrough()).max(1000).parse(raw.rows)
-      .map(r=>({sourceTitle:r.sourceTitle,sourceDate:{literal:r.sourceDate.literal??null,meaning:String(r.sourceDate.meaning??'source_apply_date_not_exact_grade_time')},
+      .map(r=>({sourceTitle:r.sourceTitle,...attemptKeysOf(r),sourceDate:{literal:r.sourceDate.literal??null,meaning:String(r.sourceDate.meaning??'source_apply_date_not_exact_grade_time')},
         ...(r.sources?{sources:r.sources}:{})}));
     const indexBasis=typeof raw.indexBasis==='string'?raw.indexBasis:'wrong_answer_note_only';
     return {student:{studentId:student.studentId,displayName:student.displayName},courseKey:binding.courseKey,bookNo:binding.bookNo,
@@ -603,7 +613,7 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
           ||!sourceTitles.includes(r.sourceTitle)||typeof r.score!=='number'||!Array.isArray(r.items)
           ||r.items.some(i=>i.scoring!=='O'&&i.scoring!=='X'))throw Error('textbook_section_result_unqualified');
         const items=r.items.map(i=>({ordinal:String(i.originalOrdinal),lectureKey:i.lectureKey==null?null:String(i.lectureKey),outerLectureKey:i.outerLectureKey==null?null:String(i.outerLectureKey),scoring:i.scoring as 'O'|'X'}));
-        return {sourceTitle:r.sourceTitle,score:r.score,correctCount:items.filter(i=>i.scoring==='O').length,itemCount:items.length,items,
+        return {sourceTitle:r.sourceTitle,...attemptKeysOf(r),score:r.score,correctCount:items.filter(i=>i.scoring==='O').length,itemCount:items.length,items,
           sourceDate:{literal:r.sourceDate?.literal??null,precision:String(r.sourceDate?.precision??'unknown'),meaning:String(r.sourceDate?.meaning??'source_apply_date_not_exact_grade_time')}};
       });
       return {student:studentOut,courseKey:choice.courseKey,bookNo:choice.bookNo,records,observedAt:raw.observedAt,
@@ -613,7 +623,7 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     const reportSummary:HistoricalReportSummary={bookTitle:report.metadata.bookTitle,period:fields.period,
       myAverage:fields.myAverage,allAverage:fields.allAverage,chapterCount:report.sourceChapterCount};
     return {student:studentOut,courseKey:choice.courseKey,bookNo:choice.bookNo,bookLabel:choice.label??report.metadata.bookTitle,
-      index:rows.map(r=>({sourceTitle:r.sourceTitle,sourceDate:{literal:r.sourceDate.literal,meaning:r.sourceDate.meaning}})),
+      index:rows.map(r=>({sourceTitle:r.sourceTitle,...attemptKeysOf(r),sourceDate:{literal:r.sourceDate.literal,meaning:r.sourceDate.meaning}})),
       observedAt:note.observedAt,indexBasis:'wrong_answer_note_only',bindingSource:'historical_key_registry',reportSummary,...choice.bookSelection,
       coverage:'historical_wrong_answer_note_and_course_book_report_only_all_correct_sections_omitted_from_wrong_note_index'};
   }

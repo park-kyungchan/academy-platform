@@ -297,6 +297,40 @@ export function parseWrongNoteResult(text: string, scope: {studentKey: string; c
   return [...nos].sort((a, b) => Number(a) - Number(b));
 }
 
+/** One review source of a wrong-note paper (specs/academy-mcp/direct-key-lookup.md R15). */
+export interface WrongNoteSource {testingNo: string; sectionText: string | null; dateLiteral: string | null}
+/**
+ * The review sources of `testingNos`, in their order, from the wrong-answer note body that the review read (the body that
+ * `parseWrongNoteResult` qualified): `sectionText` is the row's `testing_name` without the suffix ` - <name>` (`name` the row's
+ * name member), only when the title ends with it and the rest does not hold the name; `dateLiteral` is the row's `apply_date`
+ * string as sent. Several rows of one testing number give a value only when all agree; a testing number without a row, or a body
+ * that cannot be read, gives null. Never throws: the sources describe the change, they do not qualify it.
+ */
+export function parseWrongNoteSources(text: string, testingNos: readonly string[]): WrongNoteSource[] {
+  const rowsByNo = new Map<string, Record<string, unknown>[]>();
+  try {
+    const list = asRecord(JSON.parse(text))?.noteResultList;
+    if (Array.isArray(list)) for (const raw of list) {
+      const row = asRecord(raw), no = row ? keyOf(row.testing_no) : null;
+      if (row && no !== null) rowsByNo.set(no, [...(rowsByNo.get(no) ?? []), row]);
+    }
+  } catch { rowsByNo.clear(); }
+  const sectionTextOf = (row: Record<string, unknown>): string | null => {
+    const title = row.testing_name, name = row.name;
+    if (typeof title !== 'string' || !title || typeof name !== 'string' || !name) return null;
+    const suffix = ' - ' + name;
+    if (!title.endsWith(suffix)) return null;
+    const rest = title.slice(0, title.length - suffix.length);
+    return rest.includes(name) ? null : rest;
+  };
+  const agreed = (values: (string | null)[]): string | null => values.length > 0 && values.every(v => v === values[0]) ? values[0]! : null;
+  return testingNos.map(testingNo => {
+    const rows = rowsByNo.get(testingNo) ?? [];
+    return {testingNo, sectionText: agreed(rows.map(sectionTextOf)),
+      dateLiteral: agreed(rows.map(row => typeof row.apply_date === 'string' ? row.apply_date : null))};
+  });
+}
+
 /** The score-view readback of a clinic: `{result: 'OK', print_list}` of the student's own attempt. Throws `clinic_response_unverified`. */
 export function parseClinicReadback(text: string, studentKey: string): void {
   const body = parseJson(text);

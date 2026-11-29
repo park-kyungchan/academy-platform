@@ -11,8 +11,8 @@ import {
 } from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger';
 import {
   CLINIC_MODES,CLINIC_TOOL_FAMILY,CLINIC_WIRE,BOOK_INCORRECT_PAGE,CLINIC_PAGE,clinicReadbackFields,expectedWireHash,parseClinicReadback,parseWriteResponse,
-  parseWrongNoteResult,qualifyClinicChange,qualifyClinicRequest,scopeKeyOf,wireSha256OfPage,wrongNoteFields,writeFields,
-  type ClinicChange,type ClinicKind,type ExpectedWireHashes,type WireFields,
+  parseWrongNoteResult,parseWrongNoteSources,qualifyClinicChange,qualifyClinicRequest,scopeKeyOf,wireSha256OfPage,wrongNoteFields,writeFields,
+  type ClinicChange,type ClinicKind,type ExpectedWireHashes,type WireFields,type WrongNoteSource,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite';
 
 /** The raw answer of the write as the port received it: the Content-Type header, the body bytes and their SHA-256. */
@@ -138,6 +138,15 @@ export class ClinicPaperService {
     return [];
   }
 
+  /**
+   * The review's read of a book's wrong-answer note: the testing numbers `parseWrongNoteResult` qualifies and the body they came from,
+   * which gives the review sources (specs/academy-mcp/direct-key-lookup.md R15). The save's readback stays `#readScope`.
+   */
+  async #readBookNote(change:{studentKey:string;courseKey:string;bookNo:string}):Promise<{found:string[];text:string}>{
+    const text=await this.backend!.postTestpageSelectEx(wrongNoteFields(change));
+    return {found:parseWrongNoteResult(text,change),text};
+  }
+
   async #review(raw:unknown){
     try{
       const request=qualifyClinicRequest(raw);                       // R7: 0 HTTP requests
@@ -147,12 +156,15 @@ export class ClinicPaperService {
       const lock=this.ledger.acquireLock(runId,true,this.#now) as LedgerLock;
       try{
         const wireSha256=await this.#wire(request.kind);              // R1: one read of the live page
-        let records=this.ledger.read(),scoped:string[]|null=null;
+        let records=this.ledger.read(),scoped:string[]|null=null,noteText:string|null=null;
         const open=openAttempts(records,{tool:CLINIC_TOOL_FAMILY,studentKey,scopeKey});
         if(open.length){
           // R12: a read-only readback decides; a write_dispatched or response_unparsed attempt cannot be decided (the LMS lists no created clinic papers).
           let readable=true;
-          try{scoped=await this.#readScope(request.kind==='book_incorrect'?request:{kind:'clinic',studentKey,testingNo:request.testingNo});}catch{readable=false;}
+          try{
+            if(request.kind==='book_incorrect')({found:scoped,text:noteText}=await this.#readBookNote(request));
+            else scoped=await this.#readScope({kind:'clinic',studentKey,testingNo:request.testingNo});
+          }catch{readable=false;}
           const outcomes=open.map(a=>{
             const last=stepsOf(records,a.attemptId).at(-1)!;
             if(readable&&last.step==='before_write')return {attempt:last,state:'absent' as const};
@@ -167,21 +179,26 @@ export class ClinicPaperService {
             responseSha256:done.attempt.responseSha256,paperKeys:done.attempt.paperKeys??[],reconciled:'persisted_by_read_only_readback',academyWrites:0,...CLEAN};
           records=this.ledger.read();
         }
-        let change:ClinicChange;
+        let change:ClinicChange,testingSources:WrongNoteSource[]|null=null;
         if(request.kind==='clinic')change=request;
         else{
           let found:string[];
-          try{found=scoped??await this.#readScope(request);}catch{throw new GatedWriteRefusal('clinic_scope_unresolved');}
+          try{
+            if(scoped!==null)found=scoped;
+            else ({found,text:noteText}=await this.#readBookNote(request));
+          }catch{throw new GatedWriteRefusal('clinic_scope_unresolved');}
           if(request.testingNos&&!request.testingNos.every(n=>found.includes(n)))throw new GatedWriteRefusal('clinic_scope_unresolved');
           const chosen=request.testingNos??found;
           if(chosen.length<1||chosen.length>50)throw new GatedWriteRefusal('clinic_scope_unresolved');
           change={kind:'book_incorrect',studentKey,courseKey:request.courseKey,bookNo:request.bookNo,testingNos:chosen};
+          // R15: beside the change, never in it, the token or the ledger: each testing number's section text and date from this note.
+          testingSources=parseWrongNoteSources(noteText??'',chosen);
         }
         const reviewedAt=new Date(this.#now()).toISOString(),expiresAt=new Date(this.#now()+REVIEW_TOKEN_TTL_MS).toISOString();
         const reviewToken=reviewTokenOf({tool:CLINIC_TOOL_FAMILY,change,studentKey,scopeKey,wireSha256,expiresAt});
         this.ledger.append({kind:'reviewed',tool:CLINIC_TOOL_FAMILY,reviewToken,changeSha256:changeSha256Of(change),studentKey,scopeKey,wireSha256,reviewedAt,expiresAt});
         const wireForm=writeFields(change);
-        return {status:'reviewed' as const,kind:change.kind,studentKey,scopeKey,change,reviewToken,wireSha256,reviewedAt,expiresAt,
+        return {status:'reviewed' as const,kind:change.kind,studentKey,scopeKey,change,...(testingSources?{testingSources}:{}),reviewToken,wireSha256,reviewedAt,expiresAt,
           postedParameters:{path:'/servlet/controller.common.TestpageSelectExServlet',p_process:wireForm.p_process,condition:JSON.parse(wireForm.condition!) as unknown},
           nextStep:'Show the teacher the change and postedParameters; only after the teacher approves, call academy_clinic_paper_save with reviewToken, userApproved: true and this change.',
           academyWrites:0,...CLEAN};
@@ -282,7 +299,7 @@ export function registerClinicPaperTools(server:McpServer,service:ClinicPaperSer
     return {content:[{type:'text' as const,text:JSON.stringify(structuredContent)}],structuredContent};};
   server.registerTool('academy_clinic_paper_review',{
     title:'오답·클리닉지 검토',
-    description:academyRoutingDescription('academy_clinic_paper_review','Read-only review of a wrong-note or clinic paper: kind book_incorrect (studentKey, courseKey, bookNo) or clinic (studentKey, testingNo, clinicMode multiply/divide/custom, createSimilar, createAdvance). Answers the exact change and a reviewToken (15 minutes).'),
+    description:academyRoutingDescription('academy_clinic_paper_review','Read-only review of a wrong-note or clinic paper: kind book_incorrect (studentKey, courseKey, bookNo, testingNos from sections[].testingNo of academy_clinic_paper_status_get) or clinic (studentKey, testingNo, clinicMode multiply/divide/custom, createSimilar, createAdvance). Answers the exact change, testingSources and a reviewToken (15 minutes).'),
     inputSchema:clinicPaperReviewSchema,annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:service.backend!==null},
   },async input=>result(await service.review(input)));
   server.registerTool('academy_clinic_paper_save',{

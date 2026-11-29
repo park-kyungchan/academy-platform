@@ -170,7 +170,7 @@ export const keptTools:readonly {name:string;title:string;description:string;inp
   inputSchema:schema({view:oneOf('attendance','study_schedule','course_study_manager','test_results'),date:str,period:obj,groupKey:str,studentKey:str,gradeNo:str,semesterNo:str,levelNo:str,courseKey:str,status:str,family:oneOf('da','fa','na','new_diag'),displayName:str,sortDate:str},['view'])},
  // The fourth and fifth new tools: the two phases of the gated wrong-note and clinic paper creation (specs/academy-mcp/gated-writes.md).
  {name:'academy_clinic_paper_review',title:'오답·클리닉지 검토',
-  description:"Read-only review of a wrong-note (book_incorrect) or clinic paper; clinic modes multiply/divide/custom. Answers change, reviewToken.",
+  description:"Read-only. book_incorrect: testingNos = sections[].testingNo of academy_clinic_paper_status_get. clinic: multiply/divide/custom.",
   inputSchema:schema({kind:oneOf('book_incorrect','clinic'),studentKey:str,courseKey:str,bookNo:str,testingNo:str,testingNos:strs,clinicMode:oneOf('multiply','divide','custom'),createSimilar:bool,similarCount:num,createAdvance:bool,advanceCount:num,patList:arr},['kind','studentKey'])},
  {name:'academy_clinic_paper_save',title:'오답·클리닉지 저장(LMS 쓰기)',
   description:"Creates the reviewed paper once, only after the teacher approves: reviewToken, userApproved true, the reviewed change. saved after readback, else unverified: no retry. printPdf true: also its PDFs on PC (pdf).",

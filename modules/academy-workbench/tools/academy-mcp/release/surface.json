@@ -891,7 +891,7 @@
   {
    "name": "academy_clinic_paper_review",
    "title": "오답·클리닉지 검토",
-   "description": "Read-only review of a wrong-note (book_incorrect) or clinic paper; clinic modes multiply/divide/custom. Answers change, reviewToken.",
+   "description": "Read-only. book_incorrect: testingNos = sections[].testingNo of academy_clinic_paper_status_get. clinic: multiply/divide/custom.",
    "inputSchema": {
     "type": "object",
     "properties": {
