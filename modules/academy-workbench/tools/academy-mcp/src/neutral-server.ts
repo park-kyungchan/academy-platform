@@ -14,7 +14,6 @@ import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
 import {dailyRecordGetSchema,readDailyRecordByName} from './dailyrecord-read.ts';
-import {readOnlyAnnotations} from './contracts.ts';
 import {dailyRecordScopeSchema,type DailyRecordScope} from './dailyrecord-context.ts';
 import {dailyTestHeaderRouteSchema,readDailyTestHeaders} from './dailytest-header-route.ts';
 import {resolvedDateOf} from './read-input.ts';
@@ -23,6 +22,8 @@ import {PaperScopeUnresolvedError,selectPaperRoute} from './paper-scope-routing.
 import {observeAttribution} from './dailyrecord-workflow.ts';
 import {dailyRecordWorkflowToolSchemas,prestudyGetSchema} from './dailyrecord.ts';
 import {liftIntakeContext} from './dailyrecord-write-input.ts';
+import {surfaceListing,runtimeIdentityTool,renderAdmittedDates} from './surface-listing.ts';
+import {keyRecording,recordable,recordDirQualified,recordRefusal,writeRecord} from './eval-record.ts';
 import {compositionEntries,consolidatedTool,isCompositionEntry,planConsolidatedCall,projectPrestudy,ConsolidatedInputInvalid,type Plan,type PlannedStep} from './consolidated-tools.ts';
 const processStartedAt=new Date().toISOString();
 // Owner workflow attribution: what this bridge actually observes
@@ -402,21 +403,14 @@ async function call(req:any){
 }
 // The surface's instructions of the release loaded at start, fixed for the life of the process.
 // No date window gates a read: the placeholder {{admittedDates}} of an older surface renders as `any date`.
-const anyDate='any date';
-const instructions=initialRelease?.instructions?.replaceAll('{{admittedDates}}',anyDate);
+const instructions=initialRelease?.instructions===undefined?undefined:renderAdmittedDates(initialRelease.instructions);
 const server=new Server({name:'muse-academy-runtime',version:'1.0.0'},{capabilities:{tools:{}},...(instructions!==undefined?{instructions}:{})});
 server.setRequestHandler('tools/list',async()=>{
  try{
  const active=await activeRelease();
- const identityTool={name:'academy_runtime_identity',description:academyRoutingDescription('academy_runtime_identity','Inspect the active release graph and loaded bridge digest. Legacy graphs are explicitly incomplete. No source reads or namespace authorization.'),inputSchema:z.toJSONSchema(z.object({}).strict()),annotations:readOnlyAnnotations};
- if(active.surface){
-  // The surface's text is shown verbatim; only {{admittedDates}} renders as `any date`.
-  return {tools:active.surface.map(shown=>{
-   const tool=shown.name==='academy_runtime_identity'?identityTool:active.registry.find((r:any)=>r.tool.name===shown.name)!.tool;
-   return {...tool,...(shown.title!==undefined?{title:shown.title}:{}),description:shown.description.replaceAll('{{admittedDates}}',anyDate),
-    inputSchema:shown.inputSchema??tool.inputSchema};
-  })};
- }
+ const identityTool=runtimeIdentityTool();
+ // The surface's text is shown verbatim; only {{admittedDates}} renders as `any date` (src/surface-listing.ts).
+ if(active.surface)return {tools:surfaceListing(active.surface,active.registry,identityTool)};
  return {tools:[identityTool,...active.registry.map((r:any)=>({...r.tool,description:academyRoutingDescription(r.tool.name,r.endpoint==='dailyrecord'?r.tool.description?.replace(/ ?DailyRecord owner-admitted dates: [^.]+\./,'')??'':r.tool.description??'',r.endpoint)}))]};
  }catch(error){
   const failure=publicReadFailure(error,'release_discovery_unavailable');
@@ -425,6 +419,26 @@ server.setRequestHandler('tools/list',async()=>{
   throw result;
  }
 });
-server.setRequestHandler('tools/call',async req=>{const pending=tail.then(()=>call(req.params));tail=pending.catch(()=>{});return pending;});
+// Recording mode (specs/academy-mcp/eval-replay.md R1 to R4, R9): only with ACADEMY_MCP_RECORD_DIR set. Its checks run
+// before call(), so a refused call sends no request and writes no record; the answer of a recorded call is call()'s own.
+const recordDir=process.env.ACADEMY_MCP_RECORD_DIR;
+async function recordedCall(req:any,arrivedAt:number){
+ if(!recordDirQualified(recordDir))return recordRefusal('replay_record_dir_refused');
+ if(!recordable(req.name,req.arguments))return recordRefusal('eval_tool_not_recordable');
+ let active:Awaited<ReturnType<typeof activeRelease>>;
+ try{active=await activeRelease();}catch{return recordRefusal('replay_release_unpinned');}
+ const surfaceSha256=active.identity.surfaceSha256??null;
+ if(active.generation===null||surfaceSha256===null)return recordRefusal('replay_release_unpinned');
+ try{if(!keyRecording(recordDir,{generation:active.generation,surfaceSha256}))return recordRefusal('replay_release_mismatch');}
+ catch{return recordRefusal('replay_record_dir_refused');}
+ const answer=await call(req);
+ try{writeRecord(recordDir,req.name,req.arguments??{},answer,arrivedAt,Date.now());}catch{return recordRefusal('replay_record_write_failed');}
+ return answer;
+}
+server.setRequestHandler('tools/call',async req=>{
+ const arrivedAt=Date.now();
+ const pending=tail.then(()=>recordDir===undefined?call(req.params):recordedCall(req.params,arrivedAt));
+ tail=pending.catch(()=>{});return pending;
+});
 installStdioDiagnostics(server);
 await server.connect(createAcademyStdioTransport());
