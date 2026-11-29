@@ -43,14 +43,15 @@ Probe command and report
 Transport and lock
 
 - R7: HTTPS only: every request of a probe run goes to an `https:` URL of the base URL the endpoint already uses. A base URL that is not `https:`, or a redirect to a URL that is not `https:` or is on another host, ends the run with `direct_transport_refused`. The redirect is not followed and no further request is sent. Tests: `direct_reads_r7_a_plain_http_base_url_refuses_before_any_request`, `direct_reads_r7_a_redirect_off_https_or_off_host_ends_the_run`.
-- R8: The probe is an operation of the installed per-call endpoint path. The endpoint command starts with the prefix `flock --wait 45 --conflict-exit-code 75 <account lock>` of `docs/academy-account-lock.md` (the 45 s of [lms-reads.md](lms-reads.md) R3), then runs `native-endpoint.py`, then the academy-mcp endpoint code with the probe operation. The lock is held from before the run's login to after its last request. When the lock is still held after 45 seconds, flock exits 75 and the caller reads only exit 75 as busy, as [direct-key-lookup.md](direct-key-lookup.md) R10 states. The run then ends with `owner_account_busy`, and 0 requests are sent. Tests: `direct_reads_r8_a_lock_held_past_45_s_ends_with_owner_account_busy_and_0_requests`, `direct_reads_r8_the_lock_is_held_from_before_the_login_to_after_the_last_request`, `direct_reads_r8_an_exit_other_than_75_is_not_busy`.
+- R8: The probe is an operation of the installed per-call endpoint path. The endpoint command starts with the prefix `flock --wait 45 --conflict-exit-code 75 <account lock>` of `docs/academy-account-lock.md` (the 45 s of [lms-reads.md](lms-reads.md) R3), then runs the native endpoint script of the active dailyrecord endpoint spec, copied unchanged (on this host's active generation that is `native-endpoint-v2.py`; older endpoint specs use `native-endpoint.py`), then the academy-mcp endpoint code with the probe operation. The lock is held from before the run's login to after its last request. When the lock is still held after 45 seconds, flock exits 75 and the caller reads only exit 75 as busy, as [direct-key-lookup.md](direct-key-lookup.md) R10 states. The run then ends with `owner_account_busy`, and 0 requests are sent. Tests: `direct_reads_r8_a_lock_held_past_45_s_ends_with_owner_account_busy_and_0_requests`, `direct_reads_r8_the_lock_is_held_from_before_the_login_to_after_the_last_request`, `direct_reads_r8_an_exit_other_than_75_is_not_busy`.
 - R9: One login per probe run: a run sends exactly one login exchange, with the teacher's own account on the owner side, before its first call. A login page, a session-error page, a redirect to either, or a page with a password input, met at the login or after it, ends the run with `authentication_required`. The run makes no second login, keeps the report lines already written and adds the run line with that code (fail closed). Tests: `direct_reads_r9_a_run_of_many_calls_sends_one_login`, `direct_reads_r9_a_session_page_mid_run_ends_it_with_0_login_retries`.
 
 Delivery and surface
 
-- R10: The probe runs only from an installed release that carries it. The active release's pinned endpoints name the probe endpoint (Interface, "Probe endpoint"), and its identity verifies as every endpoint identity does (`release_endpoint_identity_mismatch` otherwise). The caller refuses with `direct_probe_not_installed`, before any ssh launch, when the release does not carry the probe or the command runs from a source checkout or a work tree. The first live run of the probe waits for the delivery of a release that carries it. Tests: `direct_reads_r10_a_release_without_the_probe_endpoint_refuses_before_any_launch`, `direct_reads_r10_a_run_from_a_work_tree_refuses`.
+- R10: The probe runs only from an installed release that carries it. The active release's pinned endpoints name the probe endpoint (Interface, "Probe endpoint"), and its identity verifies as every endpoint identity does (`release_endpoint_identity_mismatch` otherwise). The caller refuses with `direct_probe_not_installed`, before any ssh launch, when the release does not carry the probe or the command runs from a source checkout or a work tree. The run from the installed release is the caller file `<base>/releases/<active generation>/direct-probe.mjs` (Interface, "Probe command"). The first live run of the probe waits for the delivery of a release that carries it. Tests: `direct_reads_r10_a_release_without_the_probe_endpoint_refuses_before_any_launch`, `direct_reads_r10_a_run_from_a_work_tree_refuses`.
 - R11: The probe stays off the tool surface. No tool of `academy_operations` starts it, its `tools/list` names no probe, and the unit that adds the probe leaves `release/surface.json`, and so the release's `surfaceSha256`, byte-for-byte unchanged. Tests: `direct_reads_r11_tools_list_names_no_probe_and_the_surface_sha256_is_unchanged`.
 - R12: The probe never reads the password. Its caller and its endpoint operation open no credential file and read no credential variable. The login is the endpoint code's own login exchange, as the tools make it today. No credential is in the argv, the environment the caller passes, the report, or the probe's output. Tests: `direct_reads_r12_the_probe_operation_reads_no_credential_and_no_canary_leaves_it`.
+- R16: The delivery of the probe endpoint is `python3 -I install/endpoint_install.py <commit> <generation> <artifact-name> --endpoint direct_probe --entry src/direct-probe-server.ts --base <dir> --artifacts <dir> [--probe] [--activate]`, for the release format `academy.mcp-release/1` only. `--endpoint <name>` and `--entry <src file>` (Interface, "Install options") default to `dailyrecord` and `src/dailyrecord-server.ts`; the installer builds that entry, a path of the academy-mcp module, at the commit and adds or replaces that endpoint's spec in the new generation's `endpoints.json`. With `--endpoint`, the installer refuses a pointer of another format with `release_format_unsupported`, before any write. Without `--endpoint` it does exactly what it does today, and that refusal does not apply. The new endpoint's spec is copied from the active dailyrecord spec: its prefix `flock --wait 45 --conflict-exit-code 75 <account lock>`, its native endpoint script and its JSON argument, with the bundle path and pin of its argv swapped for the new bundle `<artifacts>/<artifact-name>/<endpoint>-server.mjs`. Every other endpoint has the same parsed value in `endpoints.json` as in the pointer's generation. `provenance.json` records the added or replaced endpoint with its bundle path and sha256, and the bundle path it replaces, `null` for an added endpoint. With `--endpoint direct_probe` the installer also writes the caller file `releases/<generation>/direct-probe.mjs`, built from `scripts/direct-probe.ts`. Under `/1` the probe endpoint's identity is the `pins` entry of its spec, so the pin check is R10's `release_endpoint_identity_mismatch`. `--probe` on a non-MCP endpoint starts the new generation's endpoint with the operation `identity`, which answers the bundle's sha256 and sends no LMS request, and compares that answer with the pin; on an MCP endpoint it lists the tools as today. The old generation is probed only for the endpoints it has. The bridge's discovery (`src/neutral-server.ts`, `--discover`, whose only input is `endpoints.json`) lists the tools of every endpoint of `endpoints.json` except the non-MCP endpoints, a fixed list in the source that holds `direct_probe`; the existing discovery tests keep passing. `release/surface.json` and `surfaceSha256` are unchanged (R11). Restore stays `loop_install.py --restore` of the kept pointer. Test hook: the installer's build command comes from `ACADEMY_MCP_INSTALL_TEST_BUILD` only when that variable is set. The hook then replaces the whole build step (the `node_modules` lookup, the `git archive` and `bun build`): it is run as `<hook> <commit> <output bundle path>` and writes the bundle file, and with `--endpoint direct_probe` a second call `<hook> <commit> <caller path>` writes `releases/<generation>/direct-probe.mjs`. The hook does not replace `git rev-parse <commit>^{commit}`, so a test passes a commit that exists, such as `HEAD`. With the hook set, the installer refuses `--activate` with `install_test_build_no_activate`, refuses any `--base`, `--artifacts` or `--kept` outside the directory named by `ACADEMY_MCP_INSTALL_TEST_ROOT`, refuses before any write with `install_test_root_missing` when `ACADEMY_MCP_INSTALL_TEST_ROOT` is unset, and records `testBuild: true` in `provenance.json`. The tests stage with a stub build, the hook set to a script that writes a fixed bundle, so no real build runs. Tests: `direct_reads_endpoint_install_the_default_call_prints_and_writes_what_it_does_today` (the printed lines and `endpoints.json`, `provenance.json` left out), `direct_reads_endpoint_install_the_named_endpoint_is_added`, `direct_reads_endpoint_install_other_endpoints_keep_their_parsed_value`, `direct_reads_endpoint_install_a_2_pointer_refuses_with_release_format_unsupported`, `direct_reads_endpoint_install_the_test_hook_refuses_activate_and_paths_outside_its_root`.
 
 Scope
 
@@ -104,8 +105,8 @@ the name and of the servlet class name, ignoring case. The list is open (R2).
 
 ### Probe command
 
-The caller is `bun scripts/direct-probe.ts --calls <file> --report <dir>`, run from the installed
-release directory. `<file>` is the call list. It is a JSON array of `{servlet, nameParam, name,
+The caller is `bun <base>/releases/<active generation>/direct-probe.mjs --calls <file> --report
+<dir>`, built from `scripts/direct-probe.ts` by the installer (R16). `<file>` is the call list. It is a JSON array of `{servlet, nameParam, name,
 method, params}`, each `params` an object of the entry's parameter names. A value of a student key
 must be on the roster (R13). The caller checks R10 and R15, then launches the probe endpoint over
 ssh with the host key checked (`src/ssh-argv.ts`) and passes the call list on standard input. It
@@ -114,10 +115,17 @@ mode 0600.
 
 ### Probe endpoint
 
-The endpoint `direct-probe` of the release's pinned endpoints. Its command is the endpoint prefix
-`flock --wait 45 --conflict-exit-code 75 <account lock>`, then `native-endpoint.py`, then the
-academy-mcp endpoint code with its probe operation. It is not an MCP tool and not in
+The endpoint `direct_probe` of the release's pinned endpoints; the caller's source keeps its file
+name `scripts/direct-probe.ts`. Its command is the endpoint prefix
+`flock --wait 45 --conflict-exit-code 75 <account lock>`, then the native endpoint script of the active dailyrecord endpoint spec, copied unchanged (on this host's active generation that is `native-endpoint-v2.py`; older endpoint specs use `native-endpoint.py`), then the academy-mcp
+endpoint code with its probe operation. It is delivered by R16. It is not an MCP tool and not in
 `surface.json`. The account lock's path is host configuration and is not in this repository.
+
+### Install options
+
+| Options of `install/endpoint_install.py` | Value |
+| --- | --- |
+| `--endpoint <name>`, `--entry <src file>` | the endpoint whose spec the new generation adds or replaces, and the source file of the academy-mcp module built as its bundle `<endpoint>-server.mjs`; defaults `dailyrecord` and `src/dailyrecord-server.ts` (R16) |
 
 ### Report line
 
@@ -153,6 +161,7 @@ run. `startedAt` is read from the clock.
 | `direct_scope_refused` | R13 |
 | `source_rejected` | Limits, "One answer" |
 | `lesson_window` | R15 |
+| `release_format_unsupported`, `install_test_build_no_activate`, `install_test_root_missing` | R16 |
 
 ### Limits
 
@@ -168,12 +177,13 @@ run. `startedAt` is read from the clock.
 `modules/academy-workbench/tools/academy-mcp/tests/direct-reads.test.ts`, run by the step
 `bun test (academy-mcp)` of `./check`. It uses fake endpoints, a scratch lock file held by a test
 process, a scratch day file and clock, and synthetic answers with canary values only. No test
-contacts an Academy endpoint.
+contacts an Academy endpoint. The `direct_reads_endpoint_install_` tests are in
+`scripts/test-academy-mcp-install.sh`, run by `./check`.
 
 ## Not included
 
-- The probe code and the parity runner. The unit `ama-direct-probe` builds the probe against this
-  contract.
+- The probe code, the installer change of R16 and the parity runner. The unit `ama-direct-probe`
+  builds the probe and the installer change against this contract.
 - Moving any tool read to a direct call. A move is its own unit, after R14 holds for that read.
 - The values of any answer. The report holds shapes and timings only.
 - Any call classed write, or not yet classed. Writes stay with their gated tools.
