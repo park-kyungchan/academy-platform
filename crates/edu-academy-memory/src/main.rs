@@ -326,6 +326,44 @@ fn check_utc(text: &str, field: &str) -> Result<(), Refusal> {
     }
 }
 
+/// Days from 1970-01-01 to a valid `YYYY-MM-DD` (proleptic Gregorian).
+fn days_from_civil(date: &str) -> i64 {
+    let (y, m, d) = (
+        i64::from(number(date, 0..4)),
+        i64::from(number(date, 5..7)),
+        i64::from(number(date, 8..10)),
+    );
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Seconds since the epoch of a UTC time `YYYY-MM-DDTHH:MM:SSZ` already checked.
+fn utc_seconds(at: &str) -> i64 {
+    days_from_civil(&at[..10]) * 86_400
+        + i64::from(number(at, 11..13)) * 3_600
+        + i64::from(number(at, 14..16)) * 60
+        + i64::from(number(at, 17..19))
+}
+
+/// A reading made before the lesson date's start in Asia/Seoul (UTC+9, no
+/// daylight saving) cannot count as that lesson's read.
+fn check_not_before_lesson(at: &str, date: &str) -> Result<(), Refusal> {
+    let start = days_from_civil(date) * 86_400 - 9 * 3_600;
+    if utc_seconds(at) < start {
+        Err(Refusal::new(
+            "observed_before_lesson_date",
+            "--at",
+            &format!("--at is before {date}T00:00:00+09:00, the start of the lesson date"),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 fn check_digits(text: &str, field: &str) -> Result<(), Refusal> {
     if (1..=32).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit()) {
         Ok(())
@@ -948,6 +986,7 @@ fn write_command(
             check_date(date, "lesson_date")?;
             let at = a.required("at")?;
             check_utc(at, "--at")?;
+            check_not_before_lesson(at, date)?;
             let summary = content(a.required("summary")?, "--summary")?;
             let key = format!("{slug}|{kind}|{date}|{at}");
             let mut w = Write::new("record_observation", key.clone());

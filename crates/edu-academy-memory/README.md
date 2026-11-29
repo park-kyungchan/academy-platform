@@ -47,6 +47,8 @@ In a brief, a control character (a line break, for example) is printed as a spac
 
 Every write prints `{"action","key","outcome"}`. Before applying, a write reads its object with `get`; for `get`, the refusal `unavailable` means the object doesn't exist. If the object already holds every value the call would set, the command applies nothing and the outcome is `already_applied`. Otherwise the request id is `eam-` followed by 60 hexadecimal digits of the SHA-256 of the action, its parameters (an `@file` argument by the file's contents) and the object's head revision, or `new` when there is no object. So running the same call twice changes nothing the second time, and setting a state again after another state was set applies. `student` without `--status` passes the stored status; for a new student, `--status` is required. `bind` without `--status` passes `active`. `stored_at` is set only by `counsel prepare`, because `prepare_counseling` is the only action that takes it.
 
+`observed` refuses an `--at` earlier than `<lesson_date>T00:00:00+09:00` (the lesson date's start in Asia/Seoul) with `observed_before_lesson_date`, field `--at`, exit 2, and writes nothing, so a reading made before the lesson cannot mark that lesson's kind as read and `due` still lists it on the lesson day. The rule holds for a write-back whose summary begins `UNAVAILABLE` as for any other observation. An `--at` on or after the start is recorded as before.
+
 `day-close` refuses a student with `nothing_read` when the store holds neither an observation nor a note of that student and date. For every other student it applies `close_lesson_day` with the clock's UTC time as `updated_at`. That time is left out of the comparison and of the request id. It prints one line per student on standard output, either `{"action","key","outcome"}` or `{"error":{...}}`, and exits 1 when any student was refused.
 
 ## Import
@@ -87,7 +89,7 @@ A real run prints one JSON object on standard output:
 
 Input that breaks these rules is refused with `invalid_input` before any call to the engine.
 
-A refusal is one line on standard error, `{"error":{"code","field","detail"}}`, with exit 2. The code is the engine's own when the engine refused (for example `submission_criteria`, `invalid_parameter`, `revision_conflict`, `unavailable`). Otherwise it is one of the command's own codes: `usage`, `invalid_input`, `nothing_read` or `student_missing`. `student_missing` is used by `brief`, `due`, `show student` and `day-close` for a slug that has no student. When the engine can't be run, or answers something that isn't its JSON, the code is `engine_missing` with exit 3. `day-close` exits 1 in place of 2.
+A refusal is one line on standard error, `{"error":{"code","field","detail"}}`, with exit 2. The code is the engine's own when the engine refused (for example `submission_criteria`, `invalid_parameter`, `revision_conflict`, `unavailable`). Otherwise it is one of the command's own codes: `usage`, `invalid_input`, `observed_before_lesson_date`, `nothing_read` or `student_missing`. `student_missing` is used by `brief`, `due`, `show student` and `day-close` for a slug that has no student. When the engine can't be run, or answers something that isn't its JSON, the code is `engine_missing` with exit 3. `day-close` exits 1 in place of 2.
 
 ## Tests
 
