@@ -37,6 +37,7 @@ fn main() {
             "observed_applies_once_then_already_applied",
             observed_applies_once_then_already_applied,
         ),
+        ("observed_before_lesson_date", observed_before_lesson_date),
         (
             "request_id_follows_head_and_file_contents",
             request_id_follows_head_and_file_contents,
@@ -698,6 +699,65 @@ fn observed_applies_once_then_already_applied() {
     let out = stage.run(&args);
     assert_eq!(out.json()["outcome"], "already_applied");
     assert_eq!(stage.calls(), 3);
+}
+
+fn observed_before_lesson_date() {
+    let stage = Stage::new();
+    // The lesson date 2040-01-02 starts at 2040-01-01T15:00:00Z (Asia/Seoul).
+    for (date, at, summary) in [
+        ("2040-01-02", "2040-01-01T14:59:59Z", "seven of ten"),
+        ("2040-01-02", "2039-12-31T00:00:00Z", "seven of ten"),
+        (
+            "2040-03-01",
+            "2040-02-29T14:59:59Z",
+            "UNAVAILABLE no record",
+        ),
+        (
+            "2041-01-01",
+            "2040-12-31T14:59:59Z",
+            "UNAVAILABLE no record",
+        ),
+    ] {
+        let out = stage.run(&[
+            "observed",
+            "stu-a",
+            "dailytest",
+            date,
+            "--at",
+            at,
+            "--summary",
+            summary,
+        ]);
+        assert_eq!(out.code, 2, "{date} {at} {}", out.stderr);
+        let error = out.error();
+        assert_eq!(error["code"], "observed_before_lesson_date", "{date} {at}");
+        assert_eq!(error["field"], "--at");
+        assert!(out.stdout.is_empty());
+    }
+    assert_eq!(stage.calls(), 0, "a refused call writes and reads nothing");
+
+    // On the start itself, and after it, the reading is recorded as before.
+    for (date, at) in [
+        ("2040-01-02", "2040-01-01T15:00:00Z"),
+        ("2040-03-01", "2040-02-29T15:00:00Z"),
+        ("2040-01-02", "2040-01-03T00:00:00Z"),
+    ] {
+        let mut stage = Stage::new();
+        stage.answer(unavailable());
+        stage.answer(applied("applied"));
+        let out = stage.run(&[
+            "observed",
+            "stu-a",
+            "dailytest",
+            date,
+            "--at",
+            at,
+            "--summary",
+            "x",
+        ]);
+        assert_eq!(out.code, 0, "{date} {at} {}", out.stderr);
+        assert_eq!(out.json()["outcome"], "applied");
+    }
 }
 
 fn note_request_id(stage: &mut Stage, current: Value, text: &str) -> String {
