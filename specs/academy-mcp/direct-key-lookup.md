@@ -8,7 +8,8 @@
 still answers for its keys. This contract adds a read-only fallback that takes the keys of
 such a book from the `edu-academy-memory` bindings or from explicit verified parameters and
 reads the results directly. It also fixes the read-only report views of `ReportViewServlet`
-and the account-lock rule that every Academy read of the TypeScript server follows. It is
+and the account-lock rule that every Academy read of the TypeScript server follows, and the attempt keys that
+the section rows and the wrong-note paper review name (R14, R15). It is
 relied on by the teacher's lesson and counseling sessions, by the tool surface
 ([tool-surface.md](tool-surface.md)), and by the units that build and check the fallback.
 
@@ -27,6 +28,8 @@ relied on by the teacher's lesson and counseling sessions, by the tool surface
 - R11: A page that is the LMS login page, a session-error page or a redirect to either refuses the call with `authentication_required` and answers no row (fail closed). Tests: `direct_key_r11_login_page_fails_closed`.
 - R12: No error and no log line of the fallback holds a student name, a record text or a key value. Tests: `direct_key_r12_no_value_in_errors`.
 - R13: (removed)
+- R14: Attempt keys on rows: each row of `index[]` and `records[]` of `academy_textbook_section_results_get` and each row of `sections[]` of `academy_clinic_paper_status_get` carries `testingNo` and `paperNo` as strings of decimal digits, those of the one source row (a row of the wrong-answer note or of the paper search `UserBySearchTestResult`) that the row was joined from: `testingNo` is the source row's attempt key (`testing_no`, `attemptKey` of `TextbookSectionRow`) and `paperNo` its paper number (`p_no` of the wrong-answer note, `pNo` of the paper search; the number that [lms-reads.md](lms-reads.md) and the report views of R8 call `paperNo`). A source row without its keys still refuses as today (`readLiteralKey`, the historical-row schema). `testingNo` and `paperNo` are `null` only for an answer row that cannot be tied to exactly one source row, and are never taken from another row or guessed. A row found in both sources (`mergeTextbookSectionRows`, joined by `attemptKey`) carries the shared `testingNo` and the wrong-answer note row's `paperNo`; when the paper-search row's `pNo` differs from it, `paperNo` is `null`. Every input stays as it is: `displayName` stays required on every tool, and no `studentKey` input is added. Tests: `section_keys_rows_carry_attempt_and_paper_keys`, `section_keys_untied_row_keys_are_null_not_guessed`.
+- R15: Review sources: `academy_clinic_paper_review` of kind `book_incorrect` ([gated-writes.md](gated-writes.md), "Clinic and wrong-note papers") answers, beside its `change` and outside it, `testingSources[]`: one entry `{testingNo, sectionText, dateLiteral}` for each testing number of `change.testingNos`, in that order, from the rows of the wrong-answer note that the review reads. `sectionText` is the row's title without the suffix ` - <name>`, where `<name>` is the row's name member, only when the title ends with that suffix and the rest does not contain the name; otherwise `null` (also when the title or the name is not a non-empty string). `dateLiteral` is the row's `apply_date` literal as the LMS sends it; an `apply_date` that is not a string gives `null`. When one testing number has several note rows, its `sectionText` is `null` unless every row of it gives the same `sectionText`, and its `dateLiteral` is `null` unless every row of it gives the same literal; a testing number with no note row has both `null`. `change`, `reviewToken` and the save stay as they are: `testingSources` enters neither the change nor the token, and a save neither takes nor answers it. `sectionText` appears in the review's answer only, never in a ledger record, an error or a log line ([gated-writes.md](gated-writes.md) R16). Tests (`tests/gated-writes.test.ts`): `section_keys_book_incorrect_review_lists_sources`, `section_keys_review_sources_hold_no_name`.
 
 ## Interface
 
@@ -58,6 +61,10 @@ keys came from R2. An answer of R2 without `sourceTitles` (the index) also holds
 
 With `sourceTitles` it holds `records[]` as the live read does (score and per-item O/X).
 
+| Member | Value |
+| --- | --- |
+| `testingNo`, `paperNo` (R14); `testingSources` (R15) | `testingNo` and `paperNo` on each row of `index[]` and `records[]` of `academy_textbook_section_results_get` and of `sections[]` of `academy_clinic_paper_status_get`: the attempt key and paper number of the one source row, strings of digits, or `null` for a row not tied to exactly one source row; `testingSources[]` (R15): beside the `change` of the `book_incorrect` review of `academy_clinic_paper_review`, `{testingNo, sectionText, dateLiteral}` for each testing number of the change |
+
 ### Codes
 
 | Code | When |
@@ -82,7 +89,8 @@ An endpoint identity accepts that prefix with its two options in either order, a
 
 `modules/academy-workbench/tools/academy-mcp/tests/direct-key-lookup.test.ts` and, for the report
 views read by `academy_official_report_pdf_get`, `tests/official-report-pdf.test.ts`, with invented
-keys and synthetic pages only.
+keys and synthetic pages only. R15 is tested in `tests/gated-writes.test.ts`, with the synthetic LMS of
+[gated-writes.md](gated-writes.md), invented names and invented titles.
 
 ## Not included
 
