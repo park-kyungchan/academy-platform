@@ -60,7 +60,7 @@ Replay server
 Eval runner
 
 - R20: Isolation: a model run reaches no route but the replay server. Before each task the runner checks the four routes of the Interface "Isolation" and refuses the task with `eval_isolation_missing` when one does not hold, also when `unshare` or a bind mount fails; after each task it voids the task's result with `eval_isolation_missing` when the task's instruction log names a file outside the disposable copy (judged on the namespace's paths, in which `/home/palantirkc/work/edu-lessons` is the copy) or an entry of `memory_type` `User` or `Managed`. Tests: `eval_run_isolated`.
-- R21: The stand-ins answer from the recording only: `ap request` answers a synthetic id `act-rq-eval-<sequence>` and every other `ap` command refuses with `eval_ap_refused`; `edu` prints the recorded standard output of the same argv with its recorded exit code, else `replay_miss`, and any argv with `--refresh` answers `replay_write_refused`; `edu-academy-memory` runs the real command with `--store <the task's disposable copy of the memory store>`. Tests: `eval_run_stand_ins_answer_from_the_recording`.
+- R21: The stand-ins answer from the recording only: `ap request` answers a synthetic id `act-rq-eval-<sequence>` and every other `ap` command refuses with `eval_ap_refused`; `edu` prints the recorded standard output of the same argv with its recorded exit code, else `replay_miss`, and any argv with `--refresh` answers `replay_write_refused`; `edu-academy-memory` runs the real command with `--store <the task's disposable copy of the memory store>/ontology.sqlite`, the store file, because the engine's `--store` takes the SQLite file and refuses a directory; a record directory whose `memory-store/ontology.sqlite` is not a regular file is refused with `replay_record_invalid` before any task. Tests: `eval_run_stand_ins_answer_from_the_recording`, `eval_run_memory_stand_in_passes_the_store_file`.
 - R22: The session leaves no trace in the teacher's session list and loads no user instruction: `claude -p` runs with `--no-session-persistence`, `--output-format stream-json --verbose`, `--setting-sources project` and the `CLAUDE_CONFIG_DIR` of the Interface "Session"; the transcript is kept in the task's private output directory and removed, with the disposable copies, after the task's report line is written. Tests: `eval_run_isolated`, `eval_run_removes_the_disposable_copies_after_the_report_line`.
 - R23: The runner refuses the whole set, before any model run, with `task_set_incomplete` when the task directory holds fewer than 24 tasks, a pattern of the Interface "Task set" with fewer than 2 tasks, a task without a check, or a task of another pattern; a task file that does not hold the members of the Interface "Task file" refuses with `eval_task_invalid`. Tests: `eval_run_refuses_an_incomplete_task_set`.
 - R24: The report is one JSON line per task with exactly the members of the Interface "Report", then one summary line; `pass` is true only when the task's check exits 0, `writeRequests` is 0 and the result is not void. Tests: `eval_run_report_lines_and_summary`.
@@ -105,7 +105,7 @@ A tool added to the surface later is off the list until a change of this specifi
 | `release.json` | `{"generation","surfaceSha256"}` of the release that answered, written by the server at its first recorded call (mode 0600) |
 | `<sequence>-<tool>.json` | one record file per call (below) |
 | `edu/<sequence>.json` | `{"argv","stdout","exitCode"}` of one recorded `edu` run (R11) |
-| `memory-store/` | the copy of the memory store that `edu-academy-memory` reads without `--store`, taken by the driver at recording time |
+| `memory-store/` | the copy of the memory store that `edu-academy-memory` reads without `--store`, taken by the driver at recording time: it holds the store file `ontology.sqlite` (the driver's `--memory-store` is the directory that holds it) |
 | `edu-lessons/` | the copy of the edu-lessons tree taken by the driver at recording time |
 | `VOID.json` | `{"task","tool","code"}` when the recording is void (R10) |
 
@@ -167,7 +167,7 @@ The four routes R20 checks; the test `eval_run_isolated` covers each cause of
      with `eval_ap_refused`;
    - (2) `edu`: R21; the real `/usr/local/bin/edu` is denied by the run's permissions;
    - (3) `edu-academy-memory`: a wrapper that passes `--store <a disposable copy of the memory
-     store taken at recording time>`.
+     store taken at recording time>/ontology.sqlite`, the store file.
 3. The run's tools are limited by `--allowedTools` to the replay server's tools, the three
    stand-ins (`ap`, `edu`, `edu-academy-memory`) and the file tools inside the run's disposable
    edu-lessons copy; every other tool is refused without a prompt.

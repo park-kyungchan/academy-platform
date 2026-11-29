@@ -1,6 +1,6 @@
 import {afterAll,beforeAll,describe,expect,test} from 'bun:test';
-import {chmod,cp,readFile,rm,writeFile} from 'node:fs/promises';
-import {existsSync,readdirSync,readFileSync} from 'node:fs';
+import {chmod,cp,mkdir,readFile,rm,writeFile} from 'node:fs/promises';
+import {existsSync,readdirSync,readFileSync,statSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {accountOf,instructionsBreakIsolation,namespaceEduLessons,prepareTask,readKind,routeCause,studentOf,violationsOf,type Context,type Suite,
  type Task} from '../scripts/eval-run.ts';
@@ -180,11 +180,32 @@ describe('the eval runner',()=>{
   // edu-academy-memory runs the real command (here the logging stand-in of the test) on the task's copy of the memory store.
   const memory=readFileSync(join(R,'memory.log'),'utf8').trim().split('\n');
   expect(memory).toHaveLength(1);
-  expect(memory[0]).toMatch(/^--store \/\S+\/t09\/memory-store brief invented-slug$/);
+  expect(memory[0]).toMatch(/^--store \/\S+\/t09\/memory-store\/ontology\.sqlite brief invented-slug$/);
   expect(memory[0]!.startsWith('--store '+tmp+'/')).toBe(true);
   // No edu record is answered for a date the recording does not hold, and the stand-ins call no replay tool.
   expect(kept('t09','tool.jsonl')).toBe('');
  });
+
+ test('eval_run_memory_stand_in_passes_the_store_file',async()=>{
+  // R21: the wrapper written for a task passes the store file of the task's copy, which the copy holds, not its directory.
+  const task=JSON.parse(readFileSync(join(tasksDir,'t09.json'),'utf8')) as Task;
+  const ctx:Context={model:'opus',tasksDir,configDir:join(R,'config-opus'),claudeBin:join(bin,'claude'),isolateBin:join(bin,'isolate'),memoryBin:join(bin,'memory'),
+   suite,tools:tools(),workRoot:await privateDir(join(R,'store-file-work')),tmpfsDirs:[],path:'/usr/bin:/bin',env:{PATH:'/usr/bin:/bin'}};
+  const p=prepareTask(ctx,task);
+  const quoted=(word:string)=>"'"+word.replaceAll("'","'\\''")+"'";
+  const wrapperText=readFileSync(join(p.bin,'edu-academy-memory'),'utf8');
+  expect(wrapperText).toBe(`#!/bin/sh\nexec ${quoted(join(bin,'memory'))} --store ${quoted(join(p.memory,'ontology.sqlite'))} "$@"\n`);
+  expect(statSync(join(p.memory,'ontology.sqlite')).isFile()).toBe(true);
+  // A record whose memory-store/ holds no ontology.sqlite, or holds a directory of that name, is refused before any session.
+  for(const [name,change] of [['no store file',(dir:string)=>rm(join(dir,'ontology.sqlite'))],
+   ['a directory for the store file',async(dir:string)=>{await rm(join(dir,'ontology.sqlite'));await mkdir(join(dir,'ontology.sqlite'));}]] as const){
+   const record=join(R,'record-'+name.replaceAll(' ','-'));
+   await cp(recordDir,record,{recursive:true});
+   await change(join(record,'memory-store'));
+   expect({name,...refusedWith(['--tasks',await taskSet(()=>{},{recordDir:record}),'--model','opus','--out',newOut(),...swaps()])})
+    .toEqual({name,...refusal('replay_record_invalid')});
+  }
+ },120000);
 
  test('eval_run_edu_stand_in_prints_the_whole_recorded_output_through_a_pipe',async()=>{
   // R21: the recorded standard output of the argv, every byte, with its recorded exit code, also when the model reads it
