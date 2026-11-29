@@ -9,12 +9,14 @@
    "method": "POST",
    "contentType": "application/json",
    "params": [
-    "clg_no",
     "user_id"
    ],
    "studentKeyParams": [],
    "teacherKeyParams": [
     "teacher_pri_no"
+   ],
+   "collegeKeyParams": [
+    "clg_no"
    ],
    "studentKeyField": "student_pri_no",
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/TeacherMainActivity.java:838 getCommandTodayClassStudentList (833-843)",
@@ -28,13 +30,15 @@
    "method": "POST",
    "contentType": "application/json",
    "params": [
-    "clg_no",
     "student_pri_no"
    ],
    "studentKeyParams": [
     "student_pri_no"
    ],
    "teacherKeyParams": [],
+   "collegeKeyParams": [
+    "clg_no"
+   ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/course/TodayClassStudentActivity.java:168 (163-172)",
    "confirmed": null
@@ -47,12 +51,14 @@
    "method": "POST",
    "contentType": "application/json",
    "params": [
-    "clg_no",
     "search_type"
    ],
    "studentKeyParams": [],
    "teacherKeyParams": [
     "pri_no"
+   ],
+   "collegeKeyParams": [
+    "clg_no"
    ],
    "studentKeyField": "user_key",
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/ExamResultActivity.java:382 getCommandStudentList (376-390)",
@@ -66,7 +72,6 @@
    "method": "POST",
    "contentType": "application/json",
    "params": [
-    "clg_no",
     "student_pri_no",
     "ass_no_list",
     "start_date",
@@ -77,6 +82,9 @@
    ],
    "teacherKeyParams": [
     "teacher_pri_no"
+   ],
+   "collegeKeyParams": [
+    "clg_no"
    ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/ExamResultActivity.java:398 getCommandExamResult (392-409)",
@@ -90,7 +98,6 @@
    "method": "POST",
    "contentType": "application/json",
    "params": [
-    "clg_no",
     "pri_no",
     "ass_no",
     "test_type",
@@ -103,6 +110,9 @@
     "pri_no"
    ],
    "teacherKeyParams": [],
+   "collegeKeyParams": [
+    "clg_no"
+   ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/TestResultActivity.java:541 getCommandTestTypeList (536-551)",
    "confirmed": null
@@ -122,6 +132,7 @@
    ],
    "studentKeyParams": [],
    "teacherKeyParams": [],
+   "collegeKeyParams": [],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/TestResultActivity.java:562 getCommandTestResultDetailList (553-568); exam/StudentTestResultActivity.java:629 (620-635)",
    "confirmed": null
@@ -142,6 +153,7 @@
     "pri_no"
    ],
    "teacherKeyParams": [],
+   "collegeKeyParams": [],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/TestListFragment.java:225 getCommandTestList (220-228); exam/TestResultListFragment.java:242 getCommandTestResultList (234-246); MainActivity.java:1821 getCommandTestInfo (1815-1835)",
    "confirmed": null
@@ -154,7 +166,6 @@
    "method": "POST",
    "contentType": "application/json",
    "params": [
-    "school_key",
     "user_key",
     "type"
    ],
@@ -162,6 +173,9 @@
     "user_key"
    ],
    "teacherKeyParams": [],
+   "collegeKeyParams": [
+    "school_key"
+   ],
    "studentKeyField": "student_pri_no",
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/prestudy/PreStudyListFragment.java:210 (205-215); prestudy/AllStudyListFragment.java:212 (207-217); prestudy/FreeStudyListFragment.java:212 (207-217)",
    "confirmed": null
@@ -180,6 +194,7 @@
    "teacherKeyParams": [
     "teacher_pri_no"
    ],
+   "collegeKeyParams": [],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/prestudy/CtPreStudyListFragment.java:310 (305-314)",
    "confirmed": null
@@ -198,6 +213,7 @@
    "teacherKeyParams": [
     "teacher_pri_no"
    ],
+   "collegeKeyParams": [],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/prestudy/UnPreStudyListFragment.java:278 (273-282)",
    "confirmed": null
@@ -214,6 +230,7 @@
    ],
    "studentKeyParams": [],
    "teacherKeyParams": [],
+   "collegeKeyParams": [],
    "studentKeyField": "student_pri_no",
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/prestudy/PreStudyActivity.java:586 getCommandPreStudyInfo (581-589)",
    "confirmed": null
@@ -226,13 +243,15 @@
    "method": "POST",
    "contentType": "application/json",
    "params": [
-    "pri_no",
-    "clg_no"
+    "pri_no"
    ],
    "studentKeyParams": [
     "pri_no"
    ],
    "teacherKeyParams": [],
+   "collegeKeyParams": [
+    "clg_no"
+   ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/workbook/WorkBookActivity.java:286 getCommandMyWorkBookList (280-293)",
    "confirmed": null
@@ -245,13 +264,15 @@
    "method": "POST",
    "contentType": "application/json",
    "params": [
-    "clg_no",
     "student_pri_no"
    ],
    "studentKeyParams": [
     "student_pri_no"
    ],
    "teacherKeyParams": [],
+   "collegeKeyParams": [
+    "clg_no"
+   ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/GuestActivity.java:496 getCommandMyStudyCourseList (491-499); course/MyStudyCourseSelectViewActivity.java:387 (382-391)",
    "confirmed": null
@@ -264,7 +285,6 @@
    "method": "POST",
    "contentType": "application/json",
    "params": [
-    "clg_no",
     "student_pri_no",
     "course_key",
     "user_course_key"
@@ -273,6 +293,9 @@
     "student_pri_no"
    ],
    "teacherKeyParams": [],
+   "collegeKeyParams": [
+    "clg_no"
+   ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/MainActivity.java:1692 getCommandMyStudyCourseUnitList (1687-1698)",
    "confirmed": null

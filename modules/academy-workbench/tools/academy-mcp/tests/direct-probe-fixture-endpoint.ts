@@ -5,7 +5,7 @@
 import {readFileSync} from 'node:fs';
 import {AcademyHttpClient} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
 import {serveProbeEndpoint} from '../src/direct-probe-endpoint.ts';
-import {PROBE_BASE_URL} from '../src/direct-reads.ts';
+import {PROBE_BASE_URL,collegeKeyOfLogin} from '../src/direct-reads.ts';
 import {CANARY,FIXTURE_PRINCIPAL} from './direct-reads-fixture.ts';
 
 const arg=(name:string)=>{const at=process.argv.indexOf(name);return at>0?process.argv[at+1]:undefined;};
@@ -17,5 +17,7 @@ await serveProbeEndpoint({allowlist:JSON.parse(readFileSync(arg('--allowlist')!,
  underlying:(url,init)=>fetch(fixture+url.slice(PROBE_BASE_URL.length),init),
  open:async transport=>{
   const client=new AcademyHttpClient(FIXTURE_PRINCIPAL,transport);
-  return {login:()=>client.authenticate({username:CANARY.user,password:CANARY.password}),teacherKey:()=>FIXTURE_PRINCIPAL.teacherKey,close:()=>client.close()};
+  let collegeKey='';
+  return {login:async()=>{const answer=await client.authenticate({username:CANARY.user,password:CANARY.password});collegeKey=collegeKeyOfLogin(answer);return answer;},
+   teacherKey:()=>FIXTURE_PRINCIPAL.teacherKey,collegeKey:()=>collegeKey,close:()=>client.close()};
  }});
