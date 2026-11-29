@@ -314,4 +314,122 @@ paper_admit_r15_other_members_kept
 paper_admit_r19_hash_checked
 paper_admit_r20_preview_writes_nothing
 paper_admit_help
+# 6. endpoint_install.py --endpoint/--entry and its test hook (specs/academy-mcp/direct-reads.md R16), on a scratch root
+# with invented paths: the hook writes a fixed stub instead of a build, so no build runs and no endpoint starts.
+troot=$tmp/troot
+mkdir -p "$troot/arts/dr-old" "$troot/ebase/releases/g-a"
+eb=$troot/ebase
+printf 'export {}; // invented old dailyrecord bundle\n' >"$troot/arts/dr-old/dailyrecord-server.mjs"
+hook=$tmp/stub-build.sh
+printf '#!/bin/sh\nprintf "stub build of %%s\\n" "$1" >"$2"\n' >"$hook"
+chmod +x "$hook"
+commit=$(git -C "$root" rev-parse HEAD)
+python3 -I - "$eb/releases/g-a" "$troot/arts/dr-old/dailyrecord-server.mjs" <<'PY'
+import hashlib, json, os, sys
+d, bundle = sys.argv[1:]
+sha = lambda b: hashlib.sha256(b).hexdigest()
+spec = {'argv': ['/usr/local/bin/bun', bundle, '--dailyrecord-native', '/nonexistent/config.json', 'c' * 64], 'pins': {bundle: sha(open(bundle, 'rb').read()), '/nonexistent/config.json': 'c' * 64}}
+prefix = ['--wait', '45', '--conflict-exit-code', '75', '/nonexistent/account.lock', '/usr/bin/python3', '/nonexistent/native-endpoint-v2.py']
+ep = {'dailyrecord': {'command': '/usr/bin/flock', 'args': prefix + [json.dumps(spec)]},
+      'paper1': {'command': '/usr/bin/flock', 'args': prefix + [json.dumps({'argv': ['/usr/local/bin/bun', '/nonexistent/pool-server.mjs'], 'pins': {}})]},
+      'saved': {'command': '/usr/local/bin/bun', 'args': ['/nonexistent/server.mjs'], 'env': {'INVENTED': '1'}}}
+files = {'routing.json': b'{}', 'registry.json': b'[]\n', 'endpoints.json': json.dumps(ep, indent=1).encode(), 'server.mjs': b'export {};\n'}
+for name, data in files.items(): open(os.path.join(d, name), 'wb').write(data)
+open(os.path.join(d, 'bridge-pin.json'), 'w').write(json.dumps({'path': os.path.join(d, 'server.mjs'), 'sha256': sha(files['server.mjs'])}))
+pointer = {'schemaVersion': 'academy.mcp-release/1', 'generation': 'g-a'}
+for k in ('routing', 'registry', 'endpoints'): pointer[k] = {'path': os.path.join(d, k + '.json'), 'sha256': sha(files[k + '.json'])}
+open(os.path.join(d, 'release.json'), 'w').write(json.dumps(pointer))
+PY
+cp "$eb/releases/g-a/release.json" "$eb/release.json"
+# The endpoints.json a generation should hold: the old one with <endpoint>'s spec set to the old dailyrecord spec whose
+# bundle is swapped for <bundle>; printed as the installer writes it.
+expect_endpoints() {
+  python3 -I - "$@" <<'PY'
+import hashlib, json, sys
+old, endpoint, bundle = sys.argv[1:]
+ep = json.load(open(old)); spec = json.loads(json.dumps(ep['dailyrecord']))
+i = [n for n, a in enumerate(spec['args']) if a.startswith('{')][0]; inner = json.loads(spec['args'][i])
+was = [p for p in inner['argv'] if p.endswith('/dailyrecord-server.mjs')][0]
+inner['argv'] = [bundle if p == was else p for p in inner['argv']]
+del inner['pins'][was]; inner['pins'][bundle] = hashlib.sha256(open(bundle, 'rb').read()).hexdigest()
+spec['args'][i] = json.dumps(inner); ep[endpoint] = spec
+sys.stdout.write(json.dumps(ep, indent=1))
+PY
+}
+tsnap() { (cd "$troot" && find . -printf '%p %s %m\n' | LC_ALL=C sort && cat ebase/release.json); }
+einst() { env ACADEMY_MCP_INSTALL_TEST_BUILD="$hook" ACADEMY_MCP_INSTALL_TEST_ROOT="$troot" python3 -I "$inst/endpoint_install.py" "$@"; }
+
+direct_reads_endpoint_install_the_default_call_prints_and_writes_what_it_does_today() {
+  run 0 o einst "$commit" g-b art-b --base "$eb" --artifacts "$troot/arts"
+  local bundle=$troot/arts/art-b/dailyrecord-server.mjs
+  [ "$(cat "$bundle")" = "stub build of $commit" ] || fail "default: the hook did not build the bundle"
+  [ "$(cat o)" = "staged g-b from ${commit:0:12} dailyrecord $(sha "$bundle" | cut -c1-12) at $bundle" ] || fail "default line: $(cat o)"
+  expect_endpoints "$eb/releases/g-a/endpoints.json" dailyrecord "$bundle" >want-b
+  cmp -s want-b "$eb/releases/g-b/endpoints.json" || fail "default endpoints.json differs from today's"
+  [ ! -e "$eb/releases/g-b/direct-probe.mjs" ] || fail "default wrote a probe caller"
+  python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["dailyrecordServer"]["replaces"].endswith("/dr-old/dailyrecord-server.mjs") and p["testBuild"] is True and "endpointServer" not in p' \
+    "$eb/releases/g-b/provenance.json" || fail "default provenance"
+}
+direct_reads_endpoint_install_the_named_endpoint_is_added() {
+  run 0 o einst "$commit" g-c art-c --base "$eb" --artifacts "$troot/arts" --endpoint direct_probe --entry src/direct-probe-server.ts
+  local bundle=$troot/arts/art-c/direct_probe-server.mjs
+  [ "$(cat o)" = "staged g-c from ${commit:0:12} direct_probe $(sha "$bundle" | cut -c1-12) at $bundle" ] || fail "named line: $(cat o)"
+  expect_endpoints "$eb/releases/g-a/endpoints.json" direct_probe "$bundle" >want-c
+  cmp -s want-c "$eb/releases/g-c/endpoints.json" || fail "named endpoints.json"
+  [ "$(cat "$eb/releases/g-c/direct-probe.mjs")" = "stub build of $commit" ] || fail "named: no probe caller"
+  python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])); e=p["endpointServer"]; assert e=={"endpoint":"direct_probe","entry":"src/direct-probe-server.ts","path":sys.argv[2],"sha256":sys.argv[3],"replaces":None} and p["testBuild"] is True and "dailyrecordServer" not in p, p' \
+    "$eb/releases/g-c/provenance.json" "$bundle" "$(sha "$bundle")" || fail "named provenance"
+  # A replaced endpoint records the bundle it replaces.
+  cp "$eb/releases/g-c/release.json" "$eb/release.json"
+  run 0 o einst "$commit" g-d art-d --base "$eb" --artifacts "$troot/arts" --endpoint direct_probe --entry src/direct-probe-server.ts
+  python3 -I -c 'import json,sys; assert json.load(open(sys.argv[1]))["endpointServer"]["replaces"]==sys.argv[2]' \
+    "$eb/releases/g-d/provenance.json" "$bundle" || fail "replaced provenance"
+  cp "$eb/releases/g-a/release.json" "$eb/release.json"
+}
+direct_reads_endpoint_install_other_endpoints_keep_their_parsed_value() {
+  python3 -I - "$eb/releases" <<'PY' || fail "another endpoint changed its parsed value"
+import json, sys
+r = sys.argv[1]; load = lambda g: json.load(open(r + '/' + g + '/endpoints.json'))
+a, c, d = load('g-a'), load('g-c'), load('g-d')
+for e in ('dailyrecord', 'paper1', 'saved'): assert a[e] == c[e] == d[e], e
+assert sorted(c) == sorted(list(a) + ['direct_probe']), sorted(c)
+PY
+}
+direct_reads_endpoint_install_a_2_pointer_refuses_with_release_format_unsupported() {
+  local b2=$troot/b2
+  mkdir -p "$b2/releases/g-v"
+  cp "$eb/releases/g-a/"*.json "$eb/releases/g-a/server.mjs" "$b2/releases/g-v/"
+  python3 -I - "$eb/release.json" "$b2" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1])); p['schemaVersion'] = 'academy.mcp-release/2'; p['generation'] = 'g-v'
+for k in ('routing', 'registry', 'endpoints'): p[k]['path'] = sys.argv[2] + '/releases/g-v/' + k + '.json'
+open(sys.argv[2] + '/release.json', 'w').write(json.dumps(p))
+PY
+  tsnap >tb
+  run 1 o einst "$commit" g-w art-w --base "$b2" --artifacts "$troot/arts" --endpoint direct_probe --entry src/direct-probe-server.ts
+  [ "$(tail -n 1 o.err)" = release_format_unsupported ] || fail "a /2 pointer: $(cat o.err)"
+  run 1 o python3 -I "$inst/endpoint_install.py" "$commit" g-w art-w --base "$b2" --artifacts "$troot/arts" --endpoint dailyrecord
+  [ "$(tail -n 1 o.err)" = release_format_unsupported ] || fail "a /2 pointer without the hook: $(cat o.err)"
+  tsnap >ta; cmp -s tb ta || fail "a refused /2 install wrote"
+}
+direct_reads_endpoint_install_the_test_hook_refuses_activate_and_paths_outside_its_root() {
+  tsnap >tb
+  run 1 o einst "$commit" g-x art-x --base "$eb" --artifacts "$troot/arts" --activate
+  [ "$(tail -n 1 o.err)" = install_test_build_no_activate ] || fail "hook with --activate: $(cat o.err)"
+  run 1 o env ACADEMY_MCP_INSTALL_TEST_BUILD="$hook" python3 -I "$inst/endpoint_install.py" "$commit" g-x art-x --base "$eb" --artifacts "$troot/arts"
+  [ "$(tail -n 1 o.err)" = install_test_root_missing ] || fail "hook without its root: $(cat o.err)"
+  run 1 o einst "$commit" g-x art-x --base "$eb" --artifacts "$tmp/arts"
+  [ "$(tail -n 1 o.err)" = install_test_path_outside_root@artifacts ] || fail "artifacts outside the root: $(cat o.err)"
+  run 1 o einst "$commit" g-x art-x --base "$eb" --artifacts "$troot/arts" --kept "$tmp/kept-x"
+  [ "$(tail -n 1 o.err)" = install_test_path_outside_root@kept ] || fail "kept outside the root: $(cat o.err)"
+  run 1 o einst "$commit" g-x art-x --base "$base" --artifacts "$troot/arts"
+  [ "$(tail -n 1 o.err)" = install_test_path_outside_root@base ] || fail "base outside the root: $(cat o.err)"
+  tsnap >ta; cmp -s tb ta || fail "a refused hook install wrote"
+  [ ! -e "$tmp/kept-x" ] || fail "a refused hook install made its kept directory"
+}
+direct_reads_endpoint_install_the_default_call_prints_and_writes_what_it_does_today
+direct_reads_endpoint_install_the_named_endpoint_is_added
+direct_reads_endpoint_install_other_endpoints_keep_their_parsed_value
+direct_reads_endpoint_install_a_2_pointer_refuses_with_release_format_unsupported
+direct_reads_endpoint_install_the_test_hook_refuses_activate_and_paths_outside_its_root
 echo "test-academy-mcp-install: ok"

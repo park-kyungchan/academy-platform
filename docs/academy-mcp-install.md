@@ -111,6 +111,54 @@ activated <G>-endpoint previous <G>-bridge kept <base>/pointers/pointer.before-<
 pointer <G>-endpoint tools <N> names_sha <12 hex>
 ```
 
+### The read-only probe endpoint
+
+The read-only probe of `specs/academy-mcp/direct-reads.md` is delivered by the same script with `--endpoint direct_probe
+--entry src/direct-probe-server.ts` (release format `academy.mcp-release/1` only; another pointer format is refused with
+`release_format_unsupported` before any write). The generation's `endpoints.json` then holds a `direct_probe` spec, the
+active dailyrecord spec (its `flock --wait 45 --conflict-exit-code 75 <account lock>` prefix, its native endpoint script
+and its JSON argument) with the bundle path and pin of its argv swapped for `<artifacts>/<artifact-name>/direct_probe-server.mjs`;
+every other endpoint keeps its parsed value, and `releases/<generation>/direct-probe.mjs` is the probe's caller, built from
+`scripts/direct-probe.ts`. `--probe` starts the probe endpoint with the operation `identity`, which sends no LMS request,
+and compares the sha256 it answers with the pin. The probe is not an MCP endpoint: discovery lists no tool of it and
+`release/surface.json` is unchanged. Without `--endpoint`, the script does what step 2 shows.
+
+```sh
+python3 -I "$M/install/endpoint_install.py" <commit> "$G-probe" direct-probe-<first 7 of commit> \
+  --base "$B" --artifacts <artifacts> --owner-uid <uid> --endpoint direct_probe --entry src/direct-probe-server.ts --probe --activate
+```
+
+```
+staged <G>-probe from <12 hex> direct_probe <12 hex> at <artifacts>/direct-probe-<first 7 of commit>/direct_probe-server.mjs
+probe direct_probe of <G>-probe identity <12 hex>
+activated <G>-probe previous <G> kept <base>/pointers/pointer.before-<G>-probe.academy-mcp-host-20261106.json
+pointer <G>-probe tools <N> names_sha <12 hex>
+```
+
+(A first install of the probe has no `probe direct_probe of <previous generation>` line: the previous generation has no
+such endpoint.) `provenance.json` records `endpointServer` (`endpoint`, `entry`, `path`, `sha256`, and `replaces`, `null`
+for an added endpoint) instead of `dailyrecordServer`.
+
+A probe run, outside the lesson window and with no lesson session running (it takes the account lock for its run):
+
+```sh
+bun "$B/releases/$G-probe/direct-probe.mjs" --calls <call list> --report <private directory>
+```
+
+```
+{"report":"probe-<UTC time>.jsonl","code":"ok","calls":<n>}
+```
+
+The call list is a JSON array of `{servlet, nameParam, name, method, params}` calls of entries of
+`release/direct-reads-allowlist.json`; the report holds shapes and timings, never a value. A refusal prints its code on
+standard error with exit 1 (`lesson_window`, `direct_probe_not_installed`, `direct_call_not_allowlisted`,
+`direct_scope_refused`, `owner_account_busy`, `authentication_required` and the others of the specification's "Codes").
+
+The script's test hook (`ACADEMY_MCP_INSTALL_TEST_BUILD`, used by `scripts/test-academy-mcp-install.sh` only) replaces
+the build by a script that writes a fixed stub; it requires `ACADEMY_MCP_INSTALL_TEST_ROOT` (`install_test_root_missing`),
+writes only under that root (`install_test_path_outside_root@<option>`), never activates (`install_test_build_no_activate`)
+and records `testBuild: true`.
+
 ## 3. The composition entries
 
 The bridge composes the eight consolidated tools of `specs/academy-mcp/tool-surface.md` (`academy_runtime_inspect`,
