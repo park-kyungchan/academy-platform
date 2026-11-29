@@ -112,6 +112,21 @@ export async function loadRuntimeRelease(base:string){
       endpointIdentities:Object.values(endpointIdentities)}};
 }
 
+/** The pointer of an install and the registry and surface it pins, read and verified as loadRuntimeRelease reads them,
+ * without the endpoints and the bridge's own identity (a v2 pointer pins the bridge as argv[1]): the release under test of
+ * the replay server (specs/academy-mcp/eval-replay.md R14, R15). */
+export async function loadPinnedSurface(base:string){
+  const pointer=await readPointer(base);if(pointer===null)throw Error('release_pointer_missing');
+  const release=releaseSchema.parse(JSON.parse(pointer.toString('utf8')));
+  const parsedRegistry=registrySchema.parse(JSON.parse((await readPinnedLocalBytes(release.registry.path,release.registry.sha256)).bytes.toString('utf8')));
+  if(new Set(parsedRegistry.map(r=>r.tool.name)).size!==parsedRegistry.length)throw Error('release_payload_unqualified');
+  const parsedSurface=release.surface===undefined?undefined:parseSurface((await readPinnedLocalBytes(release.surface.path,release.surface.sha256)).bytes,parsedRegistry.map(r=>r.tool.name));
+  const after=await readPointer(base);
+  if(after===null||!after.equals(pointer))throw Error('release_pointer_changed');
+  return {generation:release.generation,surfaceSha256:release.surface?.sha256??null,registry:withoutRetiredTools(parsedRegistry),
+    surface:parsedSurface&&withoutRetiredTools(parsedSurface.tools),instructions:parsedSurface?.instructions};
+}
+
 /** Names are unique and each is a registry tool or the bridge's own identity tool. */
 function parseSurface(bytes:Buffer,registryNames:readonly string[]):{tools:ToolSurface;instructions:string|undefined}{
   const known=new Set([...registryNames,'academy_runtime_identity']);
