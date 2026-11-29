@@ -1,0 +1,180 @@
+# Direct reads of the Academy server: the read-only probe of the app's and the site's data calls
+
+## Purpose
+
+Most reads of `academy_operations` parse an HTML page of the Academy website today. These include
+the views of [lms-reads.md](lms-reads.md), the CISM chart (`CourseCommonServlet` `CismChartMain`),
+the textbook catalog (`CourseManageServlet` `GaStudyAnswer`), and the other routes of
+`apps/academy/dc-gang-a/src/lms/lmsRouteRegistry.ts` whose answer is a page. The same server also
+answers data calls directly. The teacher's mobile app sends `reqCmd` calls to
+`MobileRedirectServlet`, and the site's own scripts call JSON servlets such as `TextBookManageServlet`
+and `TestpageSelectExServlet`. A tool read that used such a call would parse no page, make fewer
+requests and answer only the fields a lesson needs.
+
+This contract fixes the read-only probe that measures those calls before any tool moves to one. It
+covers:
+
+- the allowlist of the calls that may be sent, and how a name gets on it;
+- the refusal of every other call;
+- the probe command and its report of shapes and timings, which holds no value;
+- the transport, the account lock and the one login of a probe run;
+- how the probe is delivered and that it stays off the tool surface;
+- the scope of student-scoped answers;
+- the lesson window;
+- the parity rule that a tool read passes before it moves to a direct call.
+
+It is relied on by the unit that builds the probe (`ama-direct-probe`), by the units that later move
+a tool read to a direct call, and by the teacher's lesson sessions, whose account the probe shares.
+
+## Requirements
+
+Allowlist
+
+- R1: The probe sends a call only when it is an entry of the allowlist file (Interface, "Allowlist"). An entry is the servlet, the name parameter, the name and the method. A name gets on the list only by a static reading of its decompiled caller, never by its name, and the entry records that caller. The caller is the function of the decompiled app, or the script of the site's page, that sends the call. The reading classes the call read when that caller only shows or parses the answer and sends no form, flag or follow-up call that changes Academy data. A name that no reading classes is unknown, whatever it looks like. An entry without its caller locator makes the file refuse to load with `direct_allowlist_invalid`, before any login and any request. Tests: `direct_reads_r1_an_entry_names_its_decompiled_caller`, `direct_reads_r1_an_entry_without_a_caller_refuses_the_file`.
+- R2: The write name rule: a name or a servlet class name (the last dotted segment of the servlet path) that begins with a prefix of the Interface "Write prefixes", matched case-insensitively, is never on the allowlist. So is a name that `lmsRouteRegistry.ts`, `endpointCandidates.ts` or the `write_forbidden` table of `tests/network-deny.ts` classes write. An allowlist file with such an entry refuses to load with `direct_allowlist_invalid`, before any login and any request. R2 holds whatever the reading of R1 says: a name that looks like a write is never allowlisted, and no reading of its caller overrides that. The prefix list is open: a prefix may be added and none is removed. A name that looks like a write but begins with no listed prefix has its leading word (the letters before its second capital letter, digit or underscore) added to the list, in the pull request that meets it, so it too is never allowlisted. Tests: `direct_reads_r2_each_write_prefix_refuses_the_file_in_any_case`, `direct_reads_r2_a_name_the_registry_classes_write_refuses_the_file`, `direct_reads_r2_a_prefix_inside_a_name_is_not_a_prefix`, `direct_reads_r2_a_write_prefix_entry_refuses_even_with_a_read_caller`.
+- R3: Before its login, the probe checks every call of the run's call list against the allowlist. A call that is not an entry refuses the whole run with `direct_call_not_allowlisted`: an unknown name, another servlet, another name parameter, another method, or a name the run builds from an answer. The run then sends 0 requests, its login included. The probe never sends a name or a servlet it read from an answer. Tests: `direct_reads_r3_a_call_off_the_allowlist_refuses_the_run_with_0_requests`, `direct_reads_r3_another_method_or_name_parameter_of_an_entry_is_off_the_list`.
+- R4: An entry is confirmed by a probe report line of that entry (R5) that answered HTTP 200 with the content type the entry declares, and no `authentication_required`. The line is committed, as the entry's `confirmed` member, by a pull request that cites the report. The probe never writes the allowlist. A tool read may use only a confirmed entry, and only after R14 holds for it. Tests: `direct_reads_r4_the_probe_never_writes_the_allowlist`, `direct_reads_r4_an_unconfirmed_entry_is_refused_to_a_tool_read`.
+
+Probe command and report
+
+- R5: A probe run writes to its report directory one JSON line per call sent, with exactly the members of the Interface "Report line", in call-list order. It ends with one run line with exactly the members of the Interface "Run line", among them the wall time of the login exchange (`loginMs`). Tests: `direct_reads_r5_one_line_per_call_with_its_members`, `direct_reads_r5_the_run_line_holds_the_login_time`.
+- R6: The report holds no value of an answer and no value of a call: no string, number or boolean the server answered, no parameter value, no cookie and no URL query. Each call is named by its servlet and name only, and a top-level answer field is named only when its name matches `^[A-Za-z_][A-Za-z0-9_]{0,63}$`. Other field names (a key that is itself a value, such as a student key) are counted in `opaqueFieldCount` and never written. The same holds for the probe's standard output, standard error and exit message. Tests: `direct_reads_r6_no_canary_value_of_the_answer_or_the_call_is_in_the_report_or_the_output`, `direct_reads_r6_a_field_name_that_is_a_value_is_counted_not_written`.
+
+Transport and lock
+
+- R7: HTTPS only: every request of a probe run goes to an `https:` URL of the base URL the endpoint already uses. A base URL that is not `https:`, or a redirect to a URL that is not `https:` or is on another host, ends the run with `direct_transport_refused`. The redirect is not followed and no further request is sent. Tests: `direct_reads_r7_a_plain_http_base_url_refuses_before_any_request`, `direct_reads_r7_a_redirect_off_https_or_off_host_ends_the_run`.
+- R8: The probe is an operation of the installed per-call endpoint path. The endpoint command starts with the prefix `flock --wait 45 --conflict-exit-code 75 <account lock>` of `docs/academy-account-lock.md` (the 45 s of [lms-reads.md](lms-reads.md) R3), then runs `native-endpoint.py`, then the academy-mcp endpoint code with the probe operation. The lock is held from before the run's login to after its last request. When the lock is still held after 45 seconds, flock exits 75 and the caller reads only exit 75 as busy, as [direct-key-lookup.md](direct-key-lookup.md) R10 states. The run then ends with `owner_account_busy`, and 0 requests are sent. Tests: `direct_reads_r8_a_lock_held_past_45_s_ends_with_owner_account_busy_and_0_requests`, `direct_reads_r8_the_lock_is_held_from_before_the_login_to_after_the_last_request`, `direct_reads_r8_an_exit_other_than_75_is_not_busy`.
+- R9: One login per probe run: a run sends exactly one login exchange, with the teacher's own account on the owner side, before its first call. A login page, a session-error page, a redirect to either, or a page with a password input, met at the login or after it, ends the run with `authentication_required`. The run makes no second login, keeps the report lines already written and adds the run line with that code (fail closed). Tests: `direct_reads_r9_a_run_of_many_calls_sends_one_login`, `direct_reads_r9_a_session_page_mid_run_ends_it_with_0_login_retries`.
+
+Delivery and surface
+
+- R10: The probe runs only from an installed release that carries it. The active release's pinned endpoints name the probe endpoint (Interface, "Probe endpoint"), and its identity verifies as every endpoint identity does (`release_endpoint_identity_mismatch` otherwise). The caller refuses with `direct_probe_not_installed`, before any ssh launch, when the release does not carry the probe or the command runs from a source checkout or a work tree. The first live run of the probe waits for the delivery of a release that carries it. Tests: `direct_reads_r10_a_release_without_the_probe_endpoint_refuses_before_any_launch`, `direct_reads_r10_a_run_from_a_work_tree_refuses`.
+- R11: The probe stays off the tool surface. No tool of `academy_operations` starts it, its `tools/list` names no probe, and the unit that adds the probe leaves `release/surface.json`, and so the release's `surfaceSha256`, byte-for-byte unchanged. Tests: `direct_reads_r11_tools_list_names_no_probe_and_the_surface_sha256_is_unchanged`.
+- R12: The probe never reads the password. Its caller and its endpoint operation open no credential file and read no credential variable. The login is the endpoint code's own login exchange, as the tools make it today. No credential is in the argv, the environment the caller passes, the report, or the probe's output. Tests: `direct_reads_r12_the_probe_operation_reads_no_credential_and_no_canary_leaves_it`.
+
+Scope
+
+- R13: Student-scoped answers are limited to the teacher's students. After its login, a run reads the teacher's roster with the roster read the tools use today. That request is counted in the run line, not as a call. Before its first call, the run refuses with `direct_scope_refused`, sending no call, when the call list names a student key that is not on that roster. In a student-scoped answer (an entry with a `studentKeyField`), a row whose student key is not on the roster is counted in `outOfScopeRows` and kept in no file. A tool read moved to a direct call leaves such a row out, never answering it. Tests: `direct_reads_r13_a_call_of_a_student_off_the_roster_refuses_the_run_before_any_call`, `direct_reads_r13_rows_of_other_students_are_counted_not_kept`.
+
+Parity
+
+- R14: A tool read moves to a direct call only when a serialized live parity run shows equality. For every roster student on two lesson dates, the answer of the direct call, mapped to the tool's members, equals the old answer field by field. The old answer comes from live calls of the current tools, each through its own per-call endpoint with its own login, made in the same parity run. The order of a parity run is: first the old calls, one at a time, then one probe run of the direct calls (one login, R9), each launch after its own lesson window check (R15). A lesson date is a past date whose day file of the lesson window rule says `status: CLOSED`. The members compared are every member of the old answer except `observedAt` and the attribution members `pid`, `ppid` and `parentCommand`. The parity report holds, for each tool read, student and date, `equal` and the names of the differing members, with no value. Any difference, refusal or busy end keeps the read where it is. Tests: `direct_reads_r14_equal_answers_on_two_dates_for_every_roster_student_pass`, `direct_reads_r14_one_differing_member_or_a_refusal_keeps_the_read`, `direct_reads_r14_the_old_calls_each_use_their_own_endpoint_and_login`.
+
+Lesson window
+
+- R15: The lesson window rule of [eval-replay.md](eval-replay.md) R12 applies to every probe run and parity run. It reads the day file `days/YYYYMMDD/STATE.md` of edu-lessons for today's date in Asia/Seoul, and the weekday hours from 13:00 to 22:30. The caller checks it on its own side, where edu-lessons' `days/` is, before each ssh launch. Inside the window it refuses with `lesson_window` and makes no further launch, so no request follows. Tests: `direct_reads_r15_the_window_refuses_before_each_ssh_launch`, `direct_reads_r15_an_open_day_file_refuses_and_a_closed_one_outside_the_hours_does_not`.
+
+## Interface
+
+### Reads in scope
+
+The reads whose answer a tool parses from an HTML page today, each a candidate for a direct call:
+
+| Read | Page today |
+| --- | --- |
+| the views of `academy_lms_schedule_get` and `academy_prestudy_get` | the routes of [lms-reads.md](lms-reads.md), "Routes" |
+| `academy_cism_get` and the CISM block data of `academy_official_report_pdf_get` | `CourseCommonServlet` `reqCmd=CismChartMain` |
+| `academy_textbook_catalog_get(view:'catalog')` | `CourseManageServlet` `reqCmd=GaStudyAnswer` |
+| every other route of `lmsRouteRegistry.ts` with `responseFormat` `HTML` or `EXTERN_DIALOG_HTML` that a tool reads | its page |
+
+The inventory of the app's calls is the decompiled app's own list of `reqCmd` calls and their callers. The unit that builds the probe takes its entries from that list, by R1 and R2.
+
+### Allowlist
+
+The file `modules/academy-workbench/tools/academy-mcp/release/direct-reads-allowlist.json`, schema
+`academy.direct-reads-allowlist/1`, member `entries`: an array of objects with exactly these members.
+
+| Member | Value |
+| --- | --- |
+| `servlet` | the servlet path, `/servlet/controller.<package>.<Class>` (for example `/servlet/controller.mobile.MobileRedirectServlet`, an invented package) |
+| `nameParam` | `reqCmd` or `p_process` |
+| `name` | the operation name, `^[A-Za-z][A-Za-z0-9_]{0,63}$` |
+| `method` | `GET` or `POST` |
+| `contentType` | the declared answer type, `application/json` or `text/html` |
+| `params` | the names (not values) of the parameters the call takes |
+| `studentKeyField` | the answer field that carries a student key, or `null` when the answer is not student-scoped |
+| `caller` | the locator of the decompiled caller of R1: the app build, its class and method or address, or the site page and its script function |
+| `confirmed` | `null`, or `{reportAt, httpStatus, contentType}` of the report line of R4 |
+
+### Write prefixes
+
+`set`, `add`, `remove`, `update`, `delete`, `forced`, `call`, `complete`, `reserve`, `marking`,
+`save`, `insert`, `send`, `modify`, `upload`, `cancel`, `regist`: each is matched at the start of
+the name and of the servlet class name, ignoring case. The list is open (R2).
+
+### Probe command
+
+The caller is `bun scripts/direct-probe.ts --calls <file> --report <dir>`, run from the installed
+release directory. `<file>` is the call list. It is a JSON array of `{servlet, nameParam, name,
+method, params}`, each `params` an object of the entry's parameter names. A value of a student key
+must be on the roster (R13). The caller checks R10 and R15, then launches the probe endpoint over
+ssh with the host key checked (`src/ssh-argv.ts`) and passes the call list on standard input. It
+writes the report lines the endpoint returns to `<dir>`, a new file `probe-<UTC time>.jsonl` of
+mode 0600.
+
+### Probe endpoint
+
+The endpoint `direct-probe` of the release's pinned endpoints. Its command is the endpoint prefix
+`flock --wait 45 --conflict-exit-code 75 <account lock>`, then `native-endpoint.py`, then the
+academy-mcp endpoint code with its probe operation. It is not an MCP tool and not in
+`surface.json`. The account lock's path is host configuration and is not in this repository.
+
+### Report line
+
+| Member | Value |
+| --- | --- |
+| `call` | `<servlet> <name>` |
+| `httpStatus` | the HTTP status |
+| `contentType` | the media type of the answer, without parameters |
+| `json` | whether the body parsed as JSON |
+| `fields` | for a JSON object, `[{name, type}]` of its top-level fields in answer order, `type` one of `string`, `number`, `boolean`, `null`, `array`, `object`; for a JSON array, the fields of its first element; otherwise `[]` |
+| `opaqueFieldCount` | the top-level field names left out by R6 |
+| `rowCount` | the length of the answer when it is an array, else the greatest length of a top-level array field, else 0 |
+| `outOfScopeRows` | the rows counted by R13, 0 when the entry has no `studentKeyField` |
+| `bytes` | the bytes of the body |
+| `wallMs` | the wall time of the request, from send to the end of the body, in ms |
+
+### Run line
+
+`{run: true, generation, startedAt, loginMs, rosterMs, calls, requests, code}`. `requests` counts
+every HTTP request of the run (login, roster and calls). `code` is `ok` or the code that ended the
+run. `startedAt` is read from the clock.
+
+### Codes
+
+| Code | When |
+| --- | --- |
+| `direct_allowlist_invalid` | R1, R2 |
+| `direct_call_not_allowlisted` | R3 |
+| `direct_transport_refused` | R7 |
+| `owner_account_busy` | R8 |
+| `authentication_required` | R9 |
+| `release_endpoint_identity_mismatch`, `direct_probe_not_installed` | R10 |
+| `direct_scope_refused` | R13 |
+| `source_rejected` | Limits, "One answer" |
+| `lesson_window` | R15 |
+
+### Limits
+
+| Limit | Value |
+| --- | --- |
+| Wait for the account lock | 45 seconds |
+| Calls of one run | 200 |
+| One answer | 8 MiB; a larger body is counted to the limit, then the run ends with `source_rejected` |
+| One request | 30 seconds |
+
+### Tests
+
+`modules/academy-workbench/tools/academy-mcp/tests/direct-reads.test.ts`, run by the step
+`bun test (academy-mcp)` of `./check`. It uses fake endpoints, a scratch lock file held by a test
+process, a scratch day file and clock, and synthetic answers with canary values only. No test
+contacts an Academy endpoint.
+
+## Not included
+
+- The probe code and the parity runner. The unit `ama-direct-probe` builds the probe against this
+  contract.
+- Moving any tool read to a direct call. A move is its own unit, after R14 holds for that read.
+- The values of any answer. The report holds shapes and timings only.
+- Any call classed write, or not yet classed. Writes stay with their gated tools.
+- A change of the tool surface, of an existing requirement, or of the account lock document.
