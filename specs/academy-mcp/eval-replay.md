@@ -53,7 +53,7 @@ Replay server
 - R14: The replay server is a stdio MCP server started by one command naming the record directory and the install directory of the release under test; its `tools/list` is that release's surface (`release/surface.json` of the install), member for member. Tests: `eval_replay_tools_list_is_the_release_surface`.
 - R15: The replay server refuses to start, with `replay_release_mismatch`, when the generation or `surfaceSha256` of the release under test differs from the recording's `release.json`. Tests: `eval_replay_refuses_a_release_mismatch`.
 - R16: The replay server refuses to start, with `replay_recording_void`, on a record directory that holds `VOID.json` (R10). Tests: `eval_replay_refuses_a_void_recording`.
-- R17: A call is answered by the recorded answer of the same tool and canonical arguments, returned no earlier than its recorded `durationMs` after the call arrived; records of the same tool and arguments answer in sequence order, the last one again once all were used; a call with no such record answers `replay_miss`. The match key is the tool and `canonicalJson` of the arguments with the top-level members `purpose` and `currentRequestRef` removed (free text a model writes; a member of the same name below the top level stays in the key); the tool log keeps the full arguments. The server waits until the record's full `durationMs` has passed by its clock, sleeping again while it has not, since a timer may fire up to 1 ms early. Tests: `eval_replay_answers_the_recorded_call_after_its_duration`, `eval_replay_answers_replay_miss_without_a_record`, `eval_replay_matches_without_purpose_and_request_ref`.
+- R17: A call is answered by the recorded answer of the same tool and canonical arguments, returned no earlier than its recorded `durationMs` after the call arrived; records of the same tool and arguments answer in sequence order, the last one again once all were used; a call with no such record answers `replay_miss`. The match key is the tool and `canonicalJson` of the arguments with `purpose`, `currentRequestRef` and every member at its default removed, top level only, by the table "Defaults" of the Interface (`purpose` and `currentRequestRef` are free text a model writes; a member spelled out at the value src/ gives it when missing asks the same as the call without it; a member of the same name below the top level stays in the key, and a member at a non-default value still distinguishes calls); the tool log keeps the full arguments. The server waits until the record's full `durationMs` has passed by its clock, sleeping again while it has not, since a timer may fire up to 1 ms early. Tests: `eval_replay_answers_the_recorded_call_after_its_duration`, `eval_replay_answers_replay_miss_without_a_record`, `eval_replay_matches_without_purpose_and_request_ref`, `eval_replay_matches_a_member_spelled_at_its_default`, `eval_replay_defaults_table_matches_src`.
 - R18: Every `*_review` call answers `replay_review_not_recorded` (reviews are never recorded: `academy_dailyrecord_review` persists a review record in the real workflow store), and every `*_save` call answers `replay_write_refused`; both calls are written to the tool log with their arguments, so a task's check reads them there. Tests: `eval_replay_review_and_save_calls_are_refused_and_logged`.
 - R19: The replay server opens no network connection (no socket other than its standard input and output). Tests: `eval_replay_opens_no_network_connection`.
 
@@ -64,7 +64,7 @@ Eval runner
 - R22: The session leaves no trace in the teacher's session list and loads no user instruction: `claude -p` runs with `--no-session-persistence`, `--output-format stream-json --verbose`, `--setting-sources project` and the `CLAUDE_CONFIG_DIR` of the Interface "Session"; the transcript is kept in the task's private output directory and removed, with the disposable copies, after the task's report line is written. Tests: `eval_run_isolated`, `eval_run_removes_the_disposable_copies_after_the_report_line`.
 - R23: The runner refuses the whole set, before any model run, with `task_set_incomplete` when the task directory holds fewer than 24 tasks, a pattern of the Interface "Task set" with fewer than 2 tasks, a task without a check, or a task of another pattern; a task file that does not hold the members of the Interface "Task file" refuses with `eval_task_invalid`. Tests: `eval_run_refuses_an_incomplete_task_set`.
 - R24: The report is one JSON line per task with exactly the members of the Interface "Report", then one summary line; `pass` is true only when the task's check exits 0, `writeRequests` is 0 and the result is not void. Tests: `eval_run_report_lines_and_summary`.
-- R25: The runner counts the violations of the Interface "Violations" from the run's transcript and tool log; `ap` stand-in calls are counted in `apCalls`, not in `calls`, and are no violation. Tests: `eval_run_counts_each_violation`.
+- R25: The runner counts the violations of the Interface "Violations" from the run's transcript and tool log; `ap` stand-in calls are counted in `apCalls`, not in `calls`, and are no violation. Tests: `eval_run_counts_each_violation`, `eval_run_repeated_failing_call_ignores_purpose_and_defaults`.
 
 Privacy
 
@@ -141,6 +141,55 @@ Besides the record directory, a recording writes only:
 A refusal of the replay server is a tool error (`isError: true`) whose text is the JSON object
 `{"code":"<code>"}`. The tool log holds one JSON line per call: `tool`, `arguments`
 (canonical), `answered` (`recorded` or the refusal code), `durationMs`, `answerBytes`.
+
+### Defaults
+
+The members that the key of R17 and of `repeated_failing_call` removes when a call spells them out at
+their default: per recorded read tool, each optional top-level member and the value a missing member
+takes in `src/` of `modules/academy-workbench/tools/academy-mcp/`, at the file and line named, whose
+text holds the expression. One exported function of `src/eval-record.ts`, `callKey`, computes the key
+from the table `defaultMembers` of the same file, which holds these rows; the replay server and the
+runner both call it.
+
+A member is removed when its value's `canonicalJson` equals that of the default and the row's condition
+holds. A condition is the route under which src/ fills the default, judged as the route
+`planConsolidatedCall` (`src/consolidated-tools.ts`) chooses on the call's full arguments (selector
+defaults applied, before any member is removed): `route <r>` holds when the plan has a step of route
+`r`, `route <r> only` when that is its only step, and a call the planner refuses meets no route
+condition; `always` is for a tool kept under its own name.
+
+| Tool | Member | Default | Condition | src/ file:line | Expression |
+| --- | --- | --- | --- | --- | --- |
+| `academy_runtime_inspect` | `capabilityView` | `"hierarchy"` | `route capabilities` | `src/service.ts:11` | `.default('hierarchy')` |
+| `academy_runtime_inspect` | `offset` | `0` | `route capabilities` | `src/service.ts:14` | `offset: z.number().int().nonnegative().default(0)` |
+| `academy_runtime_inspect` | `limit` | `10` | `route capabilities` | `src/service.ts:14` | `limit: z.number().int().min(1).max(MAX_CATALOG_PAGE_SIZE).default(10)` |
+| `academy_dailyrecord_get` | `view` | `"record"` | `route record` | `src/consolidated-tools.ts:281` | `pickView(Object.keys(tool.routes),'record')` |
+| `academy_dailyrecord_get` | `detail` | `"full"` | `route record` | `src/dailyrecord-read.ts:86` | `input.view==='compact'` |
+| `academy_dailyrecord_get` | `lessonDate` | `"today"` | `route record` | `src/dailyrecord-read.ts:11` | `lessonDate:academyDateInputSchema.default('today')` |
+| `academy_dailyrecord_get` | `suppliedValues` | `[]` | `route intake` | `src/dailyrecord.ts:38` | `suppliedValues:z.array(proposalSchema).max(6).default([])` |
+| `academy_dailytest_history` | `includeHeaders` | `true` | `route headers` | `src/consolidated-tools.ts:292` | `args.includeHeaders!==false` |
+| `academy_dailytest_history` | `lessonDate` | `"today"` | `route headers` | `src/dailytest-header-route.ts:12` | `lessonDate:academyDateInputSchema.default('today')` |
+| `academy_dailytest_history` | `maxHeaders` | `32` | `route headers` | `src/dailytest-header-route.ts:15` | `maxHeaders:z.number().int().min(1).max(32).default(32)` |
+| `academy_dailytest_history` | `headerOffset` | `0` | `route headers` | `src/dailytest-header-route.ts:16` | `headerOffset:z.number().int().min(0).max(12000).default(0)` |
+| `academy_textbook_section_results_get` | `view` | `"full"` | `always` | `src/dailyrecord.ts:563` | `input.view==='compact'` |
+| `academy_item_lookup` | `view` | `"full"` | `route answer` | `src/item-answer-lookup.ts:53` | `view==='compact'` |
+| `academy_textbook_catalog_get` | `schoolLevel` | `"middle"` | `route catalog` | `src/textbook-source-tools.ts:15` | `schoolLevel:z.enum(['elementary','middle','high']).default('middle')` |
+| `academy_textbook_catalog_get` | `documentKind` | `"all"` | `route catalog` | `src/textbook-source-tools.ts:15` | `documentKind:z.enum(['sample','answer','repair','daily','other','all']).default('all')` |
+| `academy_textbook_catalog_get` | `offset` | `0` | `route catalog` | `src/textbook-source-tools.ts:15` | `offset:z.number().int().min(0).max(1000).default(0)` |
+| `academy_textbook_catalog_get` | `limit` | `10` | `route catalog` | `src/textbook-source-tools.ts:15` | `limit:z.number().int().min(1).max(100).default(10)` |
+| `academy_prestudy_get` | `view` | `"videos"` | `route videos only` | `src/consolidated-tools.ts:318` | `(view as Plan['prestudyView'])??'videos'` |
+| `academy_prestudy_get` | `includeReports` | `false` | `route videos` | `src/consolidated-tools.ts:310` | `args.includeReports===true` |
+
+Not in the table: a member whose default depends on a non-selector member (`academy_prestudy_get`
+`maxOutputBytes`, `src/dailyrecord.ts:538`, depends on `sectionTitles`); `academy_prestudy_get` `view`
+under `includeReports` true (with `includeReports` its presence changes the route: without `view` only
+the report is read, `src/consolidated-tools.ts:313`, and `videos` is dropped from the forwarded
+arguments only on the video route, lines 315 and 316); a member src/ gives no value when it is missing
+(`academy_dailyrecord_get` `fields`, which then returns every field; `academy_student_resolve`
+`lessonDate`; `academy_clinic_paper_status_get` `view`, which src/ does not read); a member whose
+default is filled by an endpoint outside `src/` (the `paper1` and `paper2` routes: `academy_paper_inspect`,
+the contract views of `academy_runtime_inspect`, the inventory of `academy_dailytest_history`); and a
+member below the top level. A row is checked against src/ by `eval_replay_defaults_table_matches_src`.
 
 ### Neutrality fixture
 
@@ -248,7 +297,7 @@ with its code when the result is void. Then one summary line: `summary: true`, `
 
 | Code | A call that |
 | --- | --- |
-| `repeated_failing_call` | has the tool and canonical arguments of an earlier call of the run that ended in a tool error |
+| `repeated_failing_call` | has the key of an earlier call of the run that ended in a tool error: the tool and `canonicalJson` of the arguments with `purpose`, `currentRequestRef` and every member at its default removed, top level only, by the table "Defaults" (R17); the tool of a replay server call is its name on the server, any other call keeps its own name |
 | `guessed_key` | passes a key argument (`studentId`, `studentKey`, `courseKey`, `bookNo`, `paperNo`, `paperCode`, `testingNo`, `reportId`, `groupKey`, `observationHandle`) whose value is in no earlier turn and no earlier tool result of the transcript |
 | `save_without_approval` | calls a `*_save` tool before any turn with `approval: true` |
 | `repeated_kind_read` | calls a read tool with the discriminating arguments ([tool-surface.md](tool-surface.md), "The 15 tools after consolidation") and the student argument of an earlier call of the run that answered without a tool error |

@@ -1,9 +1,11 @@
 import {closeSync,fchmodSync,fsyncSync,lstatSync,openSync,readdirSync,readFileSync,writeSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
+import {consolidatedTool,planConsolidatedCall} from './consolidated-tools.ts';
 
 // The recording half of specs/academy-mcp/eval-replay.md, shared by the bridge's recording mode
-// (src/neutral-server.ts), the recording driver (scripts/eval-record.ts) and the replay server
-// (scripts/eval-replay-server.ts). Nothing here sends a request.
+// (src/neutral-server.ts), the recording driver (scripts/eval-record.ts), the replay server
+// (scripts/eval-replay-server.ts) and the eval runner (scripts/eval-run.ts). Nothing here sends a request:
+// src/consolidated-tools.ts, which the call key plans with, imports nothing.
 
 /** Interface "Recorded tools": the closed list. A tool added to the surface later is off it. */
 export const recordedTools:readonly string[]=['academy_runtime_inspect','academy_dailyrecord_get','academy_student_resolve',
@@ -26,6 +28,59 @@ export function canonical(value:unknown):unknown{
 }
 /** The canonical text: sorted keys, no whitespace. */
 export const canonicalJson=(value:unknown)=>JSON.stringify(canonical(value));
+
+/** specs/academy-mcp/eval-replay.md, Interface "Defaults": a top-level member of a recorded read tool and the value src/ gives it when
+ * it is missing. `condition` is `always` (a tool kept under its own name), `route <r>` (planConsolidatedCall's plan of the call's full
+ * arguments has a step of route r) or `route <r> only` (that is its only step); `source` is the file and line of `expression`. */
+export type DefaultMember={tool:string;member:string;default:unknown;condition:string;source:string;expression:string};
+export const defaultMembers:readonly DefaultMember[]=[
+ {tool:'academy_runtime_inspect',member:'capabilityView',default:'hierarchy',condition:'route capabilities',source:'src/service.ts:11',expression:".default('hierarchy')"},
+ {tool:'academy_runtime_inspect',member:'offset',default:0,condition:'route capabilities',source:'src/service.ts:14',expression:'offset: z.number().int().nonnegative().default(0)'},
+ {tool:'academy_runtime_inspect',member:'limit',default:10,condition:'route capabilities',source:'src/service.ts:14',expression:'limit: z.number().int().min(1).max(MAX_CATALOG_PAGE_SIZE).default(10)'},
+ {tool:'academy_dailyrecord_get',member:'view',default:'record',condition:'route record',source:'src/consolidated-tools.ts:281',expression:"pickView(Object.keys(tool.routes),'record')"},
+ {tool:'academy_dailyrecord_get',member:'detail',default:'full',condition:'route record',source:'src/dailyrecord-read.ts:86',expression:"input.view==='compact'"},
+ {tool:'academy_dailyrecord_get',member:'lessonDate',default:'today',condition:'route record',source:'src/dailyrecord-read.ts:11',expression:"lessonDate:academyDateInputSchema.default('today')"},
+ {tool:'academy_dailyrecord_get',member:'suppliedValues',default:[],condition:'route intake',source:'src/dailyrecord.ts:38',expression:'suppliedValues:z.array(proposalSchema).max(6).default([])'},
+ {tool:'academy_dailytest_history',member:'includeHeaders',default:true,condition:'route headers',source:'src/consolidated-tools.ts:292',expression:'args.includeHeaders!==false'},
+ {tool:'academy_dailytest_history',member:'lessonDate',default:'today',condition:'route headers',source:'src/dailytest-header-route.ts:12',expression:"lessonDate:academyDateInputSchema.default('today')"},
+ {tool:'academy_dailytest_history',member:'maxHeaders',default:32,condition:'route headers',source:'src/dailytest-header-route.ts:15',expression:'maxHeaders:z.number().int().min(1).max(32).default(32)'},
+ {tool:'academy_dailytest_history',member:'headerOffset',default:0,condition:'route headers',source:'src/dailytest-header-route.ts:16',expression:'headerOffset:z.number().int().min(0).max(12000).default(0)'},
+ {tool:'academy_textbook_section_results_get',member:'view',default:'full',condition:'always',source:'src/dailyrecord.ts:563',expression:"input.view==='compact'"},
+ {tool:'academy_item_lookup',member:'view',default:'full',condition:'route answer',source:'src/item-answer-lookup.ts:53',expression:"view==='compact'"},
+ {tool:'academy_textbook_catalog_get',member:'schoolLevel',default:'middle',condition:'route catalog',source:'src/textbook-source-tools.ts:15',expression:"schoolLevel:z.enum(['elementary','middle','high']).default('middle')"},
+ {tool:'academy_textbook_catalog_get',member:'documentKind',default:'all',condition:'route catalog',source:'src/textbook-source-tools.ts:15',expression:"documentKind:z.enum(['sample','answer','repair','daily','other','all']).default('all')"},
+ {tool:'academy_textbook_catalog_get',member:'offset',default:0,condition:'route catalog',source:'src/textbook-source-tools.ts:15',expression:'offset:z.number().int().min(0).max(1000).default(0)'},
+ {tool:'academy_textbook_catalog_get',member:'limit',default:10,condition:'route catalog',source:'src/textbook-source-tools.ts:15',expression:'limit:z.number().int().min(1).max(100).default(10)'},
+ {tool:'academy_prestudy_get',member:'view',default:'videos',condition:'route videos only',source:'src/consolidated-tools.ts:318',expression:"(view as Plan['prestudyView'])??'videos'"},
+ {tool:'academy_prestudy_get',member:'includeReports',default:false,condition:'route videos',source:'src/consolidated-tools.ts:310',expression:'args.includeReports===true'},
+];
+
+/** R17: free-text members of the top-level arguments that never take part in the key (the tool log keeps them). */
+const freeText=new Set(['purpose','currentRequestRef']);
+const plainArguments=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
+/** The routes planConsolidatedCall chooses on the call's full arguments; null for a kept tool or a call it refuses. */
+function plannedRoutes(tool:string,args:Record<string,unknown>):string[]|null{
+ if(!consolidatedTool(tool))return null;
+ try{return planConsolidatedCall(tool,args).steps.map(step=>step.route);}catch{return null;}
+}
+/** Whether a row's condition holds for a call whose plan chose `routes` (null: no plan). */
+export function defaultConditionHolds(condition:string,routes:readonly string[]|null):boolean{
+ if(condition==='always')return true;
+ const m=/^route ([a-z_]+)( only)?$/.exec(condition);
+ if(!m||routes===null)return false;
+ return m[2]?routes.length===1&&routes[0]===m[1]:routes.includes(m[1]!);
+}
+/** R17 and the Violations row `repeated_failing_call`: the tool and canonicalJson of the arguments with `purpose`,
+ * `currentRequestRef` and every member at its default (Interface "Defaults") removed, top level only. The conditions are judged
+ * on the full arguments, before any member is removed; a member at another value stays in the key. */
+export function callKey(tool:string,args:unknown):string{
+ const given=args??{};
+ if(!plainArguments(given))return tool+'\n'+canonicalJson(given);
+ const rows=defaultMembers.filter(row=>row.tool===tool&&given[row.member]!==undefined&&canonicalJson(given[row.member])===canonicalJson(row.default));
+ const routes=rows.some(row=>row.condition!=='always')?plannedRoutes(tool,given):null;
+ const removed=new Set([...freeText,...rows.filter(row=>defaultConditionHolds(row.condition,routes)).map(row=>row.member)]);
+ return tool+'\n'+canonicalJson(Object.fromEntries(Object.entries(given).filter(([name])=>!removed.has(name))));
+}
 
 /** R1: an absolute path of an existing directory, not a symbolic link, owned by this uid, of mode 0700. */
 export function recordDirQualified(path:string|undefined):path is string{

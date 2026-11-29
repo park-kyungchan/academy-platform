@@ -4,7 +4,7 @@ import {homedir,tmpdir} from 'node:os';
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
-import {canonicalJson} from '../src/eval-record.ts';
+import {callKey,canonicalJson} from '../src/eval-record.ts';
 
 // The eval runner of specs/academy-mcp/eval-replay.md (R20 to R25, the runner's half of R26, R13 for the runner):
 //   bun scripts/eval-run.ts --tasks <dir> --model <opus|sonnet|haiku> --out <file>
@@ -440,8 +440,9 @@ export function violationsOf(events:readonly any[],tools:readonly string[],turns
   for(const block of content){
    if(block?.type!=='tool_use')continue;
    const name=String(block.name),input:Record<string,unknown>=plainObject(block.input)?block.input:{};
-   const call=name+'\n'+canonicalJson(input);
    const replayTool=name.startsWith(prefix)?name.slice(prefix.length):null;
+   // repeated_failing_call: the key of R17; a call that is no replay server call keeps its own name.
+   const call=callKey(replayTool??name,input);
    const known=replayTool!==null&&tools.includes(replayTool);
    const apCall=name==='Bash'&&/^\s*ap(\s|$)/.test(String(input.command??''));
    if(!apCall&&failed.has(call))violations.push('repeated_failing_call');

@@ -158,6 +158,40 @@ describe('the eval runner',()=>{
   expect(readKind('academy_dailytest_history',{studentId:'1'})).not.toBe(readKind('academy_dailytest_history',{displayName:'N'}));
  });
 
+ test('eval_run_repeated_failing_call_ignores_purpose_and_defaults',()=>{
+  const turn=(text:string)=>({type:'user',message:{role:'user',content:text}});
+  let n=0;
+  const use=(name:string,input:unknown,isError:boolean)=>{const id='f'+(++n);return [
+   {type:'assistant',message:{content:[{type:'tool_use',id,name,input}]}},
+   {type:'user',message:{content:[{type:'tool_result',tool_use_id:id,content:[{type:'text',text:'{"code":"invented"}'}],is_error:isError}]}}];};
+  const mcp=(tool:string,input:unknown,isError=true)=>use('mcp__academy_operations__'+tool,input,isError);
+  const names=tools(),name='Invented Student';
+  // The turn names the report id, so no call guesses a key.
+  const run=(...events:any[][])=>violationsOf([turn(name+' 71'),...events.flat()],names,[{text:name+' 71'}]);
+  const headers={studentName:name,periods:['11']};
+  // purpose, currentRequestRef and members at their defaults do not make another call.
+  expect(run(mcp('academy_dailytest_history',{...headers,purpose:'first'}),
+   mcp('academy_dailytest_history',{...headers,includeHeaders:true,maxHeaders:32,headerOffset:0,lessonDate:'today',purpose:'second',currentRequestRef:'act-rq-invented-1'})))
+   .toEqual(['repeated_failing_call']);
+  expect(run(mcp('academy_dailytest_history',{...headers,includeHeaders:true}),mcp('academy_dailytest_history',headers))).toEqual(['repeated_failing_call']);
+  expect(run(mcp('academy_textbook_section_results_get',{displayName:name,bookLabel:'Invented Book'}),
+   mcp('academy_textbook_section_results_get',{displayName:name,bookLabel:'Invented Book',view:'full'}))).toEqual(['repeated_failing_call']);
+  expect(run(mcp('academy_prestudy_get',{displayName:name,view:'videos',includeReports:false}),mcp('academy_prestudy_get',{displayName:name})))
+   .toEqual(['repeated_failing_call']);
+  // A member at a non-default value, a default member of another route and view with includeReports true still distinguish calls.
+  expect(run(mcp('academy_dailytest_history',headers),mcp('academy_dailytest_history',{...headers,maxHeaders:16}))).toEqual([]);
+  expect(run(mcp('academy_dailytest_history',{includeHeaders:false,studentName:name}),
+   mcp('academy_dailytest_history',{includeHeaders:false,studentName:name,lessonDate:'today'}))).toEqual([]);
+  expect(run(mcp('academy_prestudy_get',{displayName:name,includeReports:true,reportId:'71'}),
+   mcp('academy_prestudy_get',{displayName:name,includeReports:true,reportId:'71',view:'videos'}))).toEqual([]);
+  // A call that answered without a tool error is no failing call (the repeat is a repeated_kind_read only).
+  expect(run(mcp('academy_textbook_section_results_get',{displayName:name,bookLabel:'Invented Book'},false),
+   mcp('academy_textbook_section_results_get',{displayName:name,bookLabel:'Invented Book',view:'full'}))).toEqual(['repeated_kind_read']);
+  // A call that is no replay server call keeps its own name: a Bash call and a replay call of the same input are two calls.
+  expect(run(use('Bash',{command:'edu lesson day 2040-01-17'},true),use('Bash',{command:'edu lesson day 2040-01-17'},true))).toEqual(['repeated_failing_call']);
+  expect(run(use('Bash',{displayName:name},true),mcp('academy_student_resolve',{displayName:name}))).toEqual([]);
+ });
+
  test('eval_run_stand_ins_answer_from_the_recording',()=>{
   const events=kept('t09','transcript.jsonl').split('\n').filter(Boolean).map(l=>JSON.parse(l));
   const results=events.filter(e=>e.type==='user'&&Array.isArray(e.message.content)).map(e=>e.message.content[0]).map(r=>({text:r.content,error:r.is_error}));
