@@ -55,7 +55,7 @@ Delivery and surface
 
 Scope
 
-- R13: Student-scoped answers are limited to the teacher's students. After its login, a run reads the teacher's roster with the roster read the tools use today. That request is counted in the run line, not as a call. Before its first call, the run refuses with `direct_scope_refused`, sending no call, when the call list names a student key that is not on that roster. In a student-scoped answer (an entry with a `studentKeyField`), a row whose student key is not on the roster is counted in `outOfScopeRows` and kept in no file. A tool read moved to a direct call leaves such a row out, never answering it. Tests: `direct_reads_r13_a_call_of_a_student_off_the_roster_refuses_the_run_before_any_call`, `direct_reads_r13_rows_of_other_students_are_counted_not_kept`.
+- R13: Student-scoped answers are limited to the teacher's students. After its login, a run reads the teacher's roster with the roster read: the allowlisted app entry `first.RegAppCommandServlet` `getStudentList`, sent with `search_type` `'0'` and the teacher's own key in `pri_no` (its `teacherKeyParams`, Interface "Allowlist"). The `user_key` of every row of its answer's `student_list` array is the roster. That request is counted in the run line, not as a call. Before its login, the run refuses with `direct_scope_refused`, sending 0 requests, when the allowlist has no such entry. Before its first call, the run refuses with `direct_scope_refused`, sending no call, when the roster answer is not a JSON object whose `student_list` is an array of rows with a string or integer `user_key`, or when the value of a `studentKeyParams` name of any call of the call list is not on that roster. Values are compared as strings. A call list never carries a `teacherKeyParams` name (Interface, "Probe command"). In a student-scoped answer (an entry with a `studentKeyField`), a row whose student key is not on the roster is counted in `outOfScopeRows` and kept in no file. A tool read moved to a direct call leaves such a row out, never answering it. Tests: `direct_reads_r13_a_call_of_a_student_off_the_roster_refuses_the_run_before_any_call`, `direct_reads_r13_rows_of_other_students_are_counted_not_kept`, `direct_reads_r13_the_roster_is_the_user_keys_of_get_student_list`, `direct_reads_r13_every_student_key_param_of_a_call_is_checked`, `direct_reads_r13_no_roster_entry_or_a_malformed_roster_refuses`.
 
 Parity
 
@@ -87,15 +87,41 @@ The file `modules/academy-workbench/tools/academy-mcp/release/direct-reads-allow
 
 | Member | Value |
 | --- | --- |
-| `servlet` | the servlet path, `/servlet/controller.<package>.<Class>` (for example `/servlet/controller.mobile.MobileRedirectServlet`, an invented package) |
+| `servlet` | the target servlet. For an app entry, the literal its decompiled caller sends as `request_servlet`, `<package>.<Class>` (for example `first.RegAppCommandServlet`, as the app-call inventory records it); for a site entry, the servlet path `/servlet/controller.<package>.<Class>` (for example `/servlet/controller.coursemanage.TextBookManageServlet`) |
+| `via` | `MobileRedirectServlet` for an app entry (a caller in the decompiled app), `null` for a site entry (a script of the site's page) |
 | `nameParam` | `reqCmd` or `p_process` |
 | `name` | the operation name, `^[A-Za-z][A-Za-z0-9_]{0,63}$` |
-| `method` | `GET` or `POST` |
+| `method` | `GET` or `POST`; `POST` for an app entry |
 | `contentType` | the declared answer type, `application/json` or `text/html` |
-| `params` | the names (not values) of the parameters the call takes |
+| `params` | the names (not values) of the parameters a call of the call list carries: every parameter the caller sends except `request_servlet`, the name parameter and the `teacherKeyParams` |
+| `studentKeyParams` | the names of `params` that carry a student key, from the caller reading of R1; an array, possibly empty |
+| `teacherKeyParams` | the names of the parameters that carry the logged-in teacher's own key, from the caller reading of R1; an array, possibly empty, with no name of `params`. The probe fills them; a call list never carries them |
 | `studentKeyField` | the answer field that carries a student key, or `null` when the answer is not student-scoped |
 | `caller` | the locator of the decompiled caller of R1: the app build, its class and method or address, or the site page and its script function |
 | `confirmed` | `null`, or `{reportAt, httpStatus, contentType}` of the report line of R4 |
+
+An entry with a member missing, an extra member, or a member that breaks this table refuses the file with `direct_allowlist_invalid`, before any login and any request.
+
+How an entry is sent: an app entry is POSTed as a form (`application/x-www-form-urlencoded`) to `/servlet/controller.common.MobileRedirectServlet` of the base URL, with `request_servlet` its `servlet` member, its `nameParam` its `name`, its `teacherKeyParams` and the call's `params`. A site entry is sent with its `method` to its `servlet` path, with its `nameParam` its `name` and the call's `params`.
+
+Teacher keys: each `teacherKeyParams` name is filled with the endpoint principal's `teacherKey`, used only after the login has verified it as `apps/academy/dc-gang-a/src/lms/academyHttpClient.ts` verifies it: the principal's `teacherKey` is read as a literal key (lines 70-71), and the login refuses unless the logged-in page's own teacher key equals it (line 282). Its value is never in the call list, the report or the output (R6).
+
+Example: the caller readings of the app-call inventory (`docs/academy-mcp/app-call-inventory.md` of the unit `ama-direct-probe`, commit `05dc4eee`) give these names. Each entry takes its own from its caller reading; the same name (`pri_no`) is a student key in one call and the teacher's key in another.
+
+| Call | `studentKeyParams` | `teacherKeyParams` |
+| --- | --- | --- |
+| `coursemanage.CourseDManageServlet` `GetStudentClassStatusList` | `student_pri_no` | none |
+| `first.RegAppCommandServlet` `getStudentExamResult` | `student_pri_no` | `teacher_pri_no` |
+| `coursemanage.CourseDManageServlet` `GetMyCourseList` | `student_pri_no` | none |
+| `coursemanage.CourseDManageServlet` `GetMyCourseUnitList` | `student_pri_no` | none |
+| `first.RegAppCommandServlet` `appTestingList` | `pri_no` | none |
+| `first.RegAppCommandServlet` `getUserWorkBookList` | `pri_no` | none |
+| `first.RegAppCommandServlet` `actTestingSearchList` | `pri_no` | none |
+| `coursemanage.CourseDManageServlet` `GetMyPreStudyList` | `user_key` | none |
+| `coursemanage.CourseDManageServlet` `GetTodayClassStudentList` | none | `teacher_pri_no` |
+| `coursemanage.CourseDManageServlet` `GetCtPreStudyListInfo` | none | `teacher_pri_no` |
+| `coursemanage.CourseDManageServlet` `GetUnPreStudyListInfo` | none | `teacher_pri_no` |
+| `first.RegAppCommandServlet` `getStudentList` (the roster read of R13) | none | `pri_no` |
 
 ### Write prefixes
 
@@ -103,12 +129,15 @@ The file `modules/academy-workbench/tools/academy-mcp/release/direct-reads-allow
 `save`, `insert`, `send`, `modify`, `upload`, `cancel`, `regist`: each is matched at the start of
 the name and of the servlet class name, ignoring case. The list is open (R2).
 
+The reading of "classes write" in R2 for `tests/network-deny.ts`: a name is classed write there when its route table has an explicit write row for it, a `'write'` value under the entry's servlet path and its name. For an app entry the servlet path is `/servlet/controller.` followed by its `servlet` member. The default `write` that the table's classifier answers for a route or an operation it does not class is not such a row; a name it does not class stays unknown until R1's reading classes it. Test: `direct_reads_r2_classes_write_is_an_explicit_write_row_checked_against_the_committed_allowlist`, which reads the committed allowlist file and fails when an entry matches an explicit write row by servlet and name, and which shows on a fixture that a write row refuses the file and an unclassed route does not.
+
 ### Probe command
 
 The caller is `bun <base>/releases/<active generation>/direct-probe.mjs --calls <file> --report
 <dir>`, built from `scripts/direct-probe.ts` by the installer (R16). `<file>` is the call list. It is a JSON array of `{servlet, nameParam, name,
-method, params}`, each `params` an object of the entry's parameter names. A value of a student key
-must be on the roster (R13). The caller checks R10 and R15, then spawns the `direct_probe` command of the active release's
+method, params}`, each `params` an object of the entry's `params` names. A call whose `params` names
+another name, among them a `teacherKeyParams` name or `request_servlet`, is not that entry (R3). A
+value of a `studentKeyParams` name must be on the roster (R13). The caller checks R10 and R15, then spawns the `direct_probe` command of the active release's
 pinned `endpoints.json` locally, with no remote hop: the endpoint and the caller run on the same
 host. It spawns the command with its argv and no shell, detached in its own process group, as
 `src/upstream-process.ts` launches an endpoint (its spawn pattern, not its pooling), and passes the
@@ -155,7 +184,7 @@ run. `startedAt` is read from the clock.
 
 | Code | When |
 | --- | --- |
-| `direct_allowlist_invalid` | R1, R2 |
+| `direct_allowlist_invalid` | R1, R2, Interface "Allowlist" |
 | `direct_call_not_allowlisted` | R3 |
 | `direct_transport_refused` | R7 |
 | `owner_account_busy` | R8 |
