@@ -1,11 +1,12 @@
 import {afterAll,beforeAll,describe,expect,test} from 'bun:test';
 import {cp,rm,writeFile} from 'node:fs/promises';
 import {readdirSync,readFileSync,readlinkSync} from 'node:fs';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
-import {canonicalJson} from '../src/eval-record.ts';
-import {connectBridge,denyPreload,makeInstall,modeOf,privateDir,recordFiles,recordedReads,replayScript,scratch,sizeOf,surfaceBytes,type Install} from './eval-fixtures.ts';
+import {canonical,canonicalJson,defaultConditionHolds,defaultMembers} from '../src/eval-record.ts';
+import {ConsolidatedInputInvalid,consolidatedTool,keptTools,planConsolidatedCall} from '../src/consolidated-tools.ts';
+import {connectBridge,denyPreload,makeInstall,modeOf,moduleRoot,privateDir,recordFiles,recordedReads,replayScript,scratch,sizeOf,surfaceBytes,type Install} from './eval-fixtures.ts';
 
 // specs/academy-mcp/eval-replay.md R14 to R19: the replay server (scripts/eval-replay-server.ts) over a recording that
 // the bridge's recording mode made of the synthetic endpoints (tests/eval-fixture-endpoint.ts), in a mktemp -d
@@ -129,6 +130,133 @@ describe('the replay server',()=>{
   const lines=readFileSync(log,'utf8').split('\n').filter(Boolean).map(l=>JSON.parse(l));
   expect(lines.map(l=>[JSON.stringify(l.arguments),l.answered])).toEqual([...answering.map(a=>[canonicalJson(a),'recorded']),...missing.map(a=>[canonicalJson(a),'replay_miss'])]);
  },60000);
+
+ test('eval_replay_matches_a_member_spelled_at_its_default',async()=>{
+  const dir=await copy(),log=join(S,'tool-'+copies+'.jsonl');
+  const synthetic=(name:string)=>({content:[{type:'text' as const,text:JSON.stringify({invented:name})}],structuredContent:{invented:name}});
+  const name='Invented Student';
+  // The recorded calls, one of them (sections-full) recorded with a member spelled at its default.
+  const recorded:[string,string,Record<string,unknown>][]=[
+   ['headers','academy_dailytest_history',{studentName:name,periods:['11']}],
+   ['inventory','academy_dailytest_history',{includeHeaders:false,studentName:name}],
+   ['sections','academy_textbook_section_results_get',{displayName:name,bookLabel:'Invented Book'}],
+   ['sections-full','academy_textbook_section_results_get',{displayName:name,bookLabel:'Another Invented Book',view:'full'}],
+   ['videos','academy_prestudy_get',{displayName:name}],
+   ['report','academy_prestudy_get',{displayName:name,includeReports:true,reportId:'71'}],
+   ['report-with-view','academy_prestudy_get',{displayName:name,includeReports:true,reportId:'72',view:'videos'}],
+   ['answer','academy_item_lookup',{include:['answer'],labels:['5']}],
+   ['catalog','academy_textbook_catalog_get',{view:'catalog',query:'Invented'}],
+  ];
+  for(const [i,[answer,tool,args]] of recorded.entries())await writeFile(join(dir,`${String(4+i).padStart(6,'0')}-${tool}.json`),JSON.stringify({tool,arguments:canonical(args),
+   answer:synthetic(answer),observedAt:'2040-01-07T01:00:00.000Z',durationMs:5,answerBytes:Buffer.byteLength(JSON.stringify(synthetic(answer)))}),{mode:0o600});
+  const answering:[string,string,Record<string,unknown>][]=[
+   ['headers','academy_dailytest_history',{studentName:name,periods:['11'],includeHeaders:true}],
+   ['headers','academy_dailytest_history',{includeHeaders:true,lessonDate:'today',maxHeaders:32,headerOffset:0,periods:['11'],studentName:name,purpose:'b',currentRequestRef:'act-rq-invented-3'}],
+   ['inventory','academy_dailytest_history',{includeHeaders:false,studentName:name,purpose:'b'}],
+   ['sections','academy_textbook_section_results_get',{displayName:name,bookLabel:'Invented Book',view:'full'}],
+   ['sections-full','academy_textbook_section_results_get',{displayName:name,bookLabel:'Another Invented Book'}],
+   ['videos','academy_prestudy_get',{displayName:name,view:'videos'}],
+   ['videos','academy_prestudy_get',{displayName:name,view:'videos',includeReports:false}],
+   ['report','academy_prestudy_get',{displayName:name,includeReports:true,reportId:'71'}],
+   ['report-with-view','academy_prestudy_get',{displayName:name,includeReports:true,reportId:'72',view:'videos'}],
+   ['answer','academy_item_lookup',{include:['answer'],labels:['5'],view:'full'}],
+   ['catalog','academy_textbook_catalog_get',{view:'catalog',query:'Invented',schoolLevel:'middle',documentKind:'all',offset:0,limit:10}],
+  ];
+  const missing:[string,Record<string,unknown>][]=[
+   // A member at a non-default value still distinguishes calls.
+   ['academy_dailytest_history',{studentName:name,periods:['11'],maxHeaders:16}],
+   ['academy_textbook_section_results_get',{displayName:name,bookLabel:'Invented Book',view:'compact'}],
+   ['academy_prestudy_get',{displayName:name,view:'incomplete'}],
+   ['academy_textbook_catalog_get',{view:'catalog',query:'Invented',schoolLevel:'high'}],
+   // With includeReports true the presence of view changes the route: these two miss each other's record.
+   ['academy_prestudy_get',{displayName:name,includeReports:true,reportId:'71',view:'videos'}],
+   ['academy_prestudy_get',{displayName:name,includeReports:true,reportId:'72'}],
+   // lessonDate has its default on the headers route only; the resolve route of includeHeaders false takes it without one.
+   ['academy_dailytest_history',{includeHeaders:false,studentName:name,lessonDate:'today'}],
+   // A nested member at a default value stays in the key.
+   ['academy_textbook_catalog_get',{view:'catalog',query:'Invented',filter:{offset:0}}],
+  ];
+  const replayed=await replay(dir,{log});
+  try{
+   for(const [answer,tool,args] of answering)expect({tool,args,answer:await replayed.client.callTool({name:tool,arguments:args})}).toEqual({tool,args,answer:synthetic(answer)});
+   for(const [tool,args] of missing)expect({tool,args,...refusalOf(await replayed.client.callTool({name:tool,arguments:args}))})
+    .toEqual({tool,args,isError:true,text:'{"code":"replay_miss"}'});
+  }finally{await replayed.close();}
+  // The tool log keeps the full arguments of each call, defaults included.
+  const lines=readFileSync(log,'utf8').split('\n').filter(Boolean).map(l=>JSON.parse(l));
+  expect(lines.map(l=>[l.tool,JSON.stringify(l.arguments),l.answered])).toEqual([...answering.map(([,tool,args])=>[tool,canonicalJson(args),'recorded']),
+   ...missing.map(([tool,args])=>[tool,canonicalJson(args),'replay_miss'])]);
+ },60000);
+
+ test('eval_replay_defaults_table_matches_src',()=>{
+  // The table of the specification is the table the key removes by, row for row.
+  const spec=readFileSync(resolve(moduleRoot,'../../../../specs/academy-mcp/eval-replay.md'),'utf8');
+  const section=spec.slice(spec.indexOf('\n### Defaults\n'),spec.indexOf('\n### ',spec.indexOf('\n### Defaults\n')+1));
+  const cell=(text:string)=>text.trim().replace(/^`(.*)`$/,'$1');
+  const rows=section.split('\n').filter(l=>l.startsWith('| `')).map(l=>{
+   const [tool,member,value,condition,source,expression]=l.slice(1,-1).split(' | ').map(cell);
+   return {tool,member,default:JSON.parse(value!),condition,source,expression};
+  });
+  expect(rows).toEqual(defaultMembers.map(r=>({...r})));
+  expect(new Set(rows.map(r=>r.tool+' '+r.member+' '+r.condition)).size).toBe(rows.length);
+  // The route samples of each consolidated tool: the routes they choose and arguments that choose them.
+  const samples:Record<string,{routes:string[];args:Record<string,unknown>}[]>={
+   academy_runtime_inspect:[{routes:['identity'],args:{view:'identity'}},{routes:['capabilities'],args:{view:'capabilities'}},
+    {routes:['source_contracts'],args:{view:'source_contracts',studentId:'1'}},{routes:['paper_contracts'],args:{view:'paper_contracts',studentId:'1'}}],
+   academy_dailyrecord_get:[{routes:['record'],args:{displayName:'N'}},{routes:['intake'],args:{view:'intake'}},{routes:['status'],args:{view:'status'}},
+    {routes:['reconcile'],args:{view:'reconcile'}}],
+   academy_dailytest_history:[{routes:['headers'],args:{studentName:'N',periods:['11']}},{routes:['inventory'],args:{includeHeaders:false,studentId:'1'}},
+    {routes:['resolve','inventory'],args:{includeHeaders:false,studentName:'N'}}],
+   academy_item_lookup:[{routes:['section'],args:{include:['section'],labels:['1'],displayName:'N'}},{routes:['answer'],args:{include:['answer'],labels:['1']}},
+    {routes:['section','answer'],args:{include:['section','answer'],labels:['1'],displayName:'N'}}],
+   academy_textbook_catalog_get:[{routes:['toc'],args:{view:'toc',book:'B'}},{routes:['catalog'],args:{view:'catalog'}},{routes:['pdf'],args:{view:'pdf',documentRef:'a'.repeat(64)}}],
+   academy_prestudy_get:[{routes:['videos'],args:{displayName:'N'}},{routes:['videos'],args:{displayName:'N',view:'incomplete'}},
+    {routes:['report'],args:{displayName:'N',includeReports:true,reportId:'1'}}],
+  };
+  const routesOf=(tool:string,args:Record<string,unknown>)=>planConsolidatedCall(tool,args).steps.map(s=>s.route);
+  const refusal=(tool:string,args:Record<string,unknown>)=>{try{planConsolidatedCall(tool,args);return null;}catch(error){return error instanceof ConsolidatedInputInvalid?error.issues:String(error);}};
+  for(const row of defaultMembers){
+   // The cited line holds the expression.
+   const [file,line]=row.source.split(':');
+   expect({row:row.source,text:readFileSync(join(moduleRoot,file!),'utf8').split('\n')[Number(line)-1]?.includes(row.expression)}).toEqual({row:row.source,text:true});
+   const tool=consolidatedTool(row.tool);
+   if(row.condition==='always'){expect(tool).toBeUndefined();expect(keptTools.some(t=>t.name===row.tool)).toBe(true);continue;}
+   expect(tool).toBeDefined();
+   const route=/^route ([a-z_]+)/.exec(row.condition)![1]!;
+   expect(Object.keys(tool!.routes)).toContain(route);
+   const at=(args:Record<string,unknown>)=>({...args,[row.member]:row.default});
+   if(tool!.selectors.includes(row.member)){
+    // A selector member: the plans with and without it are equal, on every sample that chooses its route alone.
+    const own=samples[row.tool]!.filter(s=>s.routes.length===1&&s.routes[0]===route&&!Object.hasOwn(s.args,row.member));
+    expect(own.length).toBeGreaterThan(0);
+    for(const s of own){
+     expect({row:row.member,plan:planConsolidatedCall(row.tool,at(s.args))}).toEqual({row:row.member,plan:planConsolidatedCall(row.tool,s.args)});
+     expect(defaultConditionHolds(row.condition,routesOf(row.tool,at(s.args)))).toBe(true);
+    }
+    continue;
+   }
+   // Another member: it reaches the named route at its default; a route that does not take it refuses it; a route that takes it
+   // without the default does not meet the condition.
+   for(const s of samples[row.tool]!){
+    const takes=s.routes.some(r=>tool!.routes[r]!.keys.includes(row.member));
+    if(s.routes.includes(route)){
+     const plan=planConsolidatedCall(row.tool,at(s.args)),step=plan.steps.find(x=>x.route===route)!;
+     expect({row:row.member,value:step.args[tool!.routes[route]!.rename?.[row.member]??row.member]}).toEqual({row:row.member,value:row.default});
+     expect(defaultConditionHolds(row.condition,routesOf(row.tool,at(s.args)))).toBe(true);
+    }else if(!takes)expect({row:row.member,routes:s.routes,issues:refusal(row.tool,at(s.args))})
+     .toEqual({row:row.member,routes:s.routes,issues:[{kind:'member_not_for_selector',path:[row.member]}]});
+    else expect(defaultConditionHolds(row.condition,routesOf(row.tool,at(s.args)))).toBe(false);
+   }
+  }
+  // academy_prestudy_get view: with includeReports true its presence changes the route, so the condition does not hold there.
+  const report={displayName:'N',includeReports:true,reportId:'1'};
+  expect(routesOf('academy_prestudy_get',{...report,view:'videos'})).toEqual(['videos','report']);
+  expect(routesOf('academy_prestudy_get',report)).toEqual(['report']);
+  expect(defaultConditionHolds('route videos only',routesOf('academy_prestudy_get',{...report,view:'videos'}))).toBe(false);
+  // A member whose default depends on a non-selector member has no row.
+  expect(defaultMembers.some(r=>r.tool==='academy_prestudy_get'&&r.member==='maxOutputBytes')).toBe(false);
+  expect(readFileSync(join(moduleRoot,'src/dailyrecord.ts'),'utf8').split('\n')[537]).toContain('input.maxOutputBytes??(input.sectionTitles?');
+ });
 
  test('eval_replay_answers_replay_miss_without_a_record',async()=>{
   const log=join(S,'tool-miss.jsonl'),replayed=await replay(recording,{log});

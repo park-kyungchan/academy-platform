@@ -4,7 +4,7 @@ import {Server} from '@modelcontextprotocol/server';
 import {installStdioDiagnostics,createAcademyStdioTransport} from '../src/stdio-diagnostics.ts';
 import {loadPinnedSurface} from '../src/runtime-release.ts';
 import {renderAdmittedDates,surfaceListing} from '../src/surface-listing.ts';
-import {canonical,canonicalJson,readRecords,recordingRelease,type RecordFile} from '../src/eval-record.ts';
+import {callKey,canonical,readRecords,recordingRelease,type RecordFile} from '../src/eval-record.ts';
 
 // The replay server of specs/academy-mcp/eval-replay.md (R14 to R19):
 //   bun scripts/eval-replay-server.ts --record <dir> --install <dir> [--log <file>]
@@ -42,13 +42,8 @@ if(!recorded||release.surface===undefined||release.surfaceSha256===null||recorde
 let records:RecordFile[];
 try{records=readRecords(record);}catch{refuseToStart('replay_record_invalid');}
 
-/** R17: the records of one tool and canonical arguments, in sequence order, and how many were used. */
+/** R17: the records of one call key (src/eval-record.ts callKey), in sequence order, and how many were used. */
 const byCall=new Map<string,{records:RecordFile[];used:number}>();
-/** R17: free-text members of the top-level arguments that never take part in the match (the tool log keeps them). */
-const unmatched=new Set(['purpose','currentRequestRef']);
-const matched=(args:unknown)=>args&&typeof args==='object'&&!Array.isArray(args)
- ?Object.fromEntries(Object.entries(args).filter(([name])=>!unmatched.has(name))):args;
-const callKey=(tool:string,args:unknown)=>tool+'\n'+canonicalJson(matched(args??{}));
 for(const entry of records){
  const key=callKey(entry.tool,entry.arguments);
  const found=byCall.get(key)??{records:[],used:0};found.records.push(entry);byCall.set(key,found);
