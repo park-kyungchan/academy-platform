@@ -55,7 +55,7 @@ Delivery and surface
 
 Scope
 
-- R13: Student-scoped answers are limited to the teacher's students. After its login, a run reads the teacher's roster with the roster read: the allowlisted app entry `first.RegAppCommandServlet` `getStudentList`, sent with `search_type` `'0'` and the teacher's own key in `pri_no` (its `teacherKeyParams`, Interface "Allowlist"). The `user_key` of every row of its answer's `student_list` array is the roster. That request is counted in the run line, not as a call. Before its login, the run refuses with `direct_scope_refused`, sending 0 requests, when the allowlist has no such entry. Before its first call, the run refuses with `direct_scope_refused`, sending no call, when the roster answer is not a JSON object whose `student_list` is an array of rows with a string or integer `user_key`, or when the value of a `studentKeyParams` name of any call of the call list is not on that roster. Values are compared as strings. A call list never carries a `teacherKeyParams` name (Interface, "Probe command"). In a student-scoped answer (an entry with a `studentKeyField`), a row whose student key is not on the roster is counted in `outOfScopeRows` and kept in no file. A tool read moved to a direct call leaves such a row out, never answering it. Tests: `direct_reads_r13_a_call_of_a_student_off_the_roster_refuses_the_run_before_any_call`, `direct_reads_r13_rows_of_other_students_are_counted_not_kept`, `direct_reads_r13_the_roster_is_the_user_keys_of_get_student_list`, `direct_reads_r13_every_student_key_param_of_a_call_is_checked`, `direct_reads_r13_no_roster_entry_or_a_malformed_roster_refuses`.
+- R13: Student-scoped answers are limited to the teacher's students. After its login, a run reads the teacher's roster with the roster read: the allowlisted app entry `first.RegAppCommandServlet` `getStudentList`, sent with exactly these parameters besides `request_servlet` and the name parameter: `search_type` `'0'`, the teacher's own key in `pri_no` (its `teacherKeyParams`) and the teacher's college key in each of its `collegeKeyParams` (`clg_no` in the caller reading, `exam/ExamResultActivity.java:384`), the keys filled as Interface "Allowlist", "Teacher keys" states. The `user_key` of every row of its answer's `student_list` array is the roster. That request is counted in the run line, not as a call. The run line always carries `rosterRows`, the number of rows of the roster answer's `student_list` array, `null` when the answer has no such array or no roster read was sent; it lets the roster be compared with the roster the tools read today before a student-scoped entry is confirmed (R4), since `getStudentList` may answer the whole college rather than the teacher's students. Before its login, the run refuses with `direct_scope_refused`, sending 0 requests, when the allowlist has no such entry. Before its first call, the run refuses with `direct_scope_refused`, sending no call, when the roster answer is not a JSON object whose `student_list` is an array of rows with a string or integer `user_key`, or when the value of a `studentKeyParams` name of any call of the call list is not on that roster. Values are compared as strings. When the run ends with `direct_scope_refused` because of the roster answer, the run line's `rosterShape` holds that answer's shape (Interface, "Run line"): its content type, whether it parsed as JSON, its top-level member names and its byte count, never a value (R6). Otherwise `rosterShape` is `null`. A call list never carries a `teacherKeyParams` or a `collegeKeyParams` name (Interface, "Probe command"). In a student-scoped answer (an entry with a `studentKeyField`), a row whose student key is not on the roster is counted in `outOfScopeRows` and kept in no file. A tool read moved to a direct call leaves such a row out, never answering it. Tests: `direct_reads_r13_a_call_of_a_student_off_the_roster_refuses_the_run_before_any_call`, `direct_reads_r13_rows_of_other_students_are_counted_not_kept`, `direct_reads_r13_the_roster_is_the_user_keys_of_get_student_list`, `direct_reads_r13_every_student_key_param_of_a_call_is_checked`, `direct_reads_r13_no_roster_entry_or_a_malformed_roster_refuses`, `direct_reads_r13_the_roster_read_sends_the_college_key`, `direct_reads_r13_a_refused_roster_answer_reports_its_shape_without_values`, `direct_reads_college_key_params_are_filled_from_the_verified_login`.
 
 Parity
 
@@ -93,35 +93,36 @@ The file `modules/academy-workbench/tools/academy-mcp/release/direct-reads-allow
 | `name` | the operation name, `^[A-Za-z][A-Za-z0-9_]{0,63}$` |
 | `method` | `GET` or `POST`; `POST` for an app entry |
 | `contentType` | the declared answer type, `application/json` or `text/html` |
-| `params` | the names (not values) of the parameters a call of the call list carries: every parameter the caller sends except `request_servlet`, the name parameter and the `teacherKeyParams` |
+| `params` | the names (not values) of the parameters a call of the call list carries: every parameter the caller sends except `request_servlet`, the name parameter, the `teacherKeyParams` and the `collegeKeyParams` |
 | `studentKeyParams` | the names of `params` that carry a student key, from the caller reading of R1; an array, possibly empty |
 | `teacherKeyParams` | the names of the parameters that carry the logged-in teacher's own key, from the caller reading of R1; an array, possibly empty, with no name of `params`. The probe fills them; a call list never carries them |
+| `collegeKeyParams` | the names of the parameters whose caller value is the logged-in user's school key, `CommDefine.getUserSchoolKey`, from the caller reading of R1; an array, possibly empty, with no name of `params` or `teacherKeyParams`. A name is a `collegeKeyParams` name exactly where the cited caller line sends `CommDefine.getUserSchoolKey`; a name the caller sends another value in (such as `preStudyInfo.m_clgNo`) stays in `params`. The probe fills them; a call list never carries them |
 | `studentKeyField` | the answer field that carries a student key, or `null` when the answer is not student-scoped |
 | `caller` | the locator of the decompiled caller of R1: the app build, its class and method or address, or the site page and its script function |
 | `confirmed` | `null`, or `{reportAt, httpStatus, contentType}` of the report line of R4 |
 
 An entry with a member missing, an extra member, or a member that breaks this table refuses the file with `direct_allowlist_invalid`, before any login and any request.
 
-How an entry is sent: an app entry is POSTed as a form (`application/x-www-form-urlencoded`) to `/servlet/controller.common.MobileRedirectServlet` of the base URL, with `request_servlet` its `servlet` member, its `nameParam` its `name`, its `teacherKeyParams` and the call's `params`. A site entry is sent with its `method` to its `servlet` path, with its `nameParam` its `name` and the call's `params`.
+How an entry is sent: an app entry is POSTed as a form (`application/x-www-form-urlencoded`) to `/servlet/controller.common.MobileRedirectServlet` of the base URL, with `request_servlet` its `servlet` member, its `nameParam` its `name`, its `teacherKeyParams`, its `collegeKeyParams` and the call's `params`. A site entry is sent with its `method` to its `servlet` path, with its `nameParam` its `name` and the call's `params`.
 
-Teacher keys: each `teacherKeyParams` name is filled with the endpoint principal's `teacherKey`, used only after the login has verified it as `apps/academy/dc-gang-a/src/lms/academyHttpClient.ts` verifies it: the principal's `teacherKey` is read as a literal key (lines 70-71), and the login refuses unless the logged-in page's own teacher key equals it (line 282). Its value is never in the call list, the report or the output (R6).
+Teacher keys: each `teacherKeyParams` name is filled with the endpoint principal's `teacherKey`, used only after the login has verified it as `apps/academy/dc-gang-a/src/lms/academyHttpClient.ts` verifies it: the principal's `teacherKey` is read as a literal key (lines 70-71), and the login refuses unless the logged-in page's own teacher key equals it (line 282). Its value is never in the call list, the report or the output (R6). Each `collegeKeyParams` name is filled with the endpoint principal's `collegeKey`, used only after the login has verified it in the same way: the principal's `collegeKey` is read as a literal key (line 71), and the login refuses unless the logged-in page's own college key (`g_clg_no`) equals it (line 283). Its value too is never in the call list, the report or the output (R6). Test: `direct_reads_college_key_params_are_filled_from_the_verified_login`.
 
-Example: the caller readings of the app-call inventory (`docs/academy-mcp/app-call-inventory.md` of the unit `ama-direct-probe`, commit `05dc4eee`) give these names. Each entry takes its own from its caller reading; the same name (`pri_no`) is a student key in one call and the teacher's key in another.
+Example: the caller readings of the app-call inventory (`docs/academy-mcp/app-call-inventory.md` of the unit `ama-direct-probe`, commit `05dc4eee`) give these names. Each entry takes its own from its caller reading; the same name (`pri_no`) is a student key in one call and the teacher's key in another. The `collegeKeyParams` column is the reading of the caller lines that send `CommDefine.getUserSchoolKey` (the inventory's "school key"), in the decompiled app com.otwoline.ganga 7.7: `clg_no` in `TeacherMainActivity.java:839`, `course/TodayClassStudentActivity.java:169`, `exam/ExamResultActivity.java:384` and `:399`, `exam/TestResultActivity.java:542`, `workbook/WorkBookActivity.java` (`getCommandMyWorkBookList`), `GuestActivity.java:497`, `course/MyStudyCourseSelectViewActivity.java:388` and `MainActivity.java:1693`; `school_key` in `prestudy/PreStudyListFragment.java:211`, `prestudy/AllStudyListFragment.java:213` and `prestudy/FreeStudyListFragment.java:213`. The login id `user_id` of `GetTodayClassStudentList` is neither key and stays in `params`.
 
-| Call | `studentKeyParams` | `teacherKeyParams` |
-| --- | --- | --- |
-| `coursemanage.CourseDManageServlet` `GetStudentClassStatusList` | `student_pri_no` | none |
-| `first.RegAppCommandServlet` `getStudentExamResult` | `student_pri_no` | `teacher_pri_no` |
-| `coursemanage.CourseDManageServlet` `GetMyCourseList` | `student_pri_no` | none |
-| `coursemanage.CourseDManageServlet` `GetMyCourseUnitList` | `student_pri_no` | none |
-| `first.RegAppCommandServlet` `appTestingList` | `pri_no` | none |
-| `first.RegAppCommandServlet` `getUserWorkBookList` | `pri_no` | none |
-| `first.RegAppCommandServlet` `actTestingSearchList` | `pri_no` | none |
-| `coursemanage.CourseDManageServlet` `GetMyPreStudyList` | `user_key` | none |
-| `coursemanage.CourseDManageServlet` `GetTodayClassStudentList` | none | `teacher_pri_no` |
-| `coursemanage.CourseDManageServlet` `GetCtPreStudyListInfo` | none | `teacher_pri_no` |
-| `coursemanage.CourseDManageServlet` `GetUnPreStudyListInfo` | none | `teacher_pri_no` |
-| `first.RegAppCommandServlet` `getStudentList` (the roster read of R13) | none | `pri_no` |
+| Call | `studentKeyParams` | `teacherKeyParams` | `collegeKeyParams` |
+| --- | --- | --- | --- |
+| `coursemanage.CourseDManageServlet` `GetStudentClassStatusList` | `student_pri_no` | none | `clg_no` |
+| `first.RegAppCommandServlet` `getStudentExamResult` | `student_pri_no` | `teacher_pri_no` | `clg_no` |
+| `coursemanage.CourseDManageServlet` `GetMyCourseList` | `student_pri_no` | none | `clg_no` |
+| `coursemanage.CourseDManageServlet` `GetMyCourseUnitList` | `student_pri_no` | none | `clg_no` |
+| `first.RegAppCommandServlet` `appTestingList` | `pri_no` | none | none |
+| `first.RegAppCommandServlet` `getUserWorkBookList` | `pri_no` | none | `clg_no` |
+| `first.RegAppCommandServlet` `actTestingSearchList` | `pri_no` | none | `clg_no` |
+| `coursemanage.CourseDManageServlet` `GetMyPreStudyList` | `user_key` | none | `school_key` |
+| `coursemanage.CourseDManageServlet` `GetTodayClassStudentList` | none | `teacher_pri_no` | `clg_no` |
+| `coursemanage.CourseDManageServlet` `GetCtPreStudyListInfo` | none | `teacher_pri_no` | none |
+| `coursemanage.CourseDManageServlet` `GetUnPreStudyListInfo` | none | `teacher_pri_no` | none |
+| `first.RegAppCommandServlet` `getStudentList` (the roster read of R13) | none | `pri_no` | `clg_no` |
 
 ### Write prefixes
 
@@ -136,7 +137,7 @@ The reading of "classes write" in R2 for `tests/network-deny.ts`: a name is clas
 The caller is `bun <base>/releases/<active generation>/direct-probe.mjs --calls <file> --report
 <dir>`, built from `scripts/direct-probe.ts` by the installer (R16). `<file>` is the call list. It is a JSON array of `{servlet, nameParam, name,
 method, params}`, each `params` an object of the entry's `params` names. A call whose `params` names
-another name, among them a `teacherKeyParams` name or `request_servlet`, is not that entry (R3). A
+another name, among them a `teacherKeyParams` name, a `collegeKeyParams` name or `request_servlet`, is not that entry (R3). A call never carries a `collegeKeyParams` name: the probe fills those (Interface, "Allowlist"). A
 value of a `studentKeyParams` name must be on the roster (R13). The caller checks R10 and R15, then spawns the `direct_probe` command of the active release's
 pinned `endpoints.json` locally, with no remote hop: the endpoint and the caller run on the same
 host. It spawns the command with its argv and no shell, detached in its own process group, as
@@ -176,9 +177,14 @@ endpoint code with its probe operation. It is delivered by R16. It is not an MCP
 
 ### Run line
 
-`{run: true, generation, startedAt, loginMs, rosterMs, calls, requests, code}`. `requests` counts
+`{run: true, generation, startedAt, loginMs, rosterMs, rosterRows, rosterShape, calls, requests, code}`. `requests` counts
 every HTTP request of the run (login, roster and calls). `code` is `ok` or the code that ended the
 run. `startedAt` is read from the clock.
+
+| Member | Value |
+| --- | --- |
+| `rosterRows` | the number of rows of the roster answer's `student_list` array (R13), an integer; `null` when the answer has no such array or no roster read was sent |
+| `rosterShape` | `null` unless the run ended with `direct_scope_refused` because of the roster answer (R13); then `{contentType, json, memberNames, opaqueFieldCount, bytes}`: the media type of the answer without parameters, whether the body parsed as JSON, for a JSON object the names of its top-level members that R6 lets be written, in answer order (otherwise `[]`), the count of the member names R6 leaves out, and the bytes of the body. It holds no value of the answer (R6) |
 
 ### Codes
 
@@ -216,6 +222,9 @@ contacts an Academy endpoint. The `direct_reads_endpoint_install_` tests are in
 
 - The probe code, the installer change of R16 and the parity runner. The unit `ama-direct-probe`
   builds the probe and the installer change against this contract.
+- The code of the college key (`collegeKeyParams`, Interface "Allowlist") and of the run line's
+  `rosterRows` and `rosterShape`, and the allowlist file's move of those names out of `params`:
+  the unit `ama-direct-probe-college-key` builds them against this contract.
 - Moving any tool read to a direct call. A move is its own unit, after R14 holds for that read.
 - The values of any answer. The report holds shapes and timings only.
 - Any call classed write, or not yet classed. Writes stay with their gated tools.
