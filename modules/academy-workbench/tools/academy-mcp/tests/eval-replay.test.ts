@@ -109,6 +109,27 @@ describe('the replay server',()=>{
   expect(lines.slice(3).map(l=>l.answerBytes)).toEqual([1,2,2].map(n=>Buffer.byteLength(JSON.stringify(synthetic(n)))));
  },60000);
 
+ test('eval_replay_matches_without_purpose_and_request_ref',async()=>{
+  const dir=await copy(),log=join(S,'tool-'+copies+'.jsonl');
+  const synthetic={content:[{type:'text',text:JSON.stringify({invented:'purpose'})}],structuredContent:{invented:'purpose'}};
+  const recordedArgs={view:'study_schedule',filter:{purpose:'nested'},purpose:'a',currentRequestRef:'act-rq-invented-1'};
+  await writeFile(join(dir,'000004-academy_lms_schedule_get.json'),JSON.stringify({tool:'academy_lms_schedule_get',arguments:recordedArgs,answer:synthetic,
+   observedAt:'2040-01-07T01:00:00.000Z',durationMs:20,answerBytes:Buffer.byteLength(JSON.stringify(synthetic))}),{mode:0o600});
+  const answering=[{view:'study_schedule',filter:{purpose:'nested'},purpose:'b'},{view:'study_schedule',filter:{purpose:'nested'}},
+   {filter:{purpose:'nested'},currentRequestRef:'act-rq-invented-2',view:'study_schedule',purpose:'b'}];
+  // Only the top-level members are left out: a nested purpose and every other member still take part in the match.
+  const missing=[{view:'study_schedule',filter:{purpose:'other'},purpose:'a'},{view:'study_schedule',purpose:'a',currentRequestRef:'act-rq-invented-1'}];
+  const replayed=await replay(dir,{log});
+  try{
+   for(const args of answering)expect({args,answer:await replayed.client.callTool({name:'academy_lms_schedule_get',arguments:args})}).toEqual({args,answer:synthetic});
+   for(const args of missing)expect({args,...refusalOf(await replayed.client.callTool({name:'academy_lms_schedule_get',arguments:args}))})
+    .toEqual({args,isError:true,text:'{"code":"replay_miss"}'});
+  }finally{await replayed.close();}
+  // The tool log keeps the full arguments of each call.
+  const lines=readFileSync(log,'utf8').split('\n').filter(Boolean).map(l=>JSON.parse(l));
+  expect(lines.map(l=>[JSON.stringify(l.arguments),l.answered])).toEqual([...answering.map(a=>[canonicalJson(a),'recorded']),...missing.map(a=>[canonicalJson(a),'replay_miss'])]);
+ },60000);
+
  test('eval_replay_answers_replay_miss_without_a_record',async()=>{
   const log=join(S,'tool-miss.jsonl'),replayed=await replay(recording,{log});
   try{
