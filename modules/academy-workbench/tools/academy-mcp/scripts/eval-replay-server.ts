@@ -44,7 +44,11 @@ try{records=readRecords(record);}catch{refuseToStart('replay_record_invalid');}
 
 /** R17: the records of one tool and canonical arguments, in sequence order, and how many were used. */
 const byCall=new Map<string,{records:RecordFile[];used:number}>();
-const callKey=(tool:string,args:unknown)=>tool+'\n'+canonicalJson(args??{});
+/** R17: free-text members of the top-level arguments that never take part in the match (the tool log keeps them). */
+const unmatched=new Set(['purpose','currentRequestRef']);
+const matched=(args:unknown)=>args&&typeof args==='object'&&!Array.isArray(args)
+ ?Object.fromEntries(Object.entries(args).filter(([name])=>!unmatched.has(name))):args;
+const callKey=(tool:string,args:unknown)=>tool+'\n'+canonicalJson(matched(args??{}));
 for(const entry of records){
  const key=callKey(entry.tool,entry.arguments);
  const found=byCall.get(key)??{records:[],used:0};found.records.push(entry);byCall.set(key,found);
@@ -66,8 +70,8 @@ async function answer(name:string,args:unknown,arrivedAt:number):Promise<{answer
  if(!found)return {answer:refusal('replay_miss'),answered:'replay_miss'};
  // In sequence order; once all were used, the last one again.
  const chosen=found.records[Math.min(found.used,found.records.length-1)]!;found.used++;
- const wait=arrivedAt+chosen.durationMs-Date.now();
- if(wait>0)await sleep(wait);
+ // The full durationMs: a timer may fire up to 1 ms early, so sleep again until the clock is past it.
+ for(let wait=arrivedAt+chosen.durationMs-Date.now();wait>=0;wait=arrivedAt+chosen.durationMs-Date.now())await sleep(wait+1);
  return {answer:chosen.answer,answered:'recorded'};
 }
 
