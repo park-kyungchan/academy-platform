@@ -24,6 +24,7 @@ import {dailyRecordWorkflowToolSchemas,prestudyGetSchema} from './dailyrecord.ts
 import {liftIntakeContext} from './dailyrecord-write-input.ts';
 import {surfaceListing,runtimeIdentityTool,renderAdmittedDates} from './surface-listing.ts';
 import {keyRecording,recordable,recordDirQualified,recordRefusal,writeRecord} from './eval-record.ts';
+import {NON_MCP_ENDPOINTS} from './non-mcp-endpoints.ts';
 import {compositionEntries,consolidatedTool,isCompositionEntry,planConsolidatedCall,projectPrestudy,ConsolidatedInputInvalid,type Plan,type PlannedStep} from './consolidated-tools.ts';
 const processStartedAt=new Date().toISOString();
 // Owner workflow attribution: what this bridge actually observes
@@ -86,6 +87,8 @@ async function upstream<T>(endpoint:string,fn:(client:Client)=>Promise<T>,endpoi
 if(process.argv.includes('--discover')){
  const registry:any[]=[];
  for(const endpoint of Object.keys(endpoints)){
+  // A non-MCP endpoint (the read-only probe, specs/academy-mcp/direct-reads.md R11, R16) has no tool to list.
+  if(NON_MCP_ENDPOINTS.has(endpoint))continue;
   const listed=await upstream(endpoint,c=>c.listTools());
   for(const tool of listed.tools){
    // The neutral route composes both reads in one upstream lifetime/account lock.

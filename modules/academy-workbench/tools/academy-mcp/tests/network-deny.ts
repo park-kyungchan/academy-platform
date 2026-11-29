@@ -78,6 +78,11 @@ const routeRoles:Readonly<Record<string,Readonly<Record<string,LmsRequestRole>>>
  [servlet+'tutor.na.TestPageRegServlet']:{NonePaper:'write'},
  '/common/etest_pool.jsp':{'':'write'},
 };
+/** The explicit row of the route table for a path and an operation, or undefined when the table has none: the default
+ * `write` of lmsRequestRole for an unclassed route is not a row (specs/academy-mcp/direct-reads.md R2, "classes write"). */
+export function explicitRouteRole(path:string,operation:string):LmsRequestRole|undefined{
+ return Object.hasOwn(routeRoles,path)&&Object.hasOwn(routeRoles[path]!,operation)?routeRoles[path]![operation]:undefined;
+}
 /** The named route of one request: its path and operation. */
 export function lmsRoute(url:string|URL,body?:unknown):{path:string;operation:string}{
  const parsed=new URL(String(url),'https://lms.invalid');

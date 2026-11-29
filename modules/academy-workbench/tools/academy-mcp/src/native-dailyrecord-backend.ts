@@ -23,6 +23,7 @@ import type {DailyRecordTeacherScope} from './dailyrecord-read.ts';
 import type {PrestudyView} from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead';
 import type {LmsScheduleInput,LmsScheduleRead} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsScheduleRead';
 import type {PaperExamRow,PaperPrintCase} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
+import type {SourceTransport} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient';
 
 const home='/opt/data/profiles/dc-gang-a-dev';
 /** Owner-private artifacts root; owner workflow stores and admissions must live here. */
@@ -777,6 +778,8 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
   teacherScope():DailyRecordTeacherScope{
     return {sourceNamespace:'academy.lms.dayrecord',teacherId:this.admission.teacherId};
   }
+  /** The owner's login exchange, once (the read families share it): the direct probe's login (specs/academy-mcp/direct-reads.md R9, R12). */
+  authenticateOwner():Promise<unknown>{return this.#authenticate();}
   #authenticate(){
     // One retained promise for every read family, including synchronous credential/auth failures.
     return this.#ready??=Promise.resolve().then(()=>this.client.authenticate(this.credential())).catch(error=>{throw new AcademyReadFailure('authentication','source_authentication_failed','src/native-dailyrecord-backend.ts:#authenticate',error);});
@@ -940,7 +943,9 @@ export function durableSaveConsumeOnce(storeDir:string){
     return true;
   };
 }
-export async function nativeDailyRecordConfiguration(args:readonly string[],saveAdmission:DailyRecordSaveAdmission|null=null,saveStoreDir:string|null=null,saveRequestPath:string|null=null,historicalBindings:HistoricalBindingReader|null=null){
+/** `transport`: the client's request transport (default the client's own, `fetch`); the direct probe passes its
+ * transport, which checks every request and keeps the session for the probe's calls (specs/academy-mcp/direct-reads.md R7). */
+export async function nativeDailyRecordConfiguration(args:readonly string[],saveAdmission:DailyRecordSaveAdmission|null=null,saveStoreDir:string|null=null,saveRequestPath:string|null=null,historicalBindings:HistoricalBindingReader|null=null,options:{transport?:SourceTransport}={}){
   if(!args.length)return null;
   if(args.length!==3||args[0]!=='--dailyrecord-native')throw Error('dailyrecord_native_arguments_invalid');
   if(process.getuid?.()!==10000||process.env.HERMES_HOME!==home)throw Error('native_dailyrecord_owner_required');
@@ -962,7 +967,7 @@ export async function nativeDailyRecordConfiguration(args:readonly string[],save
   if(typeof module.AcademyHttpClient!=='function')throw Error('native_dailyrecord_client_required');
   const password=process.env.DC_ACADEMY_HTTP_PASSWORD;delete process.env.DC_ACADEMY_HTTP_PASSWORD;
   if(!password)throw Error('native_http_secret_required');
-  const client=new module.AcademyHttpClient({teacherLabel:owner.teacherLabel,teacherKey:owner.teacherSourceKey,collegeKey:owner.collegeSourceKey}) as SourcePort;
+  const client=new module.AcademyHttpClient({teacherLabel:owner.teacherLabel,teacherKey:owner.teacherSourceKey,collegeKey:owner.collegeSourceKey},...(options.transport?[options.transport]:[])) as SourcePort;
   // Save stays fail-closed unless the launch pinned both an exact save
   // admission and its durable consumption store inside the owner home.
   let saveApproval:DailyRecordSaveApproval|null=null;

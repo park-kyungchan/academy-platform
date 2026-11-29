@@ -2,7 +2,16 @@
 # Replaces the dailyrecord endpoint's bundle with a build of a merged commit, as a new generation. A pinned surface is
 # copied and kept in the pointer; the previous pointer is kept under --kept (default <base>/pointers).
 # Restore: python3 -I <checkout>/modules/academy-workbench/tools/academy-mcp/install/loop_install.py --restore <kept> --base <base>.
-# Usage: python3 -I endpoint_install.py <commit> <generation> <artifact-name> --base <dir> --artifacts <dir> [--kept <dir>] [--owner-uid <n>] [--probe] [--activate]
+# Usage: python3 -I endpoint_install.py <commit> <generation> <artifact-name> --base <dir> --artifacts <dir> [--kept <dir>] [--owner-uid <n>]
+#   [--endpoint <name>] [--entry <src file>] [--probe] [--activate]
+# --endpoint/--entry (specs/academy-mcp/direct-reads.md R16, release format academy.mcp-release/1 only): the endpoint whose
+# spec the new generation adds or replaces and the module source file built as its bundle <artifacts>/<artifact-name>/<endpoint>-server.mjs
+# (defaults dailyrecord and src/dailyrecord-server.ts, exactly today's install). The spec is the active dailyrecord spec
+# with the bundle path and pin of its argv swapped; every other endpoint keeps its parsed value. With --endpoint direct_probe
+# the generation also gets the probe's caller releases/<generation>/direct-probe.mjs, built from scripts/direct-probe.ts.
+# --probe on a non-MCP endpoint (direct_probe) starts it with the operation identity and compares the sha256 it answers
+# with its pin. Test hook: ACADEMY_MCP_INSTALL_TEST_BUILD=<script> replaces the whole build (run as <script> <commit> <out>),
+# only under ACADEMY_MCP_INSTALL_TEST_ROOT, never with --activate; provenance records testBuild.
 # The source checkout is the top of the Git work tree this script lies in; node_modules is its module's.
 # Stage (only new paths are written): build src/dailyrecord-server.ts at <commit> from the repository root of a git archive
 # (the deployed bundle's method), write it under <artifacts>/<artifact-name>/ (owned by --owner-uid when given), write
@@ -16,8 +25,15 @@ SELF = os.path.realpath(__file__)
 def name(v):
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', v) or v in ('.', '..'): raise argparse.ArgumentTypeError('%r must match [A-Za-z0-9._-]{1,64}' % v)
     return v
+def endpoint_name(v):
+    if not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', v): raise argparse.ArgumentTypeError('%r must match [a-z][a-z0-9_]{0,63}' % v)
+    return v
+def entry_file(v):
+    if not re.fullmatch(r'src/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.ts', v): raise argparse.ArgumentTypeError('%r must be src/<file>.ts of the module' % v)
+    return v
+NON_MCP = ('direct_probe',)
 ap = argparse.ArgumentParser(prog='endpoint_install.py', allow_abbrev=False,
-    usage='python3 -I endpoint_install.py <commit> <generation> <artifact-name> --base <dir> --artifacts <dir> [--kept <dir>] [--owner-uid <n>] [--probe] [--activate]')
+    usage='python3 -I endpoint_install.py <commit> <generation> <artifact-name> --base <dir> --artifacts <dir> [--kept <dir>] [--owner-uid <n>] [--endpoint <name>] [--entry <src file>] [--probe] [--activate]')
 ap.add_argument('commit')
 ap.add_argument('generation', type=name)
 ap.add_argument('artifact_name', type=name)
@@ -25,6 +41,8 @@ ap.add_argument('--base', required=True, metavar='<dir>')
 ap.add_argument('--artifacts', required=True, metavar='<dir>')
 ap.add_argument('--kept', metavar='<dir>')
 ap.add_argument('--owner-uid', type=int, metavar='<n>')
+ap.add_argument('--endpoint', type=endpoint_name, metavar='<name>')
+ap.add_argument('--entry', type=entry_file, metavar='<src file>')
 ap.add_argument('--probe', action='store_true')
 ap.add_argument('--activate', action='store_true')
 o = ap.parse_args()
@@ -32,6 +50,19 @@ base, commit, gen, art_name = os.path.abspath(o.base), o.commit, o.generation, o
 ARTS = os.path.abspath(o.artifacts)
 KEEP = os.path.abspath(o.kept) if o.kept else os.path.join(base, 'pointers')
 OWNER = o.owner_uid
+NAMED = o.endpoint is not None
+EP = o.endpoint or 'dailyrecord'
+ENTRY = o.entry or 'src/dailyrecord-server.ts'
+TEST_BUILD = os.environ.get('ACADEMY_MCP_INSTALL_TEST_BUILD')
+if TEST_BUILD is not None:
+    # The test hook stages only, under its root (R16): every refusal before any write.
+    if o.activate: sys.exit('install_test_build_no_activate')
+    root = os.environ.get('ACADEMY_MCP_INSTALL_TEST_ROOT')
+    if not root: sys.exit('install_test_root_missing')
+    root = os.path.realpath(root)
+    for opt, path in (('base', base), ('artifacts', ARTS), ('kept', KEEP)):
+        real = os.path.realpath(path)
+        if real != root and not real.startswith(root + os.sep): sys.exit('install_test_path_outside_root@' + opt)
 sha = lambda b: hashlib.sha256(b).hexdigest()
 def wfile(path, data, owner=None):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -39,38 +70,67 @@ def wfile(path, data, owner=None):
     if owner is not None: os.chown(path, owner, owner)
 pointer_path = os.path.join(base, 'release.json')
 old_bytes = open(pointer_path, 'rb').read(); old = json.loads(old_bytes); old_gen = old['generation']
+if NAMED and old.get('schemaVersion') != 'academy.mcp-release/1': sys.exit('release_format_unsupported')
 rel = os.path.join(base, 'releases'); final = os.path.join(rel, gen)
 for k in ('routing', 'registry', 'endpoints'):
     if old[k]['path'] != os.path.join(rel, old_gen, k + '.json'): sys.exit('pointer_path_outside_base@' + k)
+def spec_bundle(spec, endpoint):
+    paths = [p for p in spec['argv'] if p.endswith('/' + endpoint + '-server.mjs')]
+    if len(paths) != 1 or paths[0] not in spec['pins']: sys.exit('endpoint_bundle_unqualified')
+    return paths[0]
+def json_arg(args):
+    idx = [i for i, x in enumerate(args) if x.startswith('{')]
+    if len(idx) != 1: sys.exit('endpoint_spec_unqualified')
+    return idx[0]
 if not os.path.exists(final):
     REPO = subprocess.run(['git', '-C', os.path.dirname(SELF), 'rev-parse', '--show-toplevel'], capture_output=True, text=True, check=True).stdout.strip()
-    DEPS = os.path.join(REPO, MOD, 'node_modules')
-    if not os.path.isdir(DEPS): sys.exit('module_node_modules_missing@' + DEPS)
-    full = subprocess.run(['git', '-C', REPO, 'rev-parse', commit + '^{commit}'], capture_output=True, text=True, check=True).stdout.strip()
-    tmp = tempfile.mkdtemp(prefix='.build-', dir=base)
-    try:
-        arch = subprocess.run(['git', '-C', REPO, 'archive', full, MOD, 'apps/academy/dc-gang-a/src'], capture_output=True, check=True).stdout
-        subprocess.run(['tar', '-x', '-C', tmp], input=arch, check=True)
-        os.symlink(DEPS, os.path.join(tmp, MOD, 'node_modules'))
-        out = os.path.join(tmp, 'out.mjs')
-        subprocess.run(['/usr/local/bin/bun', 'build', MOD + '/src/dailyrecord-server.ts', '--target=bun', '--outfile=' + out], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
-        bundle = open(out, 'rb').read()
-    finally:
-        shutil.rmtree(tmp)
-    art = os.path.join(ARTS, art_name); new_path = os.path.join(art, 'dailyrecord-server.mjs')
+    rev = lambda: subprocess.run(['git', '-C', REPO, 'rev-parse', commit + '^{commit}'], capture_output=True, text=True, check=True).stdout.strip()
+    sources = [ENTRY] + (['scripts/direct-probe.ts'] if EP == 'direct_probe' else [])
+    built = []
+    if TEST_BUILD is not None:
+        full = rev()
+        tmp = tempfile.mkdtemp(prefix='.build-', dir=base)
+        try:
+            for i, _ in enumerate(sources):
+                out = os.path.join(tmp, 'out%d.mjs' % i)
+                subprocess.run([TEST_BUILD, full, out], check=True, stdout=subprocess.DEVNULL)
+                built.append(open(out, 'rb').read())
+        finally:
+            shutil.rmtree(tmp)
+    else:
+        DEPS = os.path.join(REPO, MOD, 'node_modules')
+        if not os.path.isdir(DEPS): sys.exit('module_node_modules_missing@' + DEPS)
+        full = rev()
+        tmp = tempfile.mkdtemp(prefix='.build-', dir=base)
+        try:
+            arch = subprocess.run(['git', '-C', REPO, 'archive', full, MOD, 'apps/academy/dc-gang-a/src'], capture_output=True, check=True).stdout
+            subprocess.run(['tar', '-x', '-C', tmp], input=arch, check=True)
+            os.symlink(DEPS, os.path.join(tmp, MOD, 'node_modules'))
+            for i, source in enumerate(sources):
+                out = os.path.join(tmp, 'out%d.mjs' % i)
+                subprocess.run(['/usr/local/bin/bun', 'build', MOD + '/' + source, '--target=bun', '--outfile=' + out], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
+                built.append(open(out, 'rb').read())
+        finally:
+            shutil.rmtree(tmp)
+    bundle = built[0]
+    art = os.path.join(ARTS, art_name); new_path = os.path.join(art, EP + '-server.mjs')
     os.mkdir(art, 0o700)
     if OWNER is not None: os.chown(art, OWNER, OWNER)
     wfile(new_path, bundle, OWNER)
     src = os.path.join(rel, old_gen); ep = json.loads(open(os.path.join(src, 'endpoints.json'), 'rb').read())
     if sha(open(os.path.join(src, 'endpoints.json'), 'rb').read()) != old['endpoints']['sha256']: sys.exit('copy_hash_mismatch@endpoints')
-    args = ep['dailyrecord']['args']; idx = [i for i, x in enumerate(args) if x.startswith('{')]
-    if len(idx) != 1: sys.exit('endpoint_spec_unqualified')
-    spec = json.loads(args[idx[0]])
-    olds = [p for p in spec['argv'] if p.endswith('/dailyrecord-server.mjs')]
-    if len(olds) != 1 or olds[0] not in spec['pins']: sys.exit('endpoint_bundle_unqualified')
-    spec['argv'] = [new_path if p == olds[0] else p for p in spec['argv']]
-    del spec['pins'][olds[0]]; spec['pins'][new_path] = sha(bundle)
-    args[idx[0]] = json.dumps(spec)
+    # The new spec is the active dailyrecord spec (prefix, native endpoint script, JSON argument) with its bundle swapped.
+    new_spec = json.loads(json.dumps(ep['dailyrecord']))
+    args = new_spec['args']; i = json_arg(args)
+    spec = json.loads(args[i])
+    dr_bundle = spec_bundle(spec, 'dailyrecord')
+    spec['argv'] = [new_path if p == dr_bundle else p for p in spec['argv']]
+    del spec['pins'][dr_bundle]; spec['pins'][new_path] = sha(bundle)
+    args[i] = json.dumps(spec)
+    replaced = None
+    if EP in ep:
+        prior = ep[EP]['args']; replaced = spec_bundle(json.loads(prior[json_arg(prior)]), EP)
+    ep[EP] = new_spec
     ep_bytes = json.dumps(ep, indent=1).encode()
     stage = os.path.join(rel, '.' + gen + '.staging'); os.mkdir(stage, 0o700)
     for k in ('routing', 'registry') + (('surface',) if 'surface' in old else ()):
@@ -82,15 +142,21 @@ if not os.path.exists(final):
     wfile(os.path.join(stage, 'server.mjs'), bridge)
     wfile(os.path.join(stage, 'endpoints.json'), ep_bytes)
     wfile(os.path.join(stage, 'bridge-pin.json'), json.dumps({'path': os.path.join(final, 'server.mjs'), 'sha256': sha(bridge)}).encode())
-    wfile(os.path.join(stage, 'provenance.json'), json.dumps({'generation': gen, 'sourceCommit': full, 'sourceBranch': 'main', 'serverSha256': sha(bridge),
-        'dailyrecordServer': {'path': new_path, 'sha256': sha(bundle), 'replaces': olds[0]}, 'priorGeneration': old_gen, 'accountReads': 0, 'academyWrites': 0}).encode())
+    if EP == 'direct_probe': wfile(os.path.join(stage, 'direct-probe.mjs'), built[1])
+    record = {'path': new_path, 'sha256': sha(bundle), 'replaces': replaced}
+    prov = {'generation': gen, 'sourceCommit': full, 'sourceBranch': 'main', 'serverSha256': sha(bridge)}
+    if NAMED: prov['endpointServer'] = dict({'endpoint': EP, 'entry': ENTRY}, **record)
+    else: prov['dailyrecordServer'] = record
+    prov.update({'priorGeneration': old_gen, 'accountReads': 0, 'academyWrites': 0})
+    if TEST_BUILD is not None: prov['testBuild'] = True
+    wfile(os.path.join(stage, 'provenance.json'), json.dumps(prov).encode())
     nb = old_bytes.replace(('/' + old_gen + '/').encode(), ('/' + gen + '/').encode()).replace(('"' + old_gen + '"').encode(), ('"' + gen + '"').encode())
     if nb.count(old['endpoints']['sha256'].encode()) != 1: sys.exit('pointer_rewrite_unqualified')
     nb = nb.replace(old['endpoints']['sha256'].encode(), sha(ep_bytes).encode())
     if json.loads(nb)['generation'] != gen or nb.count(gen.encode()) != (5 if 'surface' in old else 4): sys.exit('pointer_rewrite_unqualified')
     wfile(os.path.join(stage, 'release.json'), nb)
     os.rename(stage, final)
-    print('staged', gen, 'from', full[:12], 'dailyrecord', sha(bundle)[:12], 'at', new_path)
+    print('staged', gen, 'from', full[:12], EP, sha(bundle)[:12], 'at', new_path)
 def mcp_tools(cmd, env=None):
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     msgs = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'install-readback', 'version': '1'}}},
@@ -104,11 +170,24 @@ def mcp_tools(cmd, env=None):
     p.stdin.close(); p.terminate(); err = p.stderr.read().decode()[-200:]; p.wait(timeout=30)
     if names is None: sys.exit('readback_failed: ' + err.replace('\n', ' '))
     return names
+def identity(e):
+    # The operation identity of a non-MCP endpoint: the sha256 of its bundle, no LMS request (R16).
+    p = subprocess.run([e['command'], *e['args']], input=b'{"operation":"identity"}', capture_output=True, timeout=120)
+    try: answer = json.loads(p.stdout.decode().splitlines()[0])
+    except (ValueError, IndexError): sys.exit('readback_failed: identity')
+    spec = json.loads(e['args'][json_arg(e['args'])])
+    if answer.get('sha256') != spec['pins'][spec_bundle(spec, EP)]: sys.exit('release_endpoint_identity_mismatch')
+    return answer['sha256']
 if o.probe:
     for g in (old_gen, gen):
-        e = json.load(open(os.path.join(rel, g, 'endpoints.json')))['dailyrecord']
+        eps = json.load(open(os.path.join(rel, g, 'endpoints.json')))
+        if EP not in eps: continue
+        e = eps[EP]
+        if EP in NON_MCP:
+            print('probe', EP, 'of', g, 'identity', identity(e)[:12])
+            continue
         n = mcp_tools([e['command'], *e['args']])
-        print('probe dailyrecord of', g, 'tools', len(n), 'names_sha', sha('\n'.join(n).encode())[:12])
+        print('probe', EP, 'of', g, 'tools', len(n), 'names_sha', sha('\n'.join(n).encode())[:12])
 if o.activate and old_gen != gen:
     os.makedirs(KEEP, 0o700, exist_ok=True)
     keep = os.path.join(KEEP, 'pointer.before-' + gen + '.' + os.path.basename(base) + '.json')
