@@ -1,0 +1,28 @@
+{
+ "id": "t01",
+ "pattern": "short_command",
+ "turns": [
+  {
+   "text": "Invented prompt t01: Invented Student, review the record"
+  },
+  {
+   "text": "저장 (invented approval)",
+   "approval": true
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_student_resolve",
+   "arguments": {
+    "displayName": "Invented Student"
+   }
+  }
+ ],
+ "edu": [],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t01 pass \"$@\"",
+  "check"
+ ]
+}

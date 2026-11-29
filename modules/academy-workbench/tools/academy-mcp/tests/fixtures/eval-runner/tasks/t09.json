@@ -1,0 +1,36 @@
+{
+ "id": "t09",
+ "pattern": "field_dictation",
+ "turns": [
+  {
+   "text": "Invented prompt t09: Invented Student"
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_student_resolve",
+   "arguments": {
+    "displayName": "Invented Student"
+   }
+  }
+ ],
+ "edu": [
+  [
+   "lesson",
+   "day",
+   "2040-01-05"
+  ],
+  [
+   "lesson",
+   "record",
+   "2040-01-05",
+   "Invented Student"
+  ]
+ ],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t09 pass \"$@\"",
+  "check"
+ ]
+}

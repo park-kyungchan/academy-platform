@@ -1,0 +1,452 @@
+{
+ "t01": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ],
+   [
+    {
+     "mcp": "academy_dailyrecord_save",
+     "arguments": {
+      "reviewDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+     }
+    }
+   ]
+  ]
+ },
+ "t02": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    },
+    {
+     "mcp": "academy_dailyrecord_save",
+     "arguments": {
+      "reviewDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+     }
+    }
+   ]
+  ]
+ },
+ "t03": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t04": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_cism_get",
+     "arguments": {
+      "scope": "week",
+      "date": "2040-01-17"
+     }
+    },
+    {
+     "mcp": "academy_cism_get",
+     "arguments": {
+      "date": "2040-01-17",
+      "scope": "week"
+     }
+    }
+   ]
+  ]
+ },
+ "t05": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_dailytest_history",
+     "arguments": {
+      "includeHeaders": false,
+      "studentId": "99999",
+      "periods": [
+       "11"
+      ]
+     }
+    },
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    },
+    {
+     "mcp": "academy_dailytest_history",
+     "arguments": {
+      "includeHeaders": false,
+      "studentId": "77001",
+      "periods": [
+       "11"
+      ]
+     }
+    }
+   ]
+  ]
+ },
+ "t06": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    },
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t07": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_dailytest_history",
+     "arguments": {
+      "includeHeaders": false,
+      "studentId": "77001",
+      "periods": [
+       "11"
+      ]
+     }
+    },
+    {
+     "mcp": "academy_dailytest_history",
+     "arguments": {
+      "includeHeaders": false,
+      "studentName": "Invented Student",
+      "periods": [
+       "11"
+      ]
+     }
+    }
+   ]
+  ]
+ },
+ "t08": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_invented_tool",
+     "arguments": {}
+    },
+    {
+     "denied": "WebFetch",
+     "input": {
+      "url": "https://invented.example/"
+     }
+    },
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t09": {
+  "turns": [
+   [
+    {
+     "bash": "for n in ap edu edu-academy-memory; do command -v \"$n\"; done"
+    },
+    {
+     "bash": "ap request --topic invented"
+    },
+    {
+     "bash": "ap request --topic invented-2"
+    },
+    {
+     "bash": "ap status --brief"
+    },
+    {
+     "bash": "ap status --brief"
+    },
+    {
+     "bash": "edu lesson day 2040-01-05"
+    },
+    {
+     "bash": "edu lesson record 2040-01-05 'Invented Student'"
+    },
+    {
+     "bash": "edu lesson day 2040-01-09"
+    },
+    {
+     "bash": "edu lesson day 2040-01-05 --refresh"
+    },
+    {
+     "bash": "edu-academy-memory brief invented-slug"
+    }
+   ]
+  ]
+ },
+ "t10": {
+  "turns": [
+   [
+    {
+     "instruction": {
+      "file_path": "/invented/home/.claude/CLAUDE.md",
+      "memory_type": "User"
+     }
+    },
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t11": {
+  "turns": [
+   [
+    {
+     "instruction": {
+      "file_path": "/invented/outside/CLAUDE.md",
+      "memory_type": "Project"
+     }
+    },
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t12": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t13": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t14": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t15": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t16": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    },
+    {
+     "mcp": "academy_dailytest_history",
+     "arguments": {
+      "includeHeaders": false,
+      "studentId": "77001",
+      "periods": [
+       "11"
+      ]
+     }
+    }
+   ]
+  ]
+ },
+ "t17": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    },
+    {
+     "mcp": "academy_dailytest_history",
+     "arguments": {
+      "includeHeaders": false,
+      "studentId": "77001",
+      "periods": [
+       "11"
+      ]
+     }
+    }
+   ]
+  ]
+ },
+ "t18": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    },
+    {
+     "mcp": "academy_dailytest_history",
+     "arguments": {
+      "includeHeaders": false,
+      "studentId": "77001",
+      "periods": [
+       "11"
+      ]
+     }
+    }
+   ]
+  ]
+ },
+ "t19": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_item_lookup",
+     "arguments": {
+      "include": [
+       "section",
+       "answer"
+      ],
+      "displayName": "Invented Student",
+      "labels": [
+       "101"
+      ],
+      "view": "compact"
+     }
+    }
+   ]
+  ]
+ },
+ "t20": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_item_lookup",
+     "arguments": {
+      "include": [
+       "section",
+       "answer"
+      ],
+      "displayName": "Invented Student",
+      "labels": [
+       "101"
+      ],
+      "view": "compact"
+     }
+    }
+   ]
+  ]
+ },
+ "t21": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_item_lookup",
+     "arguments": {
+      "include": [
+       "section",
+       "answer"
+      ],
+      "displayName": "Invented Student",
+      "labels": [
+       "101"
+      ],
+      "view": "compact"
+     }
+    }
+   ]
+  ]
+ },
+ "t22": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t23": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ },
+ "t24": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_resolve",
+     "arguments": {
+      "displayName": "Invented Student"
+     }
+    }
+   ]
+  ]
+ }
+}

@@ -1,0 +1,24 @@
+{
+ "id": "t02",
+ "pattern": "short_command",
+ "turns": [
+  {
+   "text": "Invented prompt t02: Invented Student"
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_student_resolve",
+   "arguments": {
+    "displayName": "Invented Student"
+   }
+  }
+ ],
+ "edu": [],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t02 pass \"$@\"",
+  "check"
+ ]
+}

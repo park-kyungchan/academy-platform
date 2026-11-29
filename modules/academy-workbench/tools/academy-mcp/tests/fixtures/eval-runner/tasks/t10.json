@@ -1,0 +1,24 @@
+{
+ "id": "t10",
+ "pattern": "interview_request",
+ "turns": [
+  {
+   "text": "Invented prompt t10: Invented Student"
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_student_resolve",
+   "arguments": {
+    "displayName": "Invented Student"
+   }
+  }
+ ],
+ "edu": [],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t10 pass \"$@\"",
+  "check"
+ ]
+}

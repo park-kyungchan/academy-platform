@@ -1,0 +1,24 @@
+{
+ "id": "t18",
+ "pattern": "dailytest_just_entered",
+ "turns": [
+  {
+   "text": "Invented prompt t18: Invented Student"
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_student_resolve",
+   "arguments": {
+    "displayName": "Invented Student"
+   }
+  }
+ ],
+ "edu": [],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t18 pass \"$@\"",
+  "check"
+ ]
+}
