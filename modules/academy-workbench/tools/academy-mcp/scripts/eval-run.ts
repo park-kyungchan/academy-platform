@@ -647,13 +647,16 @@ function standIn(argv:string[]):number{
 if(import.meta.main){
  const argv=process.argv.slice(2);
  if(argv[0]==='--stand-in'){
+  // The exit code is set and the process ends by itself, once standard output has drained: process.exit would cut a
+  // large recorded answer short on a pipe (R21).
   let code=1;
   try{code=standIn(argv.slice(1));}catch{process.stdout.write(JSON.stringify({code:'eval_stand_in_failed'})+'\n');}
-  process.exit(code);
- }
- try{await main(argv);}
- catch(error){
-  process.stderr.write((error instanceof Refusal?error.code:'eval_run_failed')+'\n');
-  process.exitCode=1;
+  process.exitCode=code;
+ }else{
+  try{await main(argv);}
+  catch(error){
+   process.stderr.write((error instanceof Refusal?error.code:'eval_run_failed')+'\n');
+   process.exitCode=1;
+  }
  }
 }

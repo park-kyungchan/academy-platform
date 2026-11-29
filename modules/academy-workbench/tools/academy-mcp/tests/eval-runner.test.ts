@@ -186,6 +186,23 @@ describe('the eval runner',()=>{
   expect(kept('t09','tool.jsonl')).toBe('');
  });
 
+ test('eval_run_edu_stand_in_prints_the_whole_recorded_output_through_a_pipe',async()=>{
+  // R21: the recorded standard output of the argv, every byte, with its recorded exit code, also when the model reads it
+  // through a pipe that drains slowly and the answer is far larger than a pipe's buffer.
+  const dir=await privateDir(join(R,'large-edu'));
+  await privateDir(join(dir,'record'));await privateDir(join(dir,'record','edu'));await privateDir(join(dir,'out'));
+  let stdout='';
+  for(let i=0;i<20000;i++)stdout+='| invented row '+String(i).padStart(6,'0')+' | '+'x'.repeat(80)+' |\n';
+  await writeFile(join(dir,'record','edu','000001.json'),JSON.stringify({argv:['lesson','day','2040-01-05'],stdout,exitCode:3}));
+  const config=join(dir,'stand-in.json');
+  await writeFile(config,JSON.stringify({out:join(dir,'out'),record:join(dir,'record')}));
+  const standIn=[process.execPath,runScript,'--stand-in','edu',config,'lesson','day','2040-01-05'].map(w=>"'"+w+"'").join(' ');
+  for(const reader of ['wc -c','(sleep 1; wc -c)']){
+   const run=Bun.spawnSync(['/bin/bash','-c',`${standIn} | ${reader}; echo "exit=\${PIPESTATUS[0]}"`],{env:{PATH:'/usr/bin:/bin',HOME:join(R,'home')},stdout:'pipe',stderr:'pipe',timeout:60000});
+   expect({reader,out:run.stdout.toString().trim().split(/\s+/)}).toEqual({reader,out:[String(Buffer.byteLength(stdout)),'exit=3']});
+  }
+ },120000);
+
  test('eval_run_isolated',async()=>{
   // Every session: routes 1 to 3 and the session flags, as the fake claude saw them.
   expect(mainLaunches).toHaveLength(24);
