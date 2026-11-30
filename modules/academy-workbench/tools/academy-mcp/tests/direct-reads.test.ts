@@ -658,6 +658,50 @@ test('direct_reads_r13_a_refused_roster_answer_reports_its_shape_without_values'
   expect(canariesIn(r.stdout+r.stderr+(r.reports[0]?readFileSync(join(r.reportDir,r.reports[0]),'utf8'):''))).toEqual([]);
  }
 },120000);
+test('direct_reads_r13_an_xml_roster_answer_reports_its_element_names_without_values',async()=>{
+ const xml=(body:string,type='text/xml;charset=UTF-8')=>()=>new Response(body,{headers:{'content-type':type}});
+ const bytesOf=async(answer:()=>Response)=>(await answer().arrayBuffer()).byteLength;
+ // The canaries are a text and attribute values; a child repeated, a grandchild and a name R6 leaves out.
+ const valued=xml('<?xml version="1.0" encoding="UTF-8"?>\n<response result="'+CANARY.answer+"\" code='"+CANARY.param+"'>"
+  +'<result>'+CANARY.answer+'</result>\n <student_list count="'+CANARY.number+'"><user_key>'+ROSTER[0]+'</user_key><row/></student_list>'
+  +'<result kind="'+CANARY.key+'"/><학생>'+CANARY.answer+'</학생><code>&amp;'+CANARY.param+'&gt;</code></response>\n');
+ const cases:{label:string;answer:()=>Response;shape:Record<string,unknown>}[]=[
+  {label:'names without values',answer:valued,
+   shape:{contentType:'text/xml',json:false,memberNames:['response','result','code','student_list'],opaqueFieldCount:1}},
+  {label:'application/xml, no declaration, an empty root',answer:xml(' <error reason=\''+CANARY.answer+'\' />','application/xml'),
+   shape:{contentType:'application/xml',json:false,memberNames:['error','reason'],opaqueFieldCount:0}},
+  {label:'a 26-byte answer',answer:xml('<result>'+'0'.repeat(9)+'</result>'),shape:{contentType:'text/xml',json:false,memberNames:['result'],opaqueFieldCount:0}},
+  // Outside the subset: no name.
+  {label:'doctype',answer:xml('<?xml version="1.0"?><!DOCTYPE r [<!ENTITY x "'+CANARY.answer+'">]><r><a>&x;</a></r>'),
+   shape:{contentType:'text/xml',json:false,memberNames:[],opaqueFieldCount:0}},
+  {label:'doctype without declaration',answer:xml('<!DOCTYPE r SYSTEM "file:///etc/'+CANARY.key+'"><r/>'),
+   shape:{contentType:'text/xml',json:false,memberNames:[],opaqueFieldCount:0}},
+  {label:'comment',answer:xml('<?xml version="1.0"?><!-- '+CANARY.answer+' --><r/>'),shape:{contentType:'text/xml',json:false,memberNames:[],opaqueFieldCount:0}},
+  {label:'cdata',answer:xml('<r><a/><![CDATA['+CANARY.answer+']]></r>'),shape:{contentType:'text/xml',json:false,memberNames:[],opaqueFieldCount:0}},
+  {label:'processing instruction',answer:xml('<r><?pi '+CANARY.answer+'?><a/></r>'),shape:{contentType:'text/xml',json:false,memberNames:[],opaqueFieldCount:0}},
+  {label:'unclosed',answer:xml('<r><a>'+CANARY.answer),shape:{contentType:'text/xml',json:false,memberNames:[],opaqueFieldCount:0}},
+  {label:'mismatched end',answer:xml('<r><a></b></r>'),shape:{contentType:'text/xml',json:false,memberNames:[],opaqueFieldCount:0}},
+  {label:'after the root',answer:xml('<r/>'+CANARY.answer),shape:{contentType:'text/xml',json:false,memberNames:[],opaqueFieldCount:0}},
+  {label:'json as xml',answer:xml(JSON.stringify({result:CANARY.answer})),shape:{contentType:'text/xml',json:true,memberNames:[],opaqueFieldCount:0}},
+  // A page keeps the names of R13 before XML: none.
+  {label:'xml as a page',answer:xml('<r a="1"><b/></r>','text/html;charset=EUC-KR'),shape:{contentType:'text/html',json:false,memberNames:[],opaqueFieldCount:0}},
+ ];
+ for(const c of cases){
+  const run=await probe({roster:c.answer,calls:[call('getUserWorkBookList',{pri_no:ROSTER[0]!})]});
+  expect({label:c.label,code:run.code,calls:run.lms.calls().length,lines:run.lines.length,rosterRows:run.run.rosterRows,rosterShape:run.run.rosterShape})
+   .toEqual({label:c.label,code:'direct_scope_refused',calls:1,lines:1,rosterRows:null,rosterShape:{...c.shape,bytes:await bytesOf(c.answer)}});
+  expect({label:c.label,canaries:canariesIn(JSON.stringify(run.lines))}).toEqual({label:c.label,canaries:[]});
+ }
+ expect(await bytesOf(cases[2]!.answer)).toBe(26);
+ // Through the installed caller: the report's run line holds the names, and no value is in the report or the output.
+ const s=await stage();
+ current=fixtureLms({allowed:allowedOf(committed),answers:defaultAnswers,roster:valued});
+ const run=await runCaller(s,[call('getUserWorkBookList',{pri_no:ROSTER[0]!})]);
+ expect({exitCode:run.exitCode,stderr:run.stderr,lines:run.report.length}).toEqual({exitCode:1,stderr:'direct_scope_refused\n',lines:1});
+ expect(run.report[0]).toMatchObject({run:true,generation:'g1',code:'direct_scope_refused',rosterRows:null,
+  rosterShape:{contentType:'text/xml',json:false,memberNames:['response','result','code','student_list'],opaqueFieldCount:1,bytes:await bytesOf(valued)}});
+ expect(canariesIn(run.stdout+run.stderr+readFileSync(join(run.reportDir,run.reports[0]!),'utf8'))).toEqual([]);
+},120000);
 test('direct_reads_college_key_params_are_filled_from_the_verified_login',async()=>{
  // The caller readings (specs/academy-mcp/direct-reads.md, Interface "Allowlist", Example): the names whose caller value
  // is CommDefine.getUserSchoolKey, out of params.

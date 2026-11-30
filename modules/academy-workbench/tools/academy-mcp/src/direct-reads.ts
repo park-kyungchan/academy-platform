@@ -196,17 +196,68 @@ export function answerShape(body:Uint8Array,contentType:string|null,studentKeyFi
   outOfScopeRows:json&&studentKeyField!==null?outOfScope(parsed,studentKeyField,roster):0,bytes:body.length};
 }
 
-/** R13, Interface "Run line": the shape of a roster answer, for the run line's `rosterShape`: its media type, whether
- * it parsed as JSON, the names of a JSON object's top-level members that R6 lets be written (in answer order) and the
- * count of those it leaves out, and its bytes. */
-export function rosterShapeOf(body:Uint8Array,contentType:string|null):RosterShape{
- let parsed:unknown,json=false;
- try{parsed=JSON.parse(new TextDecoder('utf-8',{fatal:false}).decode(body));json=true;}catch{}
- const memberNames:string[]=[];let opaqueFieldCount=0;
- if(json&&parsed!==null&&typeof parsed==='object'&&!Array.isArray(parsed)){
-  for(const name of Object.keys(parsed as Record<string,unknown>))if(FIELD_NAME.test(name))memberNames.push(name);else opaqueFieldCount++;
+/** The media types whose roster answer is named as XML (Interface "Run line", `rosterShape`). */
+const XML_MEDIA_TYPES=new Set(['text/xml','application/xml']);
+/** The names of an XML answer (Interface "Run line", `rosterShape`): the root element's name, the root's attribute names
+ * in source order, then the names of the root's direct child elements in document order, each once at its first
+ * occurrence; null when the body is not of the subset read here. The subset: optional whitespace and an optional XML
+ * declaration, the root start tag with its attributes, then start, end and empty-element tags inside the root, matched
+ * by depth, with the character data between them skipped and never read, then optional whitespace. A DOCTYPE, a
+ * comment, a CDATA section, a processing instruction or an entity declaration is outside the subset (`<!` or `<?`
+ * after the declaration), so nothing is resolved. No text and no attribute value is returned or kept. */
+function xmlNamesOf(text:string):string[]|null{
+ const ws=/[ \t\r\n]*/y,decl=/<\?xml[ \t\r\n][^<>]*?\?>/y,name=/[^ \t\r\n<>\/=!?"'&;]+/y;
+ const attr=/[ \t\r\n]+([^ \t\r\n<>\/=!?"'&;]+)[ \t\r\n]*=[ \t\r\n]*(?:"[^"<]*"|'[^'<]*')/y,close=/[ \t\r\n]*(\/?)>/y;
+ let at=0;
+ const skip=(re:RegExp)=>{re.lastIndex=at;const m=re.exec(text);if(m)at=re.lastIndex;return m;};
+ skip(ws);
+ if(skip(decl))skip(ws);
+ const names:string[]=[];
+ // One start or empty-element tag at `at` (just after its '<'): its name and its attribute names, whether it is empty.
+ const tag=()=>{
+  const n=skip(name);if(!n)return null;
+  const attrs:string[]=[];
+  for(let a=skip(attr);a;a=skip(attr))attrs.push(a[1]!);
+  const c=skip(close);if(!c)return null;
+  return {name:n[0],attrs,empty:c[1]==='/'};
+ };
+ if(text[at]!=='<')return null;
+ at++;
+ const root=tag();if(!root)return null;
+ names.push(root.name,...root.attrs);
+ const open:string[]=root.empty?[]:[root.name];
+ while(open.length){
+  const lt=text.indexOf('<',at);
+  if(lt<0)return null;
+  at=lt+1;
+  if(text[at]==='/'){
+   at++;
+   const n=skip(name);if(!n||n[0]!==open.at(-1))return null;
+   const c=skip(close);if(!c||c[1]==='/')return null;
+   open.pop();
+   continue;
+  }
+  const child=tag();if(!child)return null;
+  if(open.length===1)names.push(child.name);
+  if(!child.empty)open.push(child.name);
  }
- return {contentType:mediaTypeOf(contentType),json,memberNames,opaqueFieldCount,bytes:body.length};
+ skip(ws);
+ return at===text.length?names:null;
+}
+
+/** R13, Interface "Run line": the shape of a roster answer, for the run line's `rosterShape`: its media type, whether
+ * it parsed as JSON, the names R6 lets be written and the count of the distinct names it leaves out, and its bytes. The
+ * names: of an XML answer (text/xml, application/xml), those of xmlNamesOf; of any other, the top-level members of a
+ * JSON object in answer order; else none. */
+export function rosterShapeOf(body:Uint8Array,contentType:string|null):RosterShape{
+ const text=new TextDecoder('utf-8',{fatal:false}).decode(body),media=mediaTypeOf(contentType);
+ let parsed:unknown,json=false;
+ try{parsed=JSON.parse(text);json=true;}catch{}
+ const memberNames:string[]=[];let opaqueFieldCount=0;
+ const names=XML_MEDIA_TYPES.has(media)?xmlNamesOf(text)??[]
+  :json&&parsed!==null&&typeof parsed==='object'&&!Array.isArray(parsed)?Object.keys(parsed as Record<string,unknown>):[];
+ for(const name of new Set(names))if(FIELD_NAME.test(name))memberNames.push(name);else opaqueFieldCount++;
+ return {contentType:media,json,memberNames,opaqueFieldCount,bytes:body.length};
 }
 /** R13, Interface "Run line": the rows of the roster answer's `student_list` array; null when it has no such array. */
 export function rosterRowsOf(answer:unknown):number|null{
