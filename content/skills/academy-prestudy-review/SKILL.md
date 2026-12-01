@@ -48,7 +48,7 @@ Before reading the AI report, build the whole minor unit's thought-action tree f
 6. `A` observable thought-actions, each with one verb: Recognize, Distinguish, Check Applicability, Translate, Justify, Verify;
 7. `Q` neutral diagnostic questions, each aimed at an `A` or `M` item.
 
-The blueprint of the layers and the rules for splitting and stopping a node are in `/home/palantirkc/work/edu-lessons/math-pedagogy-research/` (`02-thought-action-tree-blueprint.md`, and section 3 of `01-cognitive-frameworks.md`). If several students share the same book, edition and unit, build one tree and put each student's evidence under it.
+The blueprint of the layers and the rules for splitting and stopping a node are in `/root/workspace/work/edu-lessons/math-pedagogy-research/` (`02-thought-action-tree-blueprint.md`, and section 3 of `01-cognitive-frameworks.md`). If several students share the same book, edition and unit, build one tree and put each student's evidence under it.
 
 ## 5. Map the report to the tree
 

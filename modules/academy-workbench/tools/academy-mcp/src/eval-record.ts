@@ -177,7 +177,7 @@ export function recordRefusal(code:string){
 }
 
 /** The real edu-lessons tree that R12 (i) reads, outside any eval mount namespace. */
-export const realEduLessons='/home/palantirkc/work/edu-lessons';
+export const realEduLessons='/root/workspace/work/edu-lessons';
 /** The Asia/Seoul calendar (UTC+9, no daylight saving time) of an epoch millisecond. */
 export function seoulTime(now:number){
  const t=new Date(now+9*3600*1000);

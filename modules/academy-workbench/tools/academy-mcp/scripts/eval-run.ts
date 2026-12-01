@@ -30,7 +30,7 @@ const plainObject=(value:unknown):value is Record<string,unknown>=>!!value&&type
 export const patterns:readonly string[]=['short_command','read_request','field_dictation','interview_request','unit_order_history',
  'dailytest_just_entered','item_label_lookup','completion_judgment'];
 /** Interface "Isolation" route 4: the path the skills name, at which the disposable edu-lessons copy is bind-mounted. */
-export const namespaceEduLessons='/home/palantirkc/work/edu-lessons';
+export const namespaceEduLessons='/root/workspace/work/edu-lessons';
 /** The name of the only MCP server of a run; its tools reach the model as `mcp__academy_operations__<tool>`. */
 export const serverName='academy_operations';
 /** Interface "Session": the skills of the release under test that reach the run as the copy's `.claude/skills/`. */
@@ -592,7 +592,7 @@ async function main(argv:string[]){
  const tools=await replayTools(suite,env);
  const memoryBin=o.memoryBin??Bun.which('edu-academy-memory',{PATH:process.env.PATH??''})??'/usr/local/bin/edu-academy-memory';
  const isolateBin=o.isolateBin??Bun.which('unshare',{PATH:process.env.PATH??''})??'/usr/bin/unshare';
- const tmpfsDirs=[...new Set(['/etc/education-platform',join(homedir(),'.ssh'),'/root/.ssh','/home/palantirkc/.ssh'])].filter(d=>existsSync(d));
+ const tmpfsDirs=[...new Set(['/etc/education-platform',join(homedir(),'.ssh'),'/root/.ssh','/root/workspace/.ssh'])].filter(d=>existsSync(d));
 
  // The disposable copies live under a private directory outside any work tree, removed task by task and at the end.
  const workRoot=mkdtempSync(join(tmpdir(),'academy-eval-run-'));
