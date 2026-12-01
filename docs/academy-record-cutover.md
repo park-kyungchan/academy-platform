@@ -22,7 +22,19 @@ The synthetic backend stays on the file form. The example
 
 Erasure removes the whole store, its bodies and its sibling ledger together,
 and accounts for backups. Deleting one student cannot erase its identifier:
-it remains in observations, the action log, `edits.jsonl` and backups.
+it remains in observations, the action log, `edits.jsonl`, `refusals.jsonl`
+and backups.
+
+Beside `academy.sqlite` and `edits.jsonl`, the engine keeps `refusals.jsonl`
+(mode 0600, appended under `refusals.jsonl.lock`): one line per refused
+mutation once its action type is known, holding the request's parameters
+and `request_id`. The ledger meets such refusals in normal use
+(`request_id_reused`, `submission_criteria`), so the file holds student,
+lesson and course identifiers and execution keys with their text digests.
+Nothing rotates or trims it, and `ont backup` does not copy it: erasure
+removes it with the sibling directory. The actor of every action-log row,
+`edits.jsonl` line and refusal line names the process's uid and the
+host's node name.
 
 For execution, outcome and reconciliation on the engine form, the complete
 serialized body wrapper (kind, id and record) is bounded at 65,536 bytes.
