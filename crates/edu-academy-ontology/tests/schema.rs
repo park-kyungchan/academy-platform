@@ -77,6 +77,7 @@ fn apply(
         &ApplyActionRequest {
             op: None,
             action_type: action.into(),
+            domain: None,
             parameters: params,
             agent: None,
             session: None,

@@ -167,6 +167,7 @@ impl EngineLedger {
             &ApplyActionRequest {
                 op: None,
                 action_type: action.into(),
+                domain: None,
                 parameters,
                 agent: None,
                 session: None,
