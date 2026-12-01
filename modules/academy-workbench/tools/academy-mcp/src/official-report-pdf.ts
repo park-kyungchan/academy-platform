@@ -222,9 +222,10 @@ export class OfficialReportPdfService {
     const scope=input.params!.scope!;
     const base={reportType:'cism' as const,scope,academyWrites:0,parentSends:0,automaticRetryAllowed:false,
       execution:'read_only_lms_pc_executor' as const,sourceContentIsUntrustedData:true};
-    if(!this.executor)return {...base,status:'unavailable' as const,reasonCode:'pc_executor_not_configured'};
-    if(scope==='month')return {...base,month:input.params!.month!,status:'unavailable' as const,reasonCode:'cism_month_unavailable'};
-    if(!this.backend)return {...base,status:'unavailable' as const,reasonCode:'official_report_backend_not_configured'};
+    // Constant codes keep the month answer out of the other two in the inferred type, which would drop its `month`.
+    if(!this.executor)return {...base,status:'unavailable' as const,reasonCode:'pc_executor_not_configured' as const};
+    if(scope==='month')return {...base,month:input.params!.month!,status:'unavailable' as const,reasonCode:'cism_month_unavailable' as const};
+    if(!this.backend)return {...base,status:'unavailable' as const,reasonCode:'official_report_backend_not_configured' as const};
     try{
       const root=await qualifiedOutputRoot(this.outputRoot);
       if(input.outputPath!==undefined)await officialReportPath(root,input.outputPath,'cism',null,this.now());

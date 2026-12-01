@@ -786,7 +786,7 @@ describe('lms-reads: view test_results lists the keys of the batch reports',()=>
       expect((await x.schedule.get({...FA_INPUT,family}) as any).status).toBe('observed');
       expect(d.sent[0]!.url).toBe(`${TP}?p_process=UserBySearchTestResult&ass_no=${assNo}`);
       expect(new URLSearchParams(d.sent[0]!.body).get(flag)).toBe(assNo);
-      expect(new URLSearchParams(d.sent[0]!.body).get('check_fa_test')).toBe(flag==='check_fa_test'?assNo:null);
+      expect(new URLSearchParams(d.sent[0]!.body).get('check_fa_test')).toBe(null);
     }
     // A name that is not the launch's own pair is resolved by the name search first, before the search of the page.
     const g=wire(capture(ATTEMPTS).pages,WIRE_STUDENT);

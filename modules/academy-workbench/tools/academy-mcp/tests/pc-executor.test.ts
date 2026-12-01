@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {PC_REPORT_TYPES,PcExecutorError,cp949JsonText,decodeCp949,encodeCp949,pcExecutorConfiguration,pcReportExecutor,pdfProducer,processStartTime,reportInfoText,
-  type PcExecutorOptions} from '../src/pc-executor.ts';
+  type PcCleanup,type PcExecutorOptions} from '../src/pc-executor.ts';
 import {sshOptionArgv} from '../src/ssh-argv.ts';
 
 // src/pc-executor.ts (specs/academy-mcp/pc-executor.md) against fake ssh and scp programs that keep an invented
@@ -249,7 +249,7 @@ describe('one call',()=>{
   test('pc_executor_refuses_bad_results_and_deletes_only_a_qualified_new_pdf',async()=>{
     const pdf=(name:string,extra:Record<string,unknown>={})=>({result:'ok',pdf_list:[{pdf_type:'report',pdf_file:name,pri_no:0,page_cnt:3,...extra}]});
     const N='20261128123456789.pdf',OLD='20261127000000001.pdf';
-    const cases:[string,Scenario,Record<string,string>,string,string,string[]][]=[
+    const cases:[string,Scenario,Record<string,string>,string,PcCleanup,string[]][]=[
       ['result not ok',{result:{...pdf(N),result:'fail'},made:[{name:N,content:HARU}]},{},'pc_executor_failed','done',[]],
       ['page count 0',{result:pdf(N,{page_cnt:0}),made:[{name:N,content:HARU}]},{},'pc_executor_failed','done',[]],
       ['page count text',{result:pdf(N,{page_cnt:'8'}),made:[{name:N,content:HARU}]},{},'pc_executor_failed','done',[]],

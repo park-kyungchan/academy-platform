@@ -141,7 +141,7 @@ test('direct_reads_r1_an_entry_names_its_decompiled_caller',()=>{
   const e=entries.find(x=>x.servlet===servlet&&x.name===name)!;
   for(const locator of callers!.split(', '))expect({name,has:e.caller.includes(locator)}).toEqual({name,has:true});
   expect(e.caller).toContain('com.otwoline.ganga 7.7');
-  expect({via:e.via,nameParam:e.nameParam,method:e.method,contentType:e.contentType,confirmed:e.confirmed}).toEqual({via:'MobileRedirectServlet',nameParam:'reqCmd',method:method,contentType:'application/json',confirmed:null});
+  expect({via:e.via,nameParam:e.nameParam,method:e.method as string,contentType:e.contentType,confirmed:e.confirmed}).toEqual({via:'MobileRedirectServlet',nameParam:'reqCmd',method:method,contentType:'application/json',confirmed:null});
   const listed=params!.match(/[a-z][a-z_]*/g)!.filter(t=>!['selection','and'].includes(t)).sort();
   expect({name,params:[...e.params,...e.teacherKeyParams,...e.collegeKeyParams].sort()}).toEqual({name,params:listed});
  }
