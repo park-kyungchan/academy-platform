@@ -709,9 +709,10 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "ont"
 version = "0.1.0"
-source = "git+https://github.com/park-kyungchan/ontology-platform?rev=c8b5767bebcc622a31535e8cc9ada47bcae8fbef#c8b5767bebcc622a31535e8cc9ada47bcae8fbef"
+source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=9b733d600250a02affac656618b32dae724cf1f0#9b733d600250a02affac656618b32dae724cf1f0"
 dependencies = [
  "ont-core",
+ "ont-gen",
  "ont-store",
  "rustix",
  "serde",
@@ -722,7 +723,7 @@ dependencies = [
 [[package]]
 name = "ont-core"
 version = "0.1.0"
-source = "git+https://github.com/park-kyungchan/ontology-platform?rev=c8b5767bebcc622a31535e8cc9ada47bcae8fbef#c8b5767bebcc622a31535e8cc9ada47bcae8fbef"
+source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=9b733d600250a02affac656618b32dae724cf1f0#9b733d600250a02affac656618b32dae724cf1f0"
 dependencies = [
  "regex-lite",
  "serde",
@@ -732,9 +733,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ont-gen"
+version = "0.1.0"
+source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=9b733d600250a02affac656618b32dae724cf1f0#9b733d600250a02affac656618b32dae724cf1f0"
+dependencies = [
+ "ont-core",
+ "serde_json",
+]
+
+[[package]]
 name = "ont-store"
 version = "0.1.0"
-source = "git+https://github.com/park-kyungchan/ontology-platform?rev=c8b5767bebcc622a31535e8cc9ada47bcae8fbef#c8b5767bebcc622a31535e8cc9ada47bcae8fbef"
+source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=9b733d600250a02affac656618b32dae724cf1f0#9b733d600250a02affac656618b32dae724cf1f0"
 dependencies = [
  "ont-core",
  "rusqlite",
