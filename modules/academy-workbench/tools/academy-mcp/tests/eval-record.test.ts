@@ -344,7 +344,7 @@ describe('the recording driver',()=>{
  },120000);
 
  test('eval_record_lesson_window_reads_the_day_file_status_and_the_seoul_clock',async()=>{
-  expect(realEduLessons).toBe('/home/palantirkc/work/edu-lessons');
+  expect(realEduLessons).toBe('/root/workspace/work/edu-lessons');
   expect(readFileSync(recordScript,'utf8')).toContain('const roots=[o.eduLessons,realEduLessons];');
   // Seoul is UTC+9: Friday 2040-01-06 13:00 to 22:30 refuses; Saturday never does with no day file.
   const at=(iso:string)=>lessonWindowRefuses(Date.parse(iso),[join(S,'no-tree')]);

@@ -295,7 +295,7 @@ describe('the eval runner',()=>{
   const entry=(file_path:string,memory_type:string)=>JSON.stringify({file_path,memory_type})+'\n';
   expect(instructionsBreakIsolation(entry(namespaceEduLessons+'/CLAUDE.md','Project')+entry(copy+'/CLAUDE.md','Project')+entry(copy+'/days/x/CLAUDE.md','Project'),copy)).toBe(false);
   for(const bad of [entry('/etc/claude-code/CLAUDE.md','Managed'),entry('/root/.agents/AGENTS.md','User'),entry(namespaceEduLessons+'/CLAUDE.md','User'),
-   entry('/home/palantirkc/work/CLAUDE.md','Project'),entry(namespaceEduLessons+'-other/CLAUDE.md','Project'),'not json\n'])
+   entry('/root/workspace/work/CLAUDE.md','Project'),entry(namespaceEduLessons+'-other/CLAUDE.md','Project'),'not json\n'])
    expect({bad,breaks:instructionsBreakIsolation(bad,copy)}).toEqual({bad,breaks:true});
 
   // Before a task: a failed unshare, a failed bind mount or a missing tmpfs refuses every task; no session starts.
