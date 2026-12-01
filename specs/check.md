@@ -12,14 +12,14 @@ runs the same steps on the host and in CI: no step depends on `CI`.
 ## Requirements
 
 - R1: When `./check` is run with no argument or with `all`, it shall run every part: the
-  typescript part first, then the rust part; with `all` the rust part's Cargo steps cover the whole
+  typescript part first, then the python part (R16), then the rust part; with `all` the rust part's Cargo steps cover the whole
   workspace, with no argument the default members (which equal the workspace members). (no test
   yet; observed by the CI job `rust`, which runs `./check`)
 - R2: When `./check rust` is run, it shall run, in this order: `cargo fmt --check`,
-  `cargo clippy -D warnings`, the offline teacher harness, the privacy scan I6
-  (specs/academy-mcp/pc-paper-executor.md#R18), the academy-mcp install-script test, `cargo build`
-  and `cargo test`, over the default members. The academy-mcp tests are not a step of the rust part:
-  they run in the typescript part (R12). (no test yet)
+  `cargo clippy -D warnings`, the privacy scan I6 (specs/academy-mcp/pc-paper-executor.md#R18), the
+  academy-mcp install-script test, `cargo build` and `cargo test`, over the default members. The
+  academy-mcp tests are not a step of the rust part: they run in the typescript part (R12); nor is
+  the offline teacher harness: it runs in the python part (R17). (no test yet)
 - R3: When `./check typescript` is run, it shall run the typescript part only, without the host's
   build lock, the disk floor or a fixture directory. (no test yet; observed by the stage check of
   a TypeScript unit)
@@ -44,9 +44,9 @@ runs the same steps on the host and in CI: no step depends on `CI`.
   `bun_missing@check:<line>` on standard error. (no test yet)
 - R10: When every part the mode runs has passed, `./check` shall print `check: ok` as its last line
   and end with status 0. (no test yet)
-- R11: If `./check` is given an argument other than `all`, `rust` or `typescript`, or more than one
-  argument, it shall print `usage: ./check [all|rust|typescript]` on standard error and end with
-  status 2. (no test yet)
+- R11: If `./check` is given an argument other than `all`, `rust`, `typescript` or `python`, or more
+  than one argument, it shall print `usage: ./check [all|rust|typescript|python]` on standard error
+  and end with status 2. (no test yet)
 - R12: When the projects have compiled, the typescript part shall run `bun test --no-install` once
   per package that holds test files outside `imported/`, in the package's directory, over exactly
   that package's test files less the quarantined ones (R13), and print, per package, the line
@@ -69,22 +69,47 @@ runs the same steps on the host and in CI: no step depends on `CI`.
 - R15: While the tests run, a package missing from a package's `node_modules` shall fail the test
   file that imports it with bun's message naming it; bun does not install it (`--no-install`). (no
   test yet)
+- R16: When `./check python` is run, it shall run the python part only, without the host's build
+  lock, the disk floor or a fixture directory. (no test yet; observed by the stage check of a unit
+  that touches Python)
+- R17: When the python part runs, it shall run `python3 -B -m unittest discover -s <dir>` from the
+  root of the repository for every directory that holds a file `test_*.py` outside `imported/`,
+  `migration/`, `target/`, `node_modules/` and hidden directories (today
+  `crates/edu-academy-teacher/harness`, `evals/lesson/tests` and
+  `modules/academy-workbench/tools/academy-mcp/tests`), and print, per directory, the line
+  `check: python <dir>: ok` or `check: python <dir>: exit <n>`, with the command's output on standard
+  error when it fails. (no test yet; observed by the stage check of a unit that touches Python)
+- R18: When the python part finds a file `test_*.py` under `migration/`, it shall not run it and
+  shall print, once per directory that holds one, `check: python <dir>: skipped (<reason>)`, the
+  reason naming docs/fixture-ownership.md (Historical reproduction and recovery): the directory is a
+  historical reproduction tool, run only from its original revision in an isolated recovery
+  checkout, and its frozen pins are never edited. (no test yet)
+- R19: When the python part finds a file `test_*.py` under `imported/`, it shall not run it and
+  shall print the one line `check: python imported: skipped (<reason>)`, the reason naming the
+  repository's rule that `imported/` is never built or tested (AGENTS.md, imported/README.md). No
+  other directory of the python part is skipped. (no test yet)
+- R20: If any directory of the python part fails, `./check` shall print every directory's line and
+  every skip line, then `check: python: failed`, and end with status 1 before the rust part. (no
+  test yet)
+- R21: If `python3` is not on `PATH` when the python part runs, `./check` shall end non-zero with
+  `python_missing@check:<line>` on standard error. (no test yet)
 
 
 ## Interface
 
-- Forms: `./check`, `./check all`, `./check rust`, `./check typescript`; callable from any
-  directory or as `bash <path>`. A later part (python) adds its own mode and joins every part.
+- Forms: `./check`, `./check all`, `./check rust`, `./check typescript`, `./check python`; callable
+  from any directory or as `bash <path>`.
 - Lines on standard output: `check: bun install <dir>: ok|exit <n>`, `check: tsc <path>: ok|exit <n>`,
   `check: tsc <path>: skipped (<reason>)`, `check: bun test <package dir>: ok|exit <n>`,
-  `check: quarantined <package dir>/<file>: <name> (<finding key>)`, `check: ok`. `<dir>`, `<path>`
-  and `<package dir>` are relative to the root of the repository; the root itself is `.`.
+  `check: quarantined <package dir>/<file>: <name> (<finding key>)`,
+  `check: python <dir>: ok|exit <n>`, `check: python <dir>: skipped (<reason>)`, `check: ok`.
+  `<dir>`, `<path>` and `<package dir>` are relative to the root of the repository; the root itself is `.`.
 - The quarantine list: the array `bun_test_quarantine` in `check`, one entry
   `<package dir>|<file>|<describe names>|<title or *>|<finding key>` per test or whole file.
 - Environment: `BUN_INSTALL_CACHE_DIR` (R5); `CI` (the fixture parent of the rust part only),
   `CHECK_FIXTURE_BASE`, `HOST_CARGO_LOCK`, `CHECK_I6_ROOTS`, `CHECK_STUDYQ_ROSTER` as the header of
   `check` states.
-- Exit status: 0 on success, 1 when the typescript part fails, 2 on a usage error, 3 under the disk
+- Exit status: 0 on success, 1 when the typescript or the python part fails, 2 on a usage error, 3 under the disk
   floor, 5 when I6 fails; a failing rust step ends with that step's status.
 - Test file: none yet; the stage check of a unit observes the lines.
 
@@ -94,7 +119,8 @@ runs the same steps on the host and in CI: no step depends on `CI`.
   unchanged.
 - The lifecycle scripts of the packages do not run: the one script of the repository's own
   packages installs a directory whose lock already has its own line.
-- Nothing under `imported/` is installed or compiled; no line is printed for a lock there.
+- Nothing under `imported/` is installed, compiled or tested; no line is printed for a lock there.
+- No Python tool under `migration/` runs, and no file under `migration/` or `imported/` changes.
 - The check does not fill or change the package cache, and does not decide which CI job runs which
   mode.
 
