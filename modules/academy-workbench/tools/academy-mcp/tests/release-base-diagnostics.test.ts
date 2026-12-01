@@ -1,5 +1,6 @@
 import {expect,test} from 'bun:test';
 import {chmod,chown,mkdir,mkdtemp,readFile,readdir,rename,symlink,writeFile} from 'node:fs/promises';
+import {chownSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Client} from '@modelcontextprotocol/client';
@@ -12,6 +13,14 @@ import {createPackagedFixture} from './release-graph-fixture.ts';
 // nobody can execute (a project-private runtime under a 0750 home is not, so those hosts skip them; CI runs them).
 const nobodyRuns=process.getuid?.()===0&&!!Bun.which('runuser')&&!!Bun.which('chown')
   &&Bun.spawnSync(['runuser','-u','nobody','--',process.execPath,'--version'],{stdout:'ignore',stderr:'ignore'}).exitCode===0;
+
+// The owner cases give a directory to uid 2000; they need root that may give a file to that uid (a user namespace that
+// maps root alone refuses it with EINVAL, so such hosts skip them as a nonroot host does).
+const rootGivesAway=(()=>{
+  if(process.getuid?.()!==0)return false;
+  const probe=mkdtempSync(join(tmpdir(),'academy-chown-probe-'));
+  try{chownSync(probe,2000,2000);return true;}catch{return false;}finally{rmSync(probe,{recursive:true,force:true});}
+})();
 
 async function failure(base:string){
   try{await loadRuntimeRelease(base);throw Error('expected_failure');}
@@ -33,7 +42,7 @@ test('release base reports finite reasons without leaking paths or changing the 
   }
 });
 
-test.skipIf(process.getuid?.()!==0)('release base reports an owner mismatch without revealing uid values',async()=>{
+test.skipIf(!rootGivesAway)('release base reports an owner mismatch without revealing uid values',async()=>{
   const base=await mkdtemp(join(tmpdir(),'PRIVATE_OWNER_CANARY-'));
   await chown(base,2000,2000);
   try{
@@ -69,14 +78,14 @@ test('packaged MCP response preserves the failure contract and adds the safe rea
     expect(missingStderr).not.toContain(missing);
     expect(missingStderr).not.toContain('PRIVATE_MISSING_PATH_CANARY');
     await chmod(f.base,0o700);
-    if(process.getuid?.()===0){
+    if(rootGivesAway){
       await chown(f.base,2000,2000);
       const ownerResult=await f.client.callTool({name:'academy_runtime_identity',arguments:{}});
       expect(ownerResult.structuredContent).toMatchObject({status:'blocked',code:'release_base_unqualified',failure:{reason:'owner_mismatch',automaticRetryAllowed:false}});
       expect(JSON.stringify(ownerResult)).not.toContain(f.base);
       expect(JSON.stringify(ownerResult)).not.toContain('2000');
     }
-  }finally{if(process.getuid?.()===0)await chown(f.base,0,0);await chmod(f.base,0o700);await f.client.close();await f.transport.close();}
+  }finally{if(rootGivesAway)await chown(f.base,0,0);await chmod(f.base,0o700);await f.client.close();await f.transport.close();}
 },60000);
 
 test.skipIf(!nobodyRuns)('nonroot owner mismatch returns a bounded failure before attempting a receipt',async()=>{

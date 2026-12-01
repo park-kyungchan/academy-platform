@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { botDevelopmentContract, syntheticBotRequest, parseBotRequest } from '../../docs/bot-development-contract';
 import { decideBotDevelopment, runBotGovernanceCli } from '../../harness/bot_governance';
 
 const now = Date.parse('2026-10-06T03:00:00Z');
+// The CLI's path is relative to the package root, so its process runs there whatever directory runs the test.
+const packageRoot = join(import.meta.dirname, '../..');
 const request = () => structuredClone(syntheticBotRequest);
 const decide = (change: (r: ReturnType<typeof request>) => void = () => {}) => {
   const r = request(); change(r); return decideBotDevelopment(r, now);
@@ -530,16 +533,16 @@ describe('advisory Bot development decision boundary', () => {
     }
   });
   test('actual oversized streaming ingress preserves every explicit unauthenticated result boundary', () => {
-    const result=Bun.spawnSync(['bun','--no-env-file','run','harness/bot_governance.ts','decide','--stdin'],{stdin:Buffer.from('synthetic-sensitive-marker'+'x'.repeat(65537))});
+    const result=Bun.spawnSync(['bun','--no-env-file','run','harness/bot_governance.ts','decide','--stdin'],{cwd:packageRoot,stdin:Buffer.from('synthetic-sensitive-marker'+'x'.repeat(65537))});
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout.toString())).toMatchObject({permissionGranted:false,nativeEvidenceVerified:false,executesEffects:false,error:'cli:input_too_large'});
     expect(result.stdout.toString()).not.toContain('synthetic-sensitive-marker');
   });
   test('process CLI readback has advisory exit code, not authorization success', () => {
-    const child = Bun.spawnSync(['bun', 'run', 'harness/bot_governance.ts', 'example']);
+    const child = Bun.spawnSync(['bun', 'run', 'harness/bot_governance.ts', 'example'], { cwd: packageRoot });
     expect(child.exitCode).toBe(0);
     const fixture = JSON.parse(child.stdout.toString());
-    const result = Bun.spawnSync(['bun', 'run', 'harness/bot_governance.ts', 'decide', '--stdin'], { stdin: Buffer.from(JSON.stringify(fixture)) });
+    const result = Bun.spawnSync(['bun', 'run', 'harness/bot_governance.ts', 'decide', '--stdin'], { cwd: packageRoot, stdin: Buffer.from(JSON.stringify(fixture)) });
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout.toString()).permissionGranted).toBe(false);
   });

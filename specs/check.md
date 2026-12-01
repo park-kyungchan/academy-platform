@@ -4,9 +4,10 @@
 
 `./check` at the root of the repository is its one check: an agent runs it before a push, the
 stage check of a unit runs it (or one part of it), and the CI job `rust` runs it unchanged. This
-contract states its modes, the parts each mode runs, the lines it prints, the skips it allows and
-how the TypeScript part uses a package cache. Callers rely on the lines to tell which lock or
-project failed, and on the exit status to gate a push or a merge.
+contract states its modes, the parts each mode runs, the lines it prints, the skips and quarantined
+tests it allows and how the TypeScript part uses a package cache. Callers rely on the lines to tell
+which lock, project or package failed, and on the exit status to gate a push or a merge. The check
+runs the same steps on the host and in CI: no step depends on `CI`.
 
 ## Requirements
 
@@ -14,11 +15,11 @@ project failed, and on the exit status to gate a push or a merge.
   typescript part first, then the rust part; with `all` the rust part's Cargo steps cover the whole
   workspace, with no argument the default members (which equal the workspace members). (no test
   yet; observed by the CI job `rust`, which runs `./check`)
-- R2: When `./check rust` is run, it shall run the steps the rust part had before the modes existed,
-  in this order: `cargo fmt --check`, `cargo clippy -D warnings`, the offline teacher harness, the
-  privacy scan I6 (specs/academy-mcp/pc-paper-executor.md#R18), the academy-mcp install-script
-  test, the academy-mcp `bun test` step (in CI, or with `CHECK_BUN=1`), `cargo build` and
-  `cargo test`, over the default members. (no test yet)
+- R2: When `./check rust` is run, it shall run, in this order: `cargo fmt --check`,
+  `cargo clippy -D warnings`, the offline teacher harness, the privacy scan I6
+  (specs/academy-mcp/pc-paper-executor.md#R18), the academy-mcp install-script test, `cargo build`
+  and `cargo test`, over the default members. The academy-mcp tests are not a step of the rust part:
+  they run in the typescript part (R12). (no test yet)
 - R3: When `./check typescript` is run, it shall run the typescript part only, without the host's
   build lock, the disk floor or a fixture directory. (no test yet; observed by the stage check of
   a TypeScript unit)
@@ -46,27 +47,78 @@ project failed, and on the exit status to gate a push or a merge.
 - R11: If `./check` is given an argument other than `all`, `rust` or `typescript`, or more than one
   argument, it shall print `usage: ./check [all|rust|typescript]` on standard error and end with
   status 2. (no test yet)
+- R12: When the projects have compiled, the typescript part shall run `bun test --no-install` once
+  per package that holds test files outside `imported/`, in the package's directory, over exactly
+  that package's test files less the quarantined ones (R13), and print, per package, the line
+  `check: bun test <package dir>: ok` or `check: bun test <package dir>: exit <n>`, with bun's output
+  on standard error when it fails. A test file is a file bun names a test (`*.test.*`, `*_test.*`,
+  `*.spec.*`, `*_spec.*` with a JavaScript or TypeScript extension) outside `imported/`, `target/`,
+  `node_modules/` and hidden directories; its package is the outermost directory below the root
+  that holds a `package.json`, else the root (`.`). So each test file runs once, in one package, on
+  the host and in CI alike. (no test yet; observed by the stage check of a TypeScript unit)
+- R13: Where a test is quarantined, `./check` shall name it in its list `bun_test_quarantine` with
+  its package, its file, its describe names and title (or `*` for the whole file) and the key of
+  its finding in the section Quarantine below; it shall not run that test, and shall print
+  `check: quarantined <package dir>/<file>: <full test name, or "the whole file"> (<finding key>)`.
+  A test is quarantined only when it fails on the host or in CI for a reason that no fix of its code
+  or setup within the repository's rules removes, and never deleted. (no test yet)
+- R14: If an entry of `bun_test_quarantine` names a file its package no longer holds, a title that
+  no longer stands in that file, or a package that holds no test files, the typescript part shall
+  fail with `quarantine_stale@check: <what> (<finding key>): <reason>` on standard error. (no test
+  yet)
+- R15: While the tests run, a package missing from a package's `node_modules` shall fail the test
+  file that imports it with bun's message naming it; bun does not install it (`--no-install`). (no
+  test yet)
+
 
 ## Interface
 
 - Forms: `./check`, `./check all`, `./check rust`, `./check typescript`; callable from any
   directory or as `bash <path>`. A later part (python) adds its own mode and joins every part.
 - Lines on standard output: `check: bun install <dir>: ok|exit <n>`, `check: tsc <path>: ok|exit <n>`,
-  `check: tsc <path>: skipped (<reason>)`, `check: ok`. `<dir>` and `<path>` are relative to the
-  root of the repository; the root's own lock is `.`.
-- Environment: `BUN_INSTALL_CACHE_DIR` (R5); `CI`, `CHECK_BUN`, `CHECK_FIXTURE_BASE`,
-  `HOST_CARGO_LOCK`, `CHECK_I6_ROOTS`, `CHECK_STUDYQ_ROSTER` as the header of `check` states.
+  `check: tsc <path>: skipped (<reason>)`, `check: bun test <package dir>: ok|exit <n>`,
+  `check: quarantined <package dir>/<file>: <name> (<finding key>)`, `check: ok`. `<dir>`, `<path>`
+  and `<package dir>` are relative to the root of the repository; the root itself is `.`.
+- The quarantine list: the array `bun_test_quarantine` in `check`, one entry
+  `<package dir>|<file>|<describe names>|<title or *>|<finding key>` per test or whole file.
+- Environment: `BUN_INSTALL_CACHE_DIR` (R5); `CI` (the fixture parent of the rust part only),
+  `CHECK_FIXTURE_BASE`, `HOST_CARGO_LOCK`, `CHECK_I6_ROOTS`, `CHECK_STUDYQ_ROSTER` as the header of
+  `check` states.
 - Exit status: 0 on success, 1 when the typescript part fails, 2 on a usage error, 3 under the disk
-  floor, 4 when bun is missing for the rust part's `bun test` step, 5 when I6 fails; a failing
-  rust step ends with that step's status.
+  floor, 5 when I6 fails; a failing rust step ends with that step's status.
 - Test file: none yet; the stage check of a unit observes the lines.
 
 ## Not included
 
-- The rust part's `bun test` step is unchanged here; which tests it runs and where is not part of
-  this contract.
+- Which CI job runs `./check` and with which runner is not part of this contract; CI runs it
+  unchanged.
 - The lifecycle scripts of the packages do not run: the one script of the repository's own
   packages installs a directory whose lock already has its own line.
 - Nothing under `imported/` is installed or compiled; no line is printed for a lock there.
 - The check does not fill or change the package cache, and does not decide which CI job runs which
   mode.
+
+## Quarantine
+
+Each finding below is the reason one entry of `bun_test_quarantine` does not run. It is closed by the
+change that makes the test pass, which removes the entry in the same pull request.
+
+- check-F1: `apps/academy/dc-gang-a/docs/textbook-sample-schema.test.ts` (whole file) imports
+  `textbook-sample-manifest.json` and `textbook-sample-catalog.json`, which the repository holds only
+  under `imported/dc-gang-a/docs/`. No test may read `imported/`, and no file may be copied from it
+  (AGENTS.md, Imported), so the file cannot load. Closed when the Rust migration decides what of
+  `imported/` survives and the two records get an owned place, or the test is retired with them.
+- check-F2: `apps/academy/dc-gang-a/tests/lms/academyFollowupComposition.test.ts`, the test
+  `MCP C2: strict unknown/foreign/principal/date/query inputs stop before authentication or source
+  reads`, asserts `native_metadata_scope_refused` for a foreign student and a foreign lesson date.
+  The Academy server removed the student-list and date-window gates on purpose (commit 1a038a6c;
+  its tests `read-gates-removed` and `metadata-composition`): a student outside the launch now
+  refuses with `native_student_name_unresolved`, and a date outside the old window is read. The test states the old
+  contract; changing its asserted values or restoring the gates is a decision about the installed
+  server, not about the check.
+- check-F3: `modules/academy-workbench/context/academy-inquiry/context.test.ts` (whole file) builds
+  its validator from a checkout of agent-platform at the commit pinned in
+  `modules/academy-workbench/harness/agent-platform.lock.json`, found at `AGENT_PLATFORM_ROOT` or
+  `.harness-deps/agent-platform`. Neither the repository nor the check provides that checkout, and
+  the check fetches nothing, so the file's `beforeAll` fails. Closed when the module vendors the
+  pinned files as a fixture or the context is retired.
