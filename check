@@ -6,26 +6,26 @@
 #   ./check all         every part: typescript, then rust over the whole workspace; the default
 #                       members equal the workspace members, so it does what ./check does
 #   ./check rust        format, clippy, offline teacher harness, i6, academy-mcp install scripts,
-#                       bun test (academy-mcp), build, tests: the default members
+#                       build, tests: the default members
 #   ./check typescript  `bun install --frozen-lockfile --ignore-scripts` in the directory of every
 #                       bun.lock outside imported/ (with `--offline` when BUN_INSTALL_CACHE_DIR is
 #                       set, so a package missing from that cache fails the install by its name),
 #                       then `tsc --noEmit -p` for every tsconfig*.json outside imported/ with the
-#                       repository's pinned TypeScript (the root package.json's); one line per lock
-#                       and per project, and a non-zero end when any of them fails. It needs bun and
-#                       neither the build lock nor a fixture directory.
+#                       repository's pinned TypeScript (the root package.json's), then `bun test` once
+#                       per package that holds test files outside imported/ (the outermost directory
+#                       below the root with a package.json, else the root), over exactly its test
+#                       files, so each file runs once, less the quarantine list below; one line per
+#                       lock, per project and per package, and a non-zero end when any of them fails.
+#                       It needs bun and neither the build lock nor a fixture directory.
 # The step `i6` runs everywhere: it scans specs/ and the sources of the Academy server
 # (modules/academy-workbench/tools/academy-mcp/src, apps/academy/dc-gang-a/src) for secret values
 # (privacy check I6, specs/academy-mcp/pc-paper-executor.md R18; with CHECK_STUDYQ_ROSTER=<file of
 # names, one per line> it also scans for those names and prints file names only).
 # CHECK_I6_ROOTS=<dir>[:<dir>...] makes `check` run only `i6` over those directories (used by the
 # tests of the scan).
-# The step `bun test (academy-mcp)` runs in CI (CI=true), and outside CI only when CHECK_BUN=1;
-# otherwise it prints one skip line and goes on, so CI stays the gate for the module's tests.
-# Where it runs it needs bun (CI installs 1.4.3 before this file; a missing bun fails with
-# bun_missing); it runs
-# `bun install --frozen-lockfile` (its postinstall also installs apps/academy/dc-gang-a) and
-# `bun test tests` in modules/academy-workbench/tools/academy-mcp.
+# The tests of the Academy server (modules/academy-workbench/tools/academy-mcp) run in the typescript
+# part, with the package modules/academy-workbench, the same on the host and in CI (CI installs bun
+# 1.4.3 before this file; a missing bun fails with bun_missing).
 # Outside CI, on the host that has the build lock, it takes that lock (one Cargo
 # build at a time on the host) and refuses to build under 10,240 MiB free. It
 # makes its own fixture parent: a fresh mode-0700 directory under CHECK_FIXTURE_BASE
@@ -86,6 +86,73 @@ if [ -n "${CHECK_I6_ROOTS:-}" ]; then
   exit 0
 fi
 
+# Quarantined tests of the typescript part's `bun test`, one entry each:
+#   <package dir>|<test file, relative to the package>|<its describe names, joined by one space, or
+#   empty>|<the test's own title, or * for the whole file>|<finding key>
+# The finding of each key is in specs/check.md (Quarantine). A quarantined test does not run (bun
+# leaves out the full name: the describe names and the title, joined by one space); the check prints
+# one line for it. An entry whose file the package no longer holds, or whose title no longer stands
+# in that file, fails.
+bun_test_quarantine=(
+  'apps/academy|dc-gang-a/docs/textbook-sample-schema.test.ts||*|check-F1'
+  'apps/academy|dc-gang-a/tests/lms/academyFollowupComposition.test.ts||MCP C2: strict unknown/foreign/principal/date/query inputs stop before authentication or source reads|check-F2'
+  'modules/academy-workbench|context/academy-inquiry/context.test.ts||*|check-F3'
+)
+
+# The package of a test file: the outermost directory below the root that holds a package.json,
+# else the root itself (`.`).
+test_package() {
+  local rest=${1#./} dir=""
+  while [[ "$rest" == */* ]]; do
+    dir=${dir:+$dir/}${rest%%/*}
+    rest=${rest#*/}
+    [ -f "$dir/package.json" ] && { echo "$dir"; return; }
+  done
+  echo .
+}
+
+# `bun test` in one package over its test files (relative to the package), less its quarantined
+# files and tests. It prints the package's line and returns non-zero when it fails.
+bun_test_package() {
+  local pkg=$1 files=$2 entry qpkg qfile qdescribe qtitle qname qkey rc out names="" stale=0
+  local args=(bun test --no-install) run=()
+  for entry in "${bun_test_quarantine[@]}"; do
+    IFS='|' read -r qpkg qfile qdescribe qtitle qkey <<<"$entry"
+    [ "$qpkg" = "$pkg" ] || continue
+    if ! grep -qxF "./$qfile" <<<"$files"; then
+      echo "quarantine_stale@check: $pkg/$qfile ($qkey): the package holds no such test file" >&2
+      stale=1
+      continue
+    fi
+    if [ "$qtitle" = '*' ]; then
+      files=$(grep -vxF "./$qfile" <<<"$files" || true)
+      echo "check: quarantined $pkg/$qfile: the whole file ($qkey)"
+    elif ! grep -qF -- "$qtitle" "$pkg/$qfile"; then
+      echo "quarantine_stale@check: $pkg/$qfile ($qkey): the file holds no test titled '$qtitle'" >&2
+      stale=1
+    else
+      qname=${qdescribe:+$qdescribe }$qtitle
+      names+=${names:+|}$(sed 's#[][\.*^$?+(){}|]#\\&#g' <<<"$qname")
+      echo "check: quarantined $pkg/$qfile: $qname ($qkey)"
+    fi
+  done
+  [ -n "$names" ] && args+=(--test-name-pattern "^(?!(?:$names)\$)")
+  mapfile -t run <<<"$files"
+  rc=0
+  if [ -n "$files" ]; then
+    out=$(cd "$pkg" && "${args[@]}" "${run[@]}" </dev/null 2>&1) || rc=$?
+  else
+    out="every test file of $pkg is quarantined"
+  fi
+  if [ "$rc" -eq 0 ]; then
+    echo "check: bun test $pkg: ok"
+  else
+    printf '%s\n' "$out" >&2
+    echo "check: bun test $pkg: exit $rc"
+  fi
+  [ "$rc" -eq 0 ] && [ "$stale" -eq 0 ]
+}
+
 # The typescript part. The installs run with --ignore-scripts: the one lifecycle script of the
 # repository's own packages (academy-mcp's postinstall) installs apps/academy/dc-gang-a, which has a
 # bun.lock of its own and so its own line, and a dependency's scripts are untrusted and never run.
@@ -123,6 +190,31 @@ check_typescript() {
   while IFS= read -r project; do
     echo "check: tsc ${project#./}: skipped (imported/ is never built or tested: AGENTS.md, the scope step of rust.yml)"
   done < <(find ./imported -name node_modules -prune -o -type f -name 'tsconfig*.json' -print 2>/dev/null | LC_ALL=C sort)
+  # bun's test file names, outside imported/, node_modules and hidden directories.
+  local file pkg packages=() pkg_files=()
+  local -A files_of=()
+  while IFS= read -r file; do
+    pkg=$(test_package "$file")
+    [ -n "${files_of[$pkg]+set}" ] || packages+=("$pkg")
+    files_of[$pkg]+=${file#./}
+    files_of[$pkg]+=$'\n'
+  done < <(find . "${prune[@]}" -o -name '.?*' -prune -o -type f -regextype posix-extended \
+    -regex '.*/[^/]+(\.test|_test|\.spec|_spec)\.[cm]?[jt]sx?' -print | LC_ALL=C sort)
+  for pkg in "${packages[@]}"; do
+    pkg_files=()
+    while IFS= read -r file; do
+      [ -n "$file" ] && pkg_files+=("./${file#"$pkg"/}")
+    done <<<"${files_of[$pkg]}"
+    bun_test_package "$pkg" "$(printf '%s\n' "${pkg_files[@]}")" || failed=1
+  done
+  local entry
+  for entry in "${bun_test_quarantine[@]}"; do
+    pkg=${entry%%|*}
+    if [ -z "${files_of[$pkg]+set}" ]; then
+      echo "quarantine_stale@check: $pkg (${entry##*|}): no package of that directory holds test files" >&2
+      failed=1
+    fi
+  done
   return "$failed"
 }
 if [ "$run_typescript" = true ] && [ "$run_rust" = false ]; then
@@ -175,17 +267,6 @@ python3 -B -m unittest discover -s crates/edu-academy-teacher/harness
 echo "check: i6"
 i6_scan specs modules/academy-workbench/tools/academy-mcp/src apps/academy/dc-gang-a/src || { echo "i6: failed" >&2; exit 5; }
 bash scripts/test-academy-mcp-install.sh
-if [ "${CI:-}" = true ] || [ "${CHECK_BUN:-}" = 1 ]; then
-  echo "check: bun test (academy-mcp)"
-  command -v bun >/dev/null || { echo "bun_missing@check:$LINENO: bun is not on PATH" >&2; exit 4; }
-  (
-    cd modules/academy-workbench/tools/academy-mcp
-    bun install --frozen-lockfile
-    bun test tests
-  )
-else
-  echo "check: bun test (academy-mcp) skipped outside CI (CHECK_BUN=1 runs it)"
-fi
 cargo build ${scope[@]+"${scope[@]}"} --bins --examples --locked
 # shellcheck source=scripts/rust-test-env.sh
 source scripts/rust-test-env.sh "$fixture_parent"

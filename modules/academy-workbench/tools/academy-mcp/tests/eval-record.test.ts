@@ -1,6 +1,7 @@
 import {afterAll,beforeAll,describe,expect,test} from 'bun:test';
 import {chmod,chown,mkdir,rm,symlink,writeFile} from 'node:fs/promises';
-import {existsSync,readdirSync,readFileSync} from 'node:fs';
+import {chownSync,existsSync,mkdtempSync,readdirSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
@@ -14,6 +15,13 @@ import {clockPreload,connectBridge,denyPreload,fakeBridge,linesSince,makeInstall
 // mktemp -d directory outside the work tree. The driver runs with tests/eval-clock-preload.ts on a frozen clock
 // outside the lesson window (Saturday 2040-01-07 10:00 in Seoul, a date with no real day file), with `ont` and `edu`
 // stand-ins first on PATH and /usr/local/bin off it.
+// The owner cases give a directory to uid 65534; they need root that may give a file to that uid (a user namespace that
+// maps root alone refuses it with EINVAL, so such hosts skip them as a nonroot host does).
+const rootGivesAway=(()=>{
+  if(process.getuid?.()!==0)return false;
+  const probe=mkdtempSync(join(tmpdir(),'academy-chown-probe-'));
+  try{chownSync(probe,65534,65534);return true;}catch{return false;}finally{rmSync(probe,{recursive:true,force:true});}
+})();
 const outside='2040-01-07T01:00:00.000Z',inside='2040-01-06T05:00:00.000Z';
 let S:string,home:string,install:Install,bin:string,calls:string,memory:string,eduLessons:string,eduConfig:string,store:string,env:Record<string,string>;
 const resolveRead=recordedReads.find(r=>r.tool==='academy_student_resolve')!;
@@ -107,7 +115,7 @@ describe('the bridge records with ACADEMY_MCP_RECORD_DIR set',()=>{
    await rm(dir);await mkdir(dir,{mode:0o750});await chmod(dir,0o750);
    expect(await attempt(bridge.client,resolveRead)).toEqual(refused);
    await chmod(dir,0o700);await writeFile(join(S,'r1-file'),'');
-   if(process.getuid?.()===0){
+   if(rootGivesAway){
     await chown(dir,65534,65534);
     expect(await attempt(bridge.client,resolveRead)).toEqual(refused);
     await chown(dir,0,0);
