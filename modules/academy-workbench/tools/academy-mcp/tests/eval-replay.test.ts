@@ -81,7 +81,7 @@ describe('the replay server',()=>{
  test('eval_replay_answers_the_recorded_call_after_its_duration',async()=>{
   const dir=await copy(),log=join(S,'tool-'+copies+'.jsonl');
   const args={view:'study_schedule'};
-  const synthetic=(n:number)=>({content:[{type:'text',text:JSON.stringify({invented:n})}],structuredContent:{invented:n}});
+  const synthetic=(n:number)=>({content:[{type:'text' as const,text:JSON.stringify({invented:n})}],structuredContent:{invented:n}});
   const write=(sequence:string,n:number)=>writeFile(join(dir,`${sequence}-academy_lms_schedule_get.json`),JSON.stringify({tool:'academy_lms_schedule_get',
    arguments:args,answer:synthetic(n),observedAt:'2040-01-07T01:00:00.000Z',durationMs:400,answerBytes:Buffer.byteLength(JSON.stringify(synthetic(n)))}),{mode:0o600});
   expect(recordFiles(dir)).toHaveLength(3);

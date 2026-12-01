@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 # The one check of this repository. An agent runs it before a push; the CI job
 # `rust` runs it unchanged. Call it from any directory, or as `bash <path>`.
-#   ./check       format, clippy, offline teacher harness, academy-mcp install scripts,
-#                 bun test (academy-mcp), build, tests: the default members
-#   ./check all   the same steps over the whole workspace; the default members equal
-#                 the workspace members, so it does what ./check does
+# Contract: specs/check.md.
+#   ./check             every part: typescript, then rust over the default members
+#   ./check all         every part: typescript, then rust over the whole workspace; the default
+#                       members equal the workspace members, so it does what ./check does
+#   ./check rust        format, clippy, offline teacher harness, i6, academy-mcp install scripts,
+#                       bun test (academy-mcp), build, tests: the default members
+#   ./check typescript  `bun install --frozen-lockfile --ignore-scripts` in the directory of every
+#                       bun.lock outside imported/ (with `--offline` when BUN_INSTALL_CACHE_DIR is
+#                       set, so a package missing from that cache fails the install by its name),
+#                       then `tsc --noEmit -p` for every tsconfig*.json outside imported/ with the
+#                       repository's pinned TypeScript (the root package.json's); one line per lock
+#                       and per project, and a non-zero end when any of them fails. It needs bun and
+#                       neither the build lock nor a fixture directory.
 # The step `i6` runs everywhere: it scans specs/ and the sources of the Academy server
 # (modules/academy-workbench/tools/academy-mcp/src, apps/academy/dc-gang-a/src) for secret values
 # (privacy check I6, specs/academy-mcp/pc-paper-executor.md R18; with CHECK_STUDYQ_ROSTER=<file of
@@ -25,12 +34,16 @@
 set -euo pipefail
 self=$(realpath "$0")
 cd "$(dirname "$self")"
+usage="usage: ./check [all|rust|typescript]"
 mode=${1:-default}
 case "$mode" in
-  default | all) ;;
-  *) echo "usage: ./check [all]" >&2; exit 2 ;;
+  default | all | rust | typescript) ;;
+  *) echo "$usage" >&2; exit 2 ;;
 esac
-[ "$#" -le 1 ] || { echo "usage: ./check [all]" >&2; exit 2; }
+[ "$#" -le 1 ] || { echo "$usage" >&2; exit 2; }
+run_rust=true run_typescript=true
+[ "$mode" = typescript ] && run_rust=false
+[ "$mode" = rust ] && run_typescript=false
 
 # I6: secret values and, when a roster is given, student names, in the given directories.
 # It prints `file:line` only, never the text it matched.
@@ -73,6 +86,51 @@ if [ -n "${CHECK_I6_ROOTS:-}" ]; then
   exit 0
 fi
 
+# The typescript part. The installs run with --ignore-scripts: the one lifecycle script of the
+# repository's own packages (academy-mcp's postinstall) installs apps/academy/dc-gang-a, which has a
+# bun.lock of its own and so its own line, and a dependency's scripts are untrusted and never run.
+check_typescript() {
+  command -v bun >/dev/null || { echo "bun_missing@check:$LINENO: bun is not on PATH" >&2; return 4; }
+  local failed=0 rc out lock dir project tsc=node_modules/typescript/bin/tsc
+  local install=(bun install --frozen-lockfile --ignore-scripts)
+  [ -n "${BUN_INSTALL_CACHE_DIR:-}" ] && install+=(--offline)
+  local prune=(\( -path ./imported -o -path ./.git -o -path ./target -o -name node_modules \) -prune)
+  while IFS= read -r lock; do
+    dir=$(dirname "$lock")
+    dir=${dir#./}
+    rc=0
+    out=$(cd "$dir" && "${install[@]}" </dev/null 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "check: bun install $dir: ok"
+    else
+      printf '%s\n' "$out" >&2
+      echo "check: bun install $dir: exit $rc"
+      failed=1
+    fi
+  done < <(find . "${prune[@]}" -o -type f -name bun.lock -print | LC_ALL=C sort)
+  while IFS= read -r project; do
+    project=${project#./}
+    rc=0
+    out=$(bun "$tsc" --noEmit --pretty false -p "$project" </dev/null 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "check: tsc $project: ok"
+    else
+      printf '%s\n' "$out" >&2
+      echo "check: tsc $project: exit $rc"
+      failed=1
+    fi
+  done < <(find . "${prune[@]}" -o -type f -name 'tsconfig*.json' -print | LC_ALL=C sort)
+  while IFS= read -r project; do
+    echo "check: tsc ${project#./}: skipped (imported/ is never built or tested: AGENTS.md, the scope step of rust.yml)"
+  done < <(find ./imported -name node_modules -prune -o -type f -name 'tsconfig*.json' -print 2>/dev/null | LC_ALL=C sort)
+  return "$failed"
+}
+if [ "$run_typescript" = true ] && [ "$run_rust" = false ]; then
+  check_typescript || { echo "check: typescript: failed" >&2; exit 1; }
+  echo "check: ok"
+  exit 0
+fi
+
 lock=${HOST_CARGO_LOCK:-/var/lib/agent-platform/build.lock}
 if [ "${CI:-}" != true ] && [ -z "${CHECK_LOCKED:-}" ] && [ -e "$lock" ]; then
   free=$(df -BM --output=avail . | tail -n 1 | tr -dc 0-9)
@@ -105,6 +163,10 @@ trap 'exit 143' TERM
 scope=()
 if [ "$mode" = all ]; then
   scope=(--workspace)
+fi
+
+if [ "$run_typescript" = true ]; then
+  check_typescript || { echo "check: typescript: failed" >&2; exit 1; }
 fi
 
 cargo fmt --all -- --check

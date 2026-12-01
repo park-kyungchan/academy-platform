@@ -474,7 +474,8 @@ async function clinicHarness(printer:(list:readonly unknown[],keyNo:string,ledge
 
 describe('printPdf of academy_clinic_paper_save',()=>{
   test('clinic_save_print_pdf_prints_the_write_answer_after_the_persisted_record',async()=>{
-    let atPrint:{lock:boolean;last:string}|null=null;
+    // Typed by assertion: an annotated null would narrow to null, the callback's assignment unseen.
+    let atPrint=null as {lock:boolean;last:string}|null;
     const h=await clinicHarness(async(_list,_key,ledger)=>{
       const records=readFileSync(ledger,'utf8').split('\n').filter(Boolean).map(l=>JSON.parse(l)).filter((r:any)=>r.kind==='attempt');
       atPrint={lock:existsSync(ledger+'.lock'),last:records.at(-1).step+':'+records.at(-1).state};

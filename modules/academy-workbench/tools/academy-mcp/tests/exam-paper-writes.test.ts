@@ -12,6 +12,7 @@ import {
 import {
   ASSIGNMENT_FUNCTIONS,CREATION_FUNCTIONS,EXAM_PAGE_SHA256,FA_FORM_MEMBERS,EXAM_TOOL_FAMILY,expectedExamPageHash,parseCreationPage,examPageSha256,examScopeKey,examWireSha256,
   parseAutoModify,parseCheckMunhang,parseCoursePaperNo,parseSaveLogic,parseSaveMunhang,parseValidate,qualifyExamChange,qualifyExamRequest,sortedTargetStrings,xmlValues,
+  type ExamAssignChange,type ExamPaperChange,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/examPaperWrite.ts';
 import {GatedWriteLedger,canonicalJson,changeSha256Of,reviewTokenOf,sha256Hex,type AttemptRecord} from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger.ts';
 import {CLINIC_TOOL_FAMILY} from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts';
@@ -1055,12 +1056,12 @@ describe('exam writes: the answer parsers',()=>{
     expect(parsePaperExamList(list([{sel_type:'obj',lecture_key:5}]))[0]).toMatchObject({lectureKey:5,selType:'obj'});
   });
   test('exam_writes_qualify_exam_change_rebuilds_exactly_the_reviewed_change',()=>{
-    const change={steps:'ABC',family:'fa',testName:'T',testgubunNo:1180,items:[{key:'1',type:'obj'}],targets:[{studentName:NAME_A,studentKey:KEY_A,gradeNo:GRADE,clsNo:CLASS_A}],...PERIOD};
+    const change:ExamPaperChange={steps:'ABC',family:'fa',testName:'T',testgubunNo:1180,items:[{key:'1',type:'obj'}],targets:[{studentName:NAME_A,studentKey:KEY_A,gradeNo:GRADE,clsNo:CLASS_A}],...PERIOD};
     expect(qualifyExamChange(change)).toEqual(change);
     expect(qualifyExamChange({...change,sourcePaperNo:SOURCE_PAPER})).toEqual({...change,sourcePaperNo:SOURCE_PAPER});
     expect(()=>qualifyExamChange({...change,family:'da'})).toThrow('review_token_invalid');
     expect(()=>qualifyExamChange({...change,items:[{key:'1',type:'obj'},{key:'2',type:'x'}]})).toThrow('review_token_invalid');
-    const assign={steps:'C',family:'da',testName:'T',testno:'424001',munhangCount:30,targets:change.targets,...PERIOD};
+    const assign:ExamAssignChange={steps:'C',family:'da',testName:'T',testno:'424001',munhangCount:30,targets:change.targets,...PERIOD};
     expect(qualifyExamChange(assign)).toEqual(assign);
     expect(()=>qualifyExamChange({...assign,items:change.items})).toThrow('review_token_invalid');
     expect(()=>qualifyExamChange({...assign,munhangCount:0})).toThrow('review_token_invalid');

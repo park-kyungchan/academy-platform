@@ -8,6 +8,7 @@ type or module is a rule.
 
 | Specification | Contract of |
 | --- | --- |
+| [check.md](check.md) | The repository's check `./check`: its modes, the parts each runs, its lines, skips and package cache |
 | [edu/lesson.md](edu/lesson.md) | The lesson command `edu lesson` (crate `crates/edu`) |
 | [academy-mcp/paper-admit.md](academy-mcp/paper-admit.md) | The option `--paper-admit` of `modules/academy-workbench/tools/academy-mcp/install/loop_install.py` |
 | [academy-mcp/tool-surface.md](academy-mcp/tool-surface.md) | The tool surface of `academy_operations`: `release/surface.json` and `content/skills/academy-*/SKILL.md` |
