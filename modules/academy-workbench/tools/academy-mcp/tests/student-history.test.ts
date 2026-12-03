@@ -135,13 +135,12 @@ describe('specs/academy-mcp/student-history.md',()=>{
 
   test('student_history_r2_dailyrecord_counts_other_student_rows_before_and_after_the_match',async()=>{
     const row=(stu:string,rec:string)=>({stu,course:'657',rec,cm:'83525',teacher:TEACHER,attn:'Y',prg:'Invented Prg '+rec,hw:'Invented Hw',memo:'Invented Memo'});
-    const {service}=makeHarness(()=>htmlRes(dayRecordHtml({pageTeacher:TEACHER,rows:[row(OTHER_KEY,'9001'),row(KEY,'9002'),row('77003','9003'),row(KEY,'9004')]})));
+    const {service}=makeHarness(()=>htmlRes(dayRecordHtml({pageTeacher:TEACHER,rows:[row(OTHER_KEY,'6101'),row(KEY,'6102'),row('77003','6103'),row(KEY,'6104')]})));
     const out:any=await service.get({view:'dailyrecord',studentKey:KEY,dates:['2040-01-16']});
     expect(out.status).toBe('observed');
     expect(out.otherStudentRowsOmitted).toBe(2);
-    expect(out.records[0]).toMatchObject({recordStatus:'observed',recordKey:'9002',progress:'Invented Prg 9002'});
-    expect(JSON.stringify(out)).not.toContain('9001');
-    expect(JSON.stringify(out)).not.toContain('9003');
+    expect(out.records[0]).toMatchObject({recordStatus:'observed',recordKey:'6102',progress:'Invented Prg 6102'});
+    for(const omitted of ['6101','6103','6104'])expect(JSON.stringify(out)).not.toContain(omitted);
   });
 
   test('student_history_r3_every_view_completes_with_0_forbidden_requests',async()=>{
