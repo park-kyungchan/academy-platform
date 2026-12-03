@@ -37,11 +37,11 @@ export const defaultMembers:readonly DefaultMember[]=[
  {tool:'academy_runtime_inspect',member:'capabilityView',default:'hierarchy',condition:'route capabilities',source:'src/service.ts:11',expression:".default('hierarchy')"},
  {tool:'academy_runtime_inspect',member:'offset',default:0,condition:'route capabilities',source:'src/service.ts:14',expression:'offset: z.number().int().nonnegative().default(0)'},
  {tool:'academy_runtime_inspect',member:'limit',default:10,condition:'route capabilities',source:'src/service.ts:14',expression:'limit: z.number().int().min(1).max(MAX_CATALOG_PAGE_SIZE).default(10)'},
- {tool:'academy_dailyrecord_get',member:'view',default:'record',condition:'route record',source:'src/consolidated-tools.ts:281',expression:"pickView(Object.keys(tool.routes),'record')"},
+ {tool:'academy_dailyrecord_get',member:'view',default:'record',condition:'route record',source:'src/consolidated-tools.ts:285',expression:"pickView(Object.keys(tool.routes),'record')"},
  {tool:'academy_dailyrecord_get',member:'detail',default:'full',condition:'route record',source:'src/dailyrecord-read.ts:86',expression:"input.view==='compact'"},
  {tool:'academy_dailyrecord_get',member:'lessonDate',default:'today',condition:'route record',source:'src/dailyrecord-read.ts:11',expression:"lessonDate:academyDateInputSchema.default('today')"},
  {tool:'academy_dailyrecord_get',member:'suppliedValues',default:[],condition:'route intake',source:'src/dailyrecord.ts:38',expression:'suppliedValues:z.array(proposalSchema).max(6).default([])'},
- {tool:'academy_dailytest_history',member:'includeHeaders',default:true,condition:'route headers',source:'src/consolidated-tools.ts:292',expression:'args.includeHeaders!==false'},
+ {tool:'academy_dailytest_history',member:'includeHeaders',default:true,condition:'route headers',source:'src/consolidated-tools.ts:296',expression:'args.includeHeaders!==false'},
  {tool:'academy_dailytest_history',member:'lessonDate',default:'today',condition:'route headers',source:'src/dailytest-header-route.ts:12',expression:"lessonDate:academyDateInputSchema.default('today')"},
  {tool:'academy_dailytest_history',member:'maxHeaders',default:32,condition:'route headers',source:'src/dailytest-header-route.ts:15',expression:'maxHeaders:z.number().int().min(1).max(32).default(32)'},
  {tool:'academy_dailytest_history',member:'headerOffset',default:0,condition:'route headers',source:'src/dailytest-header-route.ts:16',expression:'headerOffset:z.number().int().min(0).max(12000).default(0)'},
@@ -51,8 +51,8 @@ export const defaultMembers:readonly DefaultMember[]=[
  {tool:'academy_textbook_catalog_get',member:'documentKind',default:'all',condition:'route catalog',source:'src/textbook-source-tools.ts:15',expression:"documentKind:z.enum(['sample','answer','repair','daily','other','all']).default('all')"},
  {tool:'academy_textbook_catalog_get',member:'offset',default:0,condition:'route catalog',source:'src/textbook-source-tools.ts:15',expression:'offset:z.number().int().min(0).max(1000).default(0)'},
  {tool:'academy_textbook_catalog_get',member:'limit',default:10,condition:'route catalog',source:'src/textbook-source-tools.ts:15',expression:'limit:z.number().int().min(1).max(100).default(10)'},
- {tool:'academy_prestudy_get',member:'view',default:'videos',condition:'route videos only',source:'src/consolidated-tools.ts:318',expression:"(view as Plan['prestudyView'])??'videos'"},
- {tool:'academy_prestudy_get',member:'includeReports',default:false,condition:'route videos',source:'src/consolidated-tools.ts:310',expression:'args.includeReports===true'},
+ {tool:'academy_prestudy_get',member:'view',default:'videos',condition:'route videos only',source:'src/consolidated-tools.ts:322',expression:"(view as Plan['prestudyView'])??'videos'"},
+ {tool:'academy_prestudy_get',member:'includeReports',default:false,condition:'route videos',source:'src/consolidated-tools.ts:314',expression:'args.includeReports===true'},
 ];
 
 /** R17: free-text members of the top-level arguments that never take part in the key (the tool log keeps them). */

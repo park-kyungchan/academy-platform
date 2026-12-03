@@ -216,6 +216,11 @@
       "name": "academy_exam_paper_save",
       "class": "write",
       "exposure": "gated_save_admission"
+    },
+    {
+      "name": "academy_student_history_get",
+      "class": "read",
+      "exposure": "open"
     }
   ],
   "closedUntilAttribution": [],

@@ -1149,11 +1149,11 @@ describe('gated writes: the tool surface, the exposure manifest and the lesson-d
     // printPdf (specs/academy-mcp/pc-paper-executor.md R16) is optional.
     expect(Object.keys(save.inputSchema.properties)).toEqual(['reviewToken','userApproved','change','printPdf']);
     expect(save.inputSchema.required).toEqual(['reviewToken','userApproved','change']);
-    expect(surface.tools).toHaveLength(22);
+    expect(surface.tools).toHaveLength(23);
     expect(bytes(surface.tools.slice(0,15))).toBe(18317);
-    expect(bytes(surface.tools)).toBeLessThanOrEqual(24000);
+    expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
     expect(newSurfaceTools).toContain('academy_clinic_paper_review');expect(newSurfaceTools).toContain('academy_clinic_paper_save');
-    expect(surfaceOrder.slice(-4)).toEqual(['academy_clinic_paper_review','academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save']);
+    expect(surfaceOrder.slice(-5)).toEqual(['academy_clinic_paper_review','academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save','academy_student_history_get']);
     expect(keptTools.map(t=>t.name)).toEqual(expect.arrayContaining(['academy_clinic_paper_review','academy_clinic_paper_save']));
   });
   test('gated_writes_manifest_and_registration_class_the_save_as_a_gated_write_and_the_review_as_a_read',()=>{

@@ -19,6 +19,7 @@ type or module is a rule.
 | [academy-mcp/pc-paper-executor.md](academy-mcp/pc-paper-executor.md) | The paper PDFs of `academy_paper_print_pdf_get` and of `printPdf` of `academy_clinic_paper_save`, made by `StudyQPdfManager.exe` and `ETestMaker.exe` on the user's PC, and the privacy check I6 of `./check` |
 | [academy-mcp/eval-replay.md](academy-mcp/eval-replay.md) | The recording mode `ACADEMY_MCP_RECORD_DIR` of `academy_operations`, the replay server and the eval runner of `modules/academy-workbench/tools/academy-mcp/scripts/eval-*.ts` |
 | [academy-mcp/direct-reads.md](academy-mcp/direct-reads.md) | The read-only probe of the Academy server's direct calls (the app's `MobileRedirectServlet` `reqCmd` calls and the site's JSON servlets): its allowlist, report, account lock, lesson window and the parity rule before a tool read moves to a direct call |
+| [academy-mcp/student-history.md](academy-mcp/student-history.md) | The read-only student handover history tool `academy_student_history_get`: prior-teacher enrollment, course-unit progress, assessments, prestudy attribution and historical `DailyRecord` reads |
 
 ## The form of a specification
 

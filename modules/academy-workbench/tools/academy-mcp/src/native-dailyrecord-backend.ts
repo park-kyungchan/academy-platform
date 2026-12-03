@@ -22,6 +22,7 @@ import {TEXTBOOK_SECTION_NOT_IN_EITHER} from '../../../../../apps/academy/dc-gan
 import type {DailyRecordTeacherScope} from './dailyrecord-read.ts';
 import type {PrestudyView} from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead';
 import type {LmsScheduleInput,LmsScheduleRead} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsScheduleRead';
+import type {StudentHistoryInput,StudentHistoryRead} from '../../../../../apps/academy/dc-gang-a/src/lms/studentHistoryRead';
 import type {PaperExamRow,PaperPrintCase} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
 import type {SourceTransport} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient';
 
@@ -72,6 +73,7 @@ interface SourcePort {
   searchStudentsByName?(input:{teacherLabel:string;studentName:string}):Promise<unknown>;
   readPrestudy?(input:{teacherLabel:string;studentName:string;view?:PrestudyView}):Promise<{view?:PrestudyView;waiting?:unknown[];completed?:unknown[];summary?:unknown[];observedAt:string;coverage:string}>;
   readLmsSchedule?(input:{teacherLabel:string;resolvedStudent?:{studentId:string;displayName:string}}&LmsScheduleInput):Promise<LmsScheduleRead&{observedAt:string;coverage:string}>;
+  readStudentHistory?(input:{teacherLabel:string;resolvedStudent:{studentId:string;displayName:string|null}}&StudentHistoryInput):Promise<StudentHistoryRead&{observedAt:string;coverage:string}>;
   /** The gated clinic write (specs/academy-mcp/gated-writes.md): one page GET and one `TestpageSelectExServlet` POST form. */
   readClinicWirePage?(path:'/servlet/controller.coursemanage.TextBookManageServlet?reqCmd=getTextBookMain'|'/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main'):Promise<string>;
   postTestpageSelectEx?(fields:{p_process:string}&Record<string,string>,onRawAnswer?:(value:{contentType:string;raw:Uint8Array;sha256:string})=>void|Promise<void>):Promise<string>;
@@ -383,6 +385,23 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     }
     await this.#authenticate();
     return this.client.readLmsSchedule({...structuredClone(input) as LmsScheduleInput,teacherLabel:this.admission.teacherLabel,...(resolvedStudent?{resolvedStudent}:{})});
+  }
+  /** Read-only student handover history (specs/academy-mcp/student-history.md). Accepts either studentKey
+   * directly or displayName (resolved through the existing launch pair or student name search). */
+  async readStudentHistory(input:Readonly<StudentHistoryInput>):Promise<StudentHistoryRead&{observedAt:string;coverage:string}>{
+    if(!this.client.readStudentHistory)throw Error('student_history_source_port_unavailable');
+    let resolvedStudent:{studentId:string;displayName:string|null};
+    if(typeof input.displayName==='string'){
+      const found=await this.#studentByName(input.displayName);
+      resolvedStudent={studentId:found.studentId,displayName:found.displayName};
+    }else if(typeof input.studentKey==='string'){
+      const known=this.admission.students.find(s=>s.studentId===input.studentKey);
+      resolvedStudent={studentId:input.studentKey,displayName:known?.displayName??null};
+    }else{
+      throw Error('tool_input_invalid');
+    }
+    await this.#authenticate();
+    return this.client.readStudentHistory({...structuredClone(input) as StudentHistoryInput,teacherLabel:this.admission.teacherLabel,resolvedStudent});
   }
   /** One GET of a pinned wire page of the gated clinic write. */
   async readClinicWirePage(path:'/servlet/controller.coursemanage.TextBookManageServlet?reqCmd=getTextBookMain'|'/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main'):Promise<string>{

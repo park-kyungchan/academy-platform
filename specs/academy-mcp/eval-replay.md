@@ -163,11 +163,11 @@ condition; `always` is for a tool kept under its own name.
 | `academy_runtime_inspect` | `capabilityView` | `"hierarchy"` | `route capabilities` | `src/service.ts:11` | `.default('hierarchy')` |
 | `academy_runtime_inspect` | `offset` | `0` | `route capabilities` | `src/service.ts:14` | `offset: z.number().int().nonnegative().default(0)` |
 | `academy_runtime_inspect` | `limit` | `10` | `route capabilities` | `src/service.ts:14` | `limit: z.number().int().min(1).max(MAX_CATALOG_PAGE_SIZE).default(10)` |
-| `academy_dailyrecord_get` | `view` | `"record"` | `route record` | `src/consolidated-tools.ts:281` | `pickView(Object.keys(tool.routes),'record')` |
+| `academy_dailyrecord_get` | `view` | `"record"` | `route record` | `src/consolidated-tools.ts:285` | `pickView(Object.keys(tool.routes),'record')` |
 | `academy_dailyrecord_get` | `detail` | `"full"` | `route record` | `src/dailyrecord-read.ts:86` | `input.view==='compact'` |
 | `academy_dailyrecord_get` | `lessonDate` | `"today"` | `route record` | `src/dailyrecord-read.ts:11` | `lessonDate:academyDateInputSchema.default('today')` |
 | `academy_dailyrecord_get` | `suppliedValues` | `[]` | `route intake` | `src/dailyrecord.ts:38` | `suppliedValues:z.array(proposalSchema).max(6).default([])` |
-| `academy_dailytest_history` | `includeHeaders` | `true` | `route headers` | `src/consolidated-tools.ts:292` | `args.includeHeaders!==false` |
+| `academy_dailytest_history` | `includeHeaders` | `true` | `route headers` | `src/consolidated-tools.ts:296` | `args.includeHeaders!==false` |
 | `academy_dailytest_history` | `lessonDate` | `"today"` | `route headers` | `src/dailytest-header-route.ts:12` | `lessonDate:academyDateInputSchema.default('today')` |
 | `academy_dailytest_history` | `maxHeaders` | `32` | `route headers` | `src/dailytest-header-route.ts:15` | `maxHeaders:z.number().int().min(1).max(32).default(32)` |
 | `academy_dailytest_history` | `headerOffset` | `0` | `route headers` | `src/dailytest-header-route.ts:16` | `headerOffset:z.number().int().min(0).max(12000).default(0)` |
@@ -177,14 +177,14 @@ condition; `always` is for a tool kept under its own name.
 | `academy_textbook_catalog_get` | `documentKind` | `"all"` | `route catalog` | `src/textbook-source-tools.ts:15` | `documentKind:z.enum(['sample','answer','repair','daily','other','all']).default('all')` |
 | `academy_textbook_catalog_get` | `offset` | `0` | `route catalog` | `src/textbook-source-tools.ts:15` | `offset:z.number().int().min(0).max(1000).default(0)` |
 | `academy_textbook_catalog_get` | `limit` | `10` | `route catalog` | `src/textbook-source-tools.ts:15` | `limit:z.number().int().min(1).max(100).default(10)` |
-| `academy_prestudy_get` | `view` | `"videos"` | `route videos only` | `src/consolidated-tools.ts:318` | `(view as Plan['prestudyView'])??'videos'` |
-| `academy_prestudy_get` | `includeReports` | `false` | `route videos` | `src/consolidated-tools.ts:310` | `args.includeReports===true` |
+| `academy_prestudy_get` | `view` | `"videos"` | `route videos only` | `src/consolidated-tools.ts:322` | `(view as Plan['prestudyView'])??'videos'` |
+| `academy_prestudy_get` | `includeReports` | `false` | `route videos` | `src/consolidated-tools.ts:314` | `args.includeReports===true` |
 
 Not in the table: a member whose default depends on a non-selector member (`academy_prestudy_get`
 `maxOutputBytes`, `src/dailyrecord.ts:538`, depends on `sectionTitles`); `academy_prestudy_get` `view`
 under `includeReports` true (with `includeReports` its presence changes the route: without `view` only
-the report is read, `src/consolidated-tools.ts:313`, and `videos` is dropped from the forwarded
-arguments only on the video route, lines 315 and 316); a member src/ gives no value when it is missing
+the report is read, `src/consolidated-tools.ts:317`, and `videos` is dropped from the forwarded
+arguments only on the video route, lines 319 and 320); a member src/ gives no value when it is missing
 (`academy_dailyrecord_get` `fields`, which then returns every field; `academy_student_resolve`
 `lessonDate`; `academy_clinic_paper_status_get` `view`, which src/ does not read); a member whose
 default is filled by an endpoint outside `src/` (the `paper1` and `paper2` routes: `academy_paper_inspect`,
