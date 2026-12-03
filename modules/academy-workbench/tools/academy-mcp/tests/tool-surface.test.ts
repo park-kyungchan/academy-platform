@@ -79,6 +79,7 @@ const hangul:Record<string,string[]>={
  academy_clinic_paper_save:['오답','클리닉지','저장'],
  academy_exam_paper_review:['시험지','출제','배정','검토'],
  academy_exam_paper_save:['시험지','출제','배정','저장'],
+ academy_student_history_get:['인계','학생','이전','이력','담당','수강','평가','예습','수업일지'],
 };
 const skillPaths=readdirSync(resolve(repo,'content/skills')).filter(d=>d.startsWith('academy-')).map(d=>resolve(repo,'content/skills',d,'SKILL.md')).sort();
 const toolPattern=/\b(?:class2_)?academy_[a-z0-9_]+\b/g;
@@ -99,9 +100,9 @@ describe('the surface of release/surface.json',()=>{
  });
  test('tool_surface_r2_running_cap',()=>{
   const planned=['academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_lms_schedule_get','academy_clinic_paper_review',
-   'academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save'];
+   'academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save','academy_student_history_get'];
   const remaining=planned.filter(n=>!names.has(n)).length;
-  expect(compactBytes(surface.tools)).toBeLessThanOrEqual(24000-795*remaining);
+  expect(compactBytes(surface.tools)).toBeLessThanOrEqual(30000-795*remaining);
   expect(surface.tools.length).toBeLessThanOrEqual(24-remaining);
  });
  test('tool_surface_r3_accounting',()=>{

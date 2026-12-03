@@ -12,6 +12,7 @@ import {textbookTocInput} from '../src/textbook-toc.ts';
 import {officialReportPdfGetSchema} from '../src/official-report-pdf.ts';
 import {paperPrintPdfGetSchema} from '../src/paper-print-pdf.ts';
 import {lmsScheduleGetSchema} from '../src/lms-schedule-tools.ts';
+import {studentHistoryGetSchema} from '../src/student-history-tools.ts';
 import {clinicPaperReviewSchema,clinicPaperSaveSchema} from '../src/clinic-write-tools.ts';
 import {examPaperReviewSchema,examPaperSaveSchema} from '../src/exam-write-tools.ts';
 
@@ -33,6 +34,7 @@ const answers:Record<string,(input:any)=>Record<string,unknown>>={
   ...(input.view==='videos'||input.view===undefined?{completed:[{unitLabel:'Invented unit 2',dateLiteral:'2040-01-14',statusLiteral:'invented done',prestudyKey:'5002'}]}:{}),
   ...(input.view==='incomplete'?{}:{summary:[{unitLabel:'Invented unit 2',dateLiteral:'2040-01-14',aiScoreLiteral:'80',ratingLiteral:'3',reportAvailable:true,videoAvailable:true}]}),teacherJudgment:null}),
  academy_lms_schedule_get:input=>({view:input.view,rows:[],observedAt:'2040-01-16T09:00:00.000Z',coverage:'invented_fixture_page'}),
+ academy_student_history_get:input=>({view:input.view,student:{studentKey:input.studentKey??'77001',displayName:input.displayName??'Invented Student'},observedAt:'2040-01-16T09:00:00.000Z',coverage:'invented_fixture_history'}),
 };
 const tools:Record<string,Record<string,z.ZodType>>={
  dailyrecord:{
@@ -46,6 +48,7 @@ const tools:Record<string,Record<string,z.ZodType>>={
   academy_cism_weekly_get:cismGetInput,academy_cism_month:cismMonthInput,academy_cism_weekly_review:cismReviewInput,academy_cism_weekly_save:cismSaveInput,
   academy_official_report_pdf_get:officialReportPdfGetSchema,academy_paper_print_pdf_get:paperPrintPdfGetSchema,
   academy_lms_schedule_get:lmsScheduleGetSchema,
+  academy_student_history_get:studentHistoryGetSchema,
   academy_clinic_paper_review:clinicPaperReviewSchema,academy_clinic_paper_save:clinicPaperSaveSchema,
   academy_exam_paper_review:examPaperReviewSchema,academy_exam_paper_save:examPaperSaveSchema,
  },

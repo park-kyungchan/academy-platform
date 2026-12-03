@@ -1062,6 +1062,50 @@ export function lmsReadServletRoutes(): LmsRouteDefinition[] {
 }
 
 /**
+ * The six read-only MobileRedirectServlet (request_servlet, reqCmd) pairs of
+ * specs/academy-mcp/student-history.md: every other request_servlet/reqCmd or HTTP method is classed write.
+ */
+export const MOBILE_REDIRECT_PATH = '/servlet/controller.common.MobileRedirectServlet';
+export const STUDENT_HISTORY_MOBILE_READ_COMMANDS: readonly {servlet: string; reqCmd: string; reason: string}[] = [
+  {servlet: 'first.RegAppCommandServlet', reqCmd: 'getStudentList', reason: 'Teacher roster scope check before student-history app reads (read; changes no data)'},
+  {servlet: 'coursemanage.CourseDManageServlet', reqCmd: 'GetMyCourseList', reason: 'Student prior teachers and course enrollment list (read; changes no data)'},
+  {servlet: 'coursemanage.CourseDManageServlet', reqCmd: 'GetMyCourseUnitList', reason: 'Student course unit progress list (read; changes no data)'},
+  {servlet: 'coursemanage.CourseDManageServlet', reqCmd: 'GetStudentClassStatusList', reason: 'Student class status history list (read; changes no data)'},
+  {servlet: 'first.RegAppCommandServlet', reqCmd: 'appTestingList', reason: 'Student testing list with teacher and class attribution (read; changes no data)'},
+  {servlet: 'coursemanage.CourseDManageServlet', reqCmd: 'GetMyPreStudyList', reason: 'Student prestudy history list with teacher attribution (read; changes no data)'},
+];
+export function mobileRedirectReadEffect(method: string | undefined, requestServlet: unknown, reqCmd: unknown): 'read' | 'write' {
+  return (method ?? 'GET').toUpperCase() === 'POST'
+    && typeof requestServlet === 'string' && typeof reqCmd === 'string'
+    && STUDENT_HISTORY_MOBILE_READ_COMMANDS.some(c => c.servlet === requestServlet && c.reqCmd === reqCmd)
+    ? 'read' : 'write';
+}
+export function studentHistoryReadRoutes(): LmsRouteDefinition[] {
+  return STUDENT_HISTORY_MOBILE_READ_COMMANDS.map(def => ({
+    id: `STUDENT_HISTORY_${def.reqCmd.toUpperCase()}`,
+    routeId: `STUDENT_HISTORY_${def.reqCmd.toUpperCase()}`,
+    category: 'CourseManageIndex',
+    servletPath: MOBILE_REDIRECT_PATH,
+    processName: def.reqCmd,
+    httpMethod: 'POST', http_method: 'POST',
+    routeTemplate: `${MOBILE_REDIRECT_PATH} (request_servlet=${def.servlet}, reqCmd=${def.reqCmd})`,
+    route_template: `${MOBILE_REDIRECT_PATH} (request_servlet=${def.servlet}, reqCmd=${def.reqCmd})`,
+    operation: def.reqCmd,
+    semanticEffect: 'read', semantic_effect: 'read', effect: 'READ_ONLY',
+    description: def.reason, reason: def.reason,
+    evidenceGrade: 'decompiled-client', evidence_grade: 'decompiled-client',
+    evidenceDate: '2026-11-29', evidence_date: '2026-11-29',
+    joinKeyNames: Object.freeze(['request_servlet', 'reqCmd']),
+    join_key_names: Object.freeze(['request_servlet', 'reqCmd']),
+    sourceRefs: Object.freeze(['specs/academy-mcp/student-history.md#R3']),
+    source_refs: Object.freeze(['specs/academy-mcp/student-history.md#R3']),
+    safeToProbe: true, safe_to_probe: true,
+    requiredParams: ['request_servlet', 'reqCmd'], optionalParams: [],
+    responseFormat: 'JSON',
+  }));
+}
+
+/**
  * The two pages whose inline handlers the gated clinic write pins by `wireSha256`
  * (specs/academy-mcp/gated-writes.md "Wire hash"): both are plain GETs that change no data, classed read by their
  * named route. Standalone, like `LMS_READ_ROUTES`: nothing here loads the canonical route registry file.

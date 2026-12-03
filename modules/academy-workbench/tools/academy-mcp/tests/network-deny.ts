@@ -95,6 +95,25 @@ export function lmsRoute(url:string|URL,body?:unknown):{path:string;operation:st
  * query, or any other method is write. */
 const reportViewPath=servlet+'common.ReportViewServlet';
 const reportViews=new Set(['SmartBookReportView','DiagReportView','NewStudentReportView','FaView','GaReportView','NaScoreResultView']);
+/** MobileRedirectServlet (specs/academy-mcp/student-history.md R3; lmsRouteRegistry.ts mobileRedirectReadEffect):
+ * a POST with no query whose form `(request_servlet, reqCmd)` is one of the six student-history read pairs is read;
+ * any other servlet/command, a query, or any other method is write. Kept outside `routeRoles` so explicitRouteRole
+ * on `/servlet/controller.<servlet>` stays unaffected for direct-reads.md R2. */
+const mobileRedirectPath=servlet+'common.MobileRedirectServlet';
+const mobileRedirectReads=new Set([
+ 'first.RegAppCommandServlet::getStudentList',
+ 'coursemanage.CourseDManageServlet::GetMyCourseList',
+ 'coursemanage.CourseDManageServlet::GetMyCourseUnitList',
+ 'coursemanage.CourseDManageServlet::GetStudentClassStatusList',
+ 'first.RegAppCommandServlet::appTestingList',
+ 'coursemanage.CourseDManageServlet::GetMyPreStudyList',
+]);
+function mobileRedirectRequestRole(method:string|undefined,parsed:URL,body?:unknown):LmsRequestRole{
+ if((method??'GET').toUpperCase()!=='POST'||parsed.search)return 'write';
+ const form=typeof body==='string'?new URLSearchParams(body):body instanceof URLSearchParams?body:null;
+ const reqServlet=form?.get('request_servlet')??'',reqCmd=form?.get('reqCmd')??'';
+ return mobileRedirectReads.has(`${reqServlet}::${reqCmd}`)?'read':'write';
+}
 /** TestpageSelectExServlet (specs/academy-mcp/gated-writes.md "Request classes"; lmsRouteRegistry.ts testpageSelectExRequestEffect):
  * `getWrongAnswerNoteResult` and `getTestExamList` are read; the three score and clinic operations are read only when the
  * `condition` member parses and none of `incorrect.create`, `similar.create`, `advance.create` equals 1, else write (an absent
@@ -121,6 +140,7 @@ export function lmsRequestRole(url:string|URL,body?:unknown,method?:string):LmsR
  const {path,operation}=lmsRoute(url,body);
  if(parsed.pathname===testpagePath)return testpageRequestRole(operation,body);
  if(parsed.pathname===reportViewPath)return (method??'GET').toUpperCase()==='POST'&&!parsed.search&&reportViews.has(operation)?'read':'write';
+ if(parsed.pathname===mobileRedirectPath)return mobileRedirectRequestRole(method,parsed,body);
  return routeRoles[path]?.[operation]??'write';
 }
 /** A fixture transport that answers `write_forbidden` (HTTP 403) to every request classed
