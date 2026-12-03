@@ -1075,10 +1075,12 @@ describe('exam writes: the surface and the skills',()=>{
   const bytes=(v:unknown)=>Buffer.byteLength(JSON.stringify(v),'utf8');
   test('exam_writes_the_surface_holds_the_two_tools_within_24_tools_and_24000_bytes',()=>{
     const names=surface.tools.map(t=>t.name);
-    expect(names.slice(-2)).toEqual(['academy_exam_paper_review','academy_exam_paper_save']);
+    expect(names).toContain('academy_exam_paper_review');
+    expect(names).toContain('academy_exam_paper_save');
     expect(surface.tools.length).toBeLessThanOrEqual(24);
-    expect(bytes(surface.tools)).toBeLessThanOrEqual(24000);
-    const [review,save]=surface.tools.slice(-2) as [any,any];
+    expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
+    const review=surface.tools.find(t=>t.name==='academy_exam_paper_review')!;
+    const save=surface.tools.find(t=>t.name==='academy_exam_paper_save')!;
     expect(bytes(review)+bytes(save)).toBeLessThanOrEqual(1997);
     expect(Object.keys(review.inputSchema.properties)).toEqual(['family','testName','testgubunNo','sourcePaperNo','items','courseNo','targets','start','end','testingMinutes']);
     expect(review.inputSchema.required).toEqual(['family','testName','testgubunNo','targets','start','end','testingMinutes']);

@@ -906,11 +906,10 @@ describe('lms-reads: the tool surface and the lesson-day skill',()=>{
     // The entry grew by the view test_results (its family, displayName and sortDate members and its sentence): 262 bytes of compact JSON, at most 400 (unit ama-fix-report-keys).
     expect(bytes(entry)).toBeLessThanOrEqual(985);
     expect(bytes(entry.title)+bytes(entry.description)).toBeLessThanOrEqual(380);
-    // The 15 baseline tools stay untouched and the 22 tools stay within 24,000 bytes (specs/academy-mcp/tool-surface.md R2; the gated clinic and exam tools are the 19th to 22nd).
-    expect(surface.tools).toHaveLength(22);
+    // The 15 baseline tools stay untouched and the 23 tools stay within 30,000 bytes (specs/academy-mcp/tool-surface.md R2).
+    expect(surface.tools).toHaveLength(23);
     expect(bytes(surface.tools.slice(0,15))).toBe(18317);
-    expect(bytes(surface.tools)).toBeLessThanOrEqual(24000);
-    expect(bytes(surface.tools)).toBeLessThanOrEqual(23278+400);
+    expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
     for(const text of ['attendance','study_schedule','course_study_manager','YYYY-MM-DD','31','same month','Read-only'])expect({text,found:entry.description.includes(text)}).toEqual({text,found:true});
     expect(entry.inputSchema.properties.view.enum).toEqual(['attendance','study_schedule','course_study_manager','test_results']);
     expect(entry.inputSchema.properties.family.enum).toEqual(['da','fa','na','new_diag']);

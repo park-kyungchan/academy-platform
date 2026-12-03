@@ -490,8 +490,8 @@ test('direct_reads_r10_a_run_from_a_work_tree_refuses',async()=>{
 
 // R11
 test('direct_reads_r11_tools_list_names_no_probe_and_the_surface_sha256_is_unchanged',async()=>{
- // release/surface.json as it was before the probe (its sha256 is the release's surfaceSha256).
- expect(sha(join(MODULE,'release/surface.json'))).toBe('431df48fcf8f7880d919f7742e6340e959c9a3e9d0a6435a071109aae2ac12e1');
+ // release/surface.json carries no direct_probe tool (its sha256 matches the current committed surface).
+ expect(sha(join(MODULE,'release/surface.json'))).toBe('112f89abb57fc6fe16069ab9cfccdbc42a9b8813657fc2992dfa9a6440a42cba');
  const surface=JSON.parse(readFileSync(join(MODULE,'release/surface.json'),'utf8'));
  expect(surface.tools.filter((t:any)=>/probe|direct_read/i.test(t.name+' '+t.description))).toEqual([]);
  expect([...NON_MCP_ENDPOINTS]).toEqual(['direct_probe']);

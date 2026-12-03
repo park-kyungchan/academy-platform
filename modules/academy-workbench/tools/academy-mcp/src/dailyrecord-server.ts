@@ -9,6 +9,7 @@ import {registerTextbookSourceTools} from './textbook-source-tools.ts';
 import {textbookPdfReaderConfiguration} from './textbook-pdf-reader.ts';
 import {dailyRecordToolConfiguration,registerDailyRecordTools,registerOfficialReportPdfTool,registerPaperPrintPdfTool} from './dailyrecord-tools.ts';
 import {LmsScheduleService,registerLmsScheduleTool} from './lms-schedule-tools.ts';
+import {StudentHistoryService,registerStudentHistoryTool} from './student-history-tools.ts';
 import {ClinicPaperService,registerClinicPaperTools} from './clinic-write-tools.ts';
 import {ExamPaperService,registerExamPaperTools} from './exam-write-tools.ts';
 import {gatedWriteLedgerConfiguration} from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger';
@@ -54,6 +55,7 @@ registerOfficialReportPdfTool(server,new OfficialReportPdfService(native?.backen
 const paperPrint=new PaperPrintPdfService(native?.backend??null,paperExecutor,join(nativeOwnerArtifactsRoot,'print-pdfs'));
 registerPaperPrintPdfTool(server,paperPrint);
 registerLmsScheduleTool(server,new LmsScheduleService(native?.backend??null));
+registerStudentHistoryTool(server,new StudentHistoryService(native?.backend??null));
 // An LMS write answer the clinic save cannot parse is kept here as private evidence (specs/academy-mcp/gated-writes.md, "Clinic and wrong-note papers").
 registerClinicPaperTools(server,new ClinicPaperService(native?.backend??null,gatedLedger.path,{printer:paperPrint,evidenceRoot:nativeOwnerArtifactsRoot+'clinic-write/http-ack'}));
 registerExamPaperTools(server,new ExamPaperService(native?.backend??null,gatedLedger.path));

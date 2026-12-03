@@ -3,6 +3,12 @@ import {JSDOM} from 'jsdom';
 import {TEXTBOOK_CATALOG_PATH,MAX_TEXTBOOK_CATALOG_BYTES,MAX_TEXTBOOK_SAMPLE_BYTES,MAX_TEXTBOOK_REFERENCE_BYTES,parseTextbookCatalog,boundedTextbookBody,qualifiedTextbookPdfUrl,textbookPdfDigest,type TextbookCatalogObservation,type TextbookPdfObservation,type TextbookSchoolLevel} from './textbookCatalogRead';
 import {PRESTUDY_PATH,PRESTUDY_SUMMARY_PATH,PRESTUDY_REPORT_PATH,TEXTBOOK_PROGRESS_PATH,PRESTUDY_VIEWS,PrestudyFormDrift,type PrestudyView,parsePrestudySearchForm,parsePrestudyList,parsePrestudySummary,prestudyRowsForStudent,parseTextbookBindings,parsePrestudyDetail,parsePrestudyReport,type PrestudyListRow,type PrestudySummaryRow,type TextbookBinding,type PrestudyReport} from './prestudyRead';
 import {LmsReadRefusal,readBoundedLmsPage,qualifyLmsScheduleInput,lmsScheduleRequest,parseLmsSchedule,type LmsScheduleInput,type LmsScheduleRead} from './lmsScheduleRead';
+import {
+  MOBILE_REDIRECT_PATH,DAY_RECORD_PATH,StudentHistoryRefusal,qualifyStudentHistoryInput,
+  mobileRedirectBody,dayRecordHistoryBody,parseRosterKeys,parseEnrollmentHistory,
+  parseAssessmentHistory,parsePrestudyHistory,parseDailyRecordHistoryPage,
+  type StudentHistoryInput,type StudentHistoryRead,type DailyRecordHistoryEntry,
+} from './studentHistoryRead';
 import {randomInt,createHash} from 'node:crypto';
 import {examRouteClass,examRouteOf} from './lmsRouteRegistry';
 import {createAcademyReadPlan,executeAcademyRead,readLiteralKey,readLiteralName,sourceResponseKey,parseTextbookScopeBinding,type AcademyReadResult,type ScopedAcademyReadPlan} from './academyReadProtocol';
@@ -168,6 +174,122 @@ export class AcademyHttpClient {
       const page=parseLmsSchedule(qualified,html,sourceDomParser.parseFromString,this.#principal.teacherKey,student);
       return {...page,observedAt:new Date().toISOString(),coverage:qualified.view==='test_results'?'first_page_of_the_search_only_not_all_history':'one_observed_page_of_the_view_not_all_history'};
     }catch(error){throw this.#lmsReadFailure(error);}
+  }
+  /** Read-only student handover history reads (specs/academy-mcp/student-history.md):
+   * app-direct views enforce the teacher roster gate (getStudentList) before fetching history;
+   * dailyrecord reads DayRecordServlet Main across requested dates and explicitly flags cross-teacher blocks. */
+  async readStudentHistory(input:{teacherLabel:string;resolvedStudent:{studentId:string;displayName:string|null}}&StudentHistoryInput):Promise<StudentHistoryRead&{observedAt:string;coverage:string}>{
+    if(!input||input.teacherLabel!==this.#principal.teacherLabel)throw Error('student_history_principal_rejected');
+    const {teacherLabel:_label,resolvedStudent,...rest}=input;
+    const qualified=qualifyStudentHistoryInput(rest);
+    if(!resolvedStudent)throw Error('tool_input_invalid');
+    const studentKey=readLiteralKey(resolvedStudent.studentId);
+    const displayName=resolvedStudent.displayName===null?null:readLiteralName(resolvedStudent.displayName);
+    if(!this.#authenticated)throw Error('authentication_required');
+    const postForm=async(path:string,body:string,operation:string)=>readBoundedLmsPage(
+      await this.#request(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},body},false,operation),
+    );
+    const verifyRoster=async()=>{
+      const rosterRaw=await postForm(
+        MOBILE_REDIRECT_PATH,
+        mobileRedirectBody('first.RegAppCommandServlet','getStudentList',{
+          pri_no:this.#principal.teacherKey,
+          clg_no:this.#principal.collegeKey,
+          search_type:'0',
+        }),
+        'student_history_roster',
+      );
+      const roster=parseRosterKeys(rosterRaw);
+      if(!roster.has(studentKey))throw new StudentHistoryRefusal('direct_scope_refused');
+    };
+    try{
+      if(qualified.view==='enrollment'){
+        await verifyRoster();
+        const raw=await postForm(
+          MOBILE_REDIRECT_PATH,
+          mobileRedirectBody('coursemanage.CourseDManageServlet','GetMyCourseList',{
+            clg_no:this.#principal.collegeKey,
+            student_pri_no:studentKey,
+          }),
+          'student_history_enrollment',
+        );
+        const parsed=parseEnrollmentHistory(raw,studentKey,displayName,qualified.knownTeacherId,qualified.knownCourseKeys);
+        return {...parsed,observedAt:new Date().toISOString(),coverage:'student_course_and_teacher_list_observed'};
+      }
+      if(qualified.view==='assessment'){
+        await verifyRoster();
+        const testParams:Record<string,string>={pri_no:studentKey};
+        if(qualified.date)testParams.date=qualified.date;
+        const testingRaw=await postForm(
+          MOBILE_REDIRECT_PATH,
+          mobileRedirectBody('first.RegAppCommandServlet','appTestingList',testParams),
+          'student_history_testing_list',
+        );
+        const statusRaw=await postForm(
+          MOBILE_REDIRECT_PATH,
+          mobileRedirectBody('coursemanage.CourseDManageServlet','GetStudentClassStatusList',{
+            clg_no:this.#principal.collegeKey,
+            student_pri_no:studentKey,
+          }),
+          'student_history_class_status',
+        );
+        let unitRaw:string|undefined;
+        if(qualified.includeUnits&&qualified.courseKey&&qualified.userCourseKey){
+          unitRaw=await postForm(
+            MOBILE_REDIRECT_PATH,
+            mobileRedirectBody('coursemanage.CourseDManageServlet','GetMyCourseUnitList',{
+              clg_no:this.#principal.collegeKey,
+              student_pri_no:studentKey,
+              course_key:qualified.courseKey,
+              user_course_key:qualified.userCourseKey,
+            }),
+            'student_history_course_units',
+          );
+        }
+        const parsed=parseAssessmentHistory(testingRaw,statusRaw,studentKey,displayName,unitRaw);
+        return {...parsed,observedAt:new Date().toISOString(),coverage:unitRaw!==undefined?'testing_class_status_and_course_units_observed':'testing_and_class_status_observed'};
+      }
+      if(qualified.view==='prestudy'){
+        await verifyRoster();
+        const raw=await postForm(
+          MOBILE_REDIRECT_PATH,
+          mobileRedirectBody('coursemanage.CourseDManageServlet','GetMyPreStudyList',{
+            school_key:this.#principal.collegeKey,
+            user_key:studentKey,
+            type:qualified.prestudyType??'0',
+          }),
+          'student_history_prestudy',
+        );
+        const parsed=parsePrestudyHistory(raw,studentKey,displayName);
+        return {...parsed,observedAt:new Date().toISOString(),coverage:'student_prestudy_history_observed'};
+      }
+      // view === 'dailyrecord'
+      const requestedTeacherKey=qualified.teacherId??this.#principal.teacherKey;
+      const records:DailyRecordHistoryEntry[]=[];
+      let otherStudentRowsOmitted=0;
+      for(const lessonDate of qualified.dates){
+        const html=await postForm(DAY_RECORD_PATH,dayRecordHistoryBody(lessonDate,requestedTeacherKey),'student_history_dailyrecord');
+        const parsed=parseDailyRecordHistoryPage(html,sourceDomParser.parseFromString,lessonDate,studentKey,requestedTeacherKey,this.#principal.teacherKey);
+        records.push(parsed.entry);
+        otherStudentRowsOmitted+=parsed.otherStudentRowsOmitted;
+      }
+      return {
+        view:'dailyrecord',
+        student:{studentKey,displayName},
+        requestedTeacherKey,
+        principalTeacherKey:this.#principal.teacherKey,
+        records,
+        otherStudentRowsOmitted,
+        observedAt:new Date().toISOString(),
+        coverage:'requested_dates_dailyrecord_read_only',
+      };
+    }catch(error){
+      if(error instanceof StudentHistoryRefusal){
+        if(error.code==='authentication_required')this.close();
+        throw Error(error.code);
+      }
+      throw this.#lmsReadFailure(error);
+    }
   }
   /** The public refusal of a failed LMS read (lms-reads.md R4, R5, R8): a redirect, an HTTP 401 or 403, a login or
    * session page closes the session and is `authentication_required` (no login is retried: `authenticate` runs once);

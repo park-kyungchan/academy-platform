@@ -1055,6 +1055,67 @@
      "change"
     ]
    }
+  },
+  {
+   "name": "academy_student_history_get",
+   "title": "인계 학생 이전 이력 조회",
+   "description": "Read-only handover history (인계 학생 이전 이력·담당·수강·평가·예습·수업일지). Give studentKey or displayName. view: enrollment (teachers, courses, diff vs knownTeacherId/knownCourseKeys), assessment (tests with teacher/class, classStatus, optional includeUnits+courseKey+userCourseKey), prestudy (prestudyType, with teacherKey), dailyrecord (dates 1..14 YYYY-MM-DD, optional prior teacherId; reports prior_teacher_scope_forbidden if LMS blocks cross-teacher read).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "view": {
+      "type": "string",
+      "enum": [
+       "enrollment",
+       "assessment",
+       "prestudy",
+       "dailyrecord"
+      ]
+     },
+     "studentKey": {
+      "type": "string"
+     },
+     "displayName": {
+      "type": "string"
+     },
+     "knownTeacherId": {
+      "type": "string"
+     },
+     "knownCourseKeys": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "date": {
+      "type": "string"
+     },
+     "courseKey": {
+      "type": "string"
+     },
+     "userCourseKey": {
+      "type": "string"
+     },
+     "includeUnits": {
+      "type": "boolean"
+     },
+     "prestudyType": {
+      "type": "string"
+     },
+     "dates": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "teacherId": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "view"
+    ]
+   }
   }
  ]
 }

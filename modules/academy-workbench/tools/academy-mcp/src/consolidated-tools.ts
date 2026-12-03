@@ -182,14 +182,18 @@ export const keptTools:readonly {name:string;title:string;description:string;inp
  {name:'academy_exam_paper_save',title:'시험지 출제·배정 저장(LMS 쓰기)',
   description:"Creates and assigns the reviewed exam once, only after the teacher approves: reviewToken, userApproved true, the reviewed change. saved after readback, else unverified: no retry.",
   inputSchema:schema({reviewToken:sha,userApproved:bool,change:obj},['reviewToken','userApproved','change'])},
+ // The eighth new tool: read-only student handover history across prior teachers/courses, assessments, prestudy and DailyRecord dates (specs/academy-mcp/student-history.md).
+ {name:'academy_student_history_get',title:'인계 학생 이전 이력 조회',
+  description:"Read-only handover history (인계 학생 이전 이력·담당·수강·평가·예습·수업일지). Give studentKey or displayName. view: enrollment (teachers, courses, diff vs knownTeacherId/knownCourseKeys), assessment (tests with teacher/class, classStatus, optional includeUnits+courseKey+userCourseKey), prestudy (prestudyType, with teacherKey), dailyrecord (dates 1..14 YYYY-MM-DD, optional prior teacherId; reports prior_teacher_scope_forbidden if LMS blocks cross-teacher read).",
+  inputSchema:schema({view:oneOf('enrollment','assessment','prestudy','dailyrecord'),studentKey:str,displayName:str,knownTeacherId:str,knownCourseKeys:strs,date:str,courseKey:str,userCourseKey:str,includeUnits:bool,prestudyType:str,dates:strs,teacherId:str},['view'])},
 ];
 
 /** Surface order: runtime, DailyRecord, student, DailyTest and paper, textbook, items and clinic, prestudy, CISM; then the new tools. */
 export const baselineSurfaceOrder=['academy_runtime_inspect','academy_dailyrecord_get','academy_dailyrecord_review','academy_dailyrecord_save','academy_student_resolve',
  'academy_dailytest_history','academy_paper_inspect','academy_textbook_section_results_get','academy_clinic_paper_status_get','academy_item_lookup',
  'academy_textbook_catalog_get','academy_prestudy_get','academy_cism_get','academy_cism_weekly_review','academy_cism_weekly_save'] as const;
-/** The new tools of Waves 3 to 5 already built (specs/academy-mcp/tool-surface.md R2). */
-export const newSurfaceTools=['academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_lms_schedule_get','academy_clinic_paper_review','academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save'] as const;
+/** The new tools of Waves 3 to 6 already built (specs/academy-mcp/tool-surface.md R2). */
+export const newSurfaceTools=['academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_lms_schedule_get','academy_clinic_paper_review','academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save','academy_student_history_get'] as const;
 export const surfaceOrder=[...baselineSurfaceOrder,...newSurfaceTools] as const;
 
 /** `release/surface.json` as built from this module. */
