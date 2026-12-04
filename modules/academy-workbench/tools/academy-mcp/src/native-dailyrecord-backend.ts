@@ -232,6 +232,7 @@ const sessionMode=new AsyncLocalStorage<OwnerSessionMode>();
 /** MJ-1: the same mode is set on the request store of the client (`readModeGuard.ts`), so that `#request` of a client in `read` mode refuses a request that is not
  * on the read routes. A client built into a pinned bundle has its own store: its `runInRequestMode` export is captured by `nativeDailyRecordConfiguration`. */
 let bundleRequestMode:(<T>(mode:OwnerSessionMode,fn:()=>T)=>T)|null=null;
+let bundleParseHtml:((html:string,mime:DOMParserSupportedType)=>Document)|null=null;
 export const runInSessionMode=<T>(mode:OwnerSessionMode,fn:()=>T):T=>sessionMode.run(mode,()=>runInRequestMode(mode,()=>bundleRequestMode?bundleRequestMode(mode,fn):fn()));
 export const sessionModeOfTool=(toolName:string):OwnerSessionMode=>/_save$/.test(toolName)?'write':'read';
 /** The owner session cache of the read paths: `cache` is `OwnerSessionCache` of academyHttpClient.ts. */
@@ -922,7 +923,7 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     };
     return {
       entity:{reader:{callDirectServlet:direct},principal:{teacherKey,collegeKey},items,newDiag,books},
-      html:{principal,direct:direct as never,html:(request:{path:string;method:'GET'|'POST';body?:string})=>call(()=>{
+      html:{principal,parseHtml:(html:string,mime:DOMParserSupportedType)=>{if(!bundleParseHtml)throw Error('html_dom_parser_unavailable');return bundleParseHtml(html,mime);},direct:direct as never,html:(request:{path:string;method:'GET'|'POST';body?:string})=>call(()=>{
         if(!this.client.fetchReadPage)throw Error('read_page_transport_unavailable');return this.client.fetchReadPage(request);}),
         downloadTextbookPdf:async(input:{schoolLevel:TextbookSchoolLevel;documentRef:string})=>{
           const pdf=await this.readTextbookPdf(input.schoolLevel,input.documentRef) as unknown as Record<string,unknown>;
@@ -1112,6 +1113,7 @@ export async function nativeDailyRecordConfiguration(args:readonly string[],save
   const module=await import('data:text/javascript;base64,'+Buffer.from(source.replace('from "jsdom"','from '+JSON.stringify(pathToFileURL(jsdom).href))).toString('base64'));
   if(typeof module.AcademyHttpClient!=='function')throw Error('native_dailyrecord_client_required');
   if(typeof module.runInRequestMode==='function')bundleRequestMode=module.runInRequestMode as typeof bundleRequestMode;
+  if(typeof module.sourceDomParser?.parseFromString==='function')bundleParseHtml=module.sourceDomParser.parseFromString as typeof bundleParseHtml;
   const password=process.env.DC_ACADEMY_HTTP_PASSWORD;delete process.env.DC_ACADEMY_HTTP_PASSWORD;
   if(!password)throw Error('native_http_secret_required');
   const client=new module.AcademyHttpClient({teacherLabel:owner.teacherLabel,teacherKey:owner.teacherSourceKey,collegeKey:owner.collegeSourceKey},...(options.transport?[options.transport]:[])) as SourcePort;

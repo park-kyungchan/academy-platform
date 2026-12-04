@@ -5,7 +5,6 @@ import {coverageNotice,publicReadFailure,structuredFailure,type CauseClass,type 
 import {readOnlyAnnotations} from './contracts.ts';
 import {toolResult} from './tool-result.ts';
 import {lookupTextbookToc} from './textbook-toc.ts';
-import {sourceDomParser} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient';
 import {attendanceWindows,LMS_DIRECT_KEY,parseAttendance,type LmsOption} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsScheduleRead';
 import {
   COURSE_DMANAGE_PATH,parsePrestudyReport,parsePrestudySummary,prestudyAiReportPath,prestudyDirectDetail,prestudyDirectRows,PRESTUDY_SUMMARY_PATH,prestudyRowsForStudent,
@@ -28,8 +27,11 @@ export interface DirectReadCall {
   servletPath:string;nameParam:'reqCmd'|'p_process';name:string;method?:'GET'|'POST';params?:Record<string,string>;expectedFormat?:'json'|'enveloped_json';
 }
 export interface HtmlPageRequest {path:string;method:'GET'|'POST';body?:string}
+export type HtmlDomParser=(html:string,mime:DOMParserSupportedType)=>Document;
 export interface HtmlReadPort {
   principal:HtmlReadPrincipal;
+  /** HTML/XML parser supplied by the pinned client bundle (never bundle jsdom into dailyrecord-server.mjs). */
+  parseHtml:HtmlDomParser;
   /** A read-classed direct servlet call (`AcademyHttpClient.callDirectServlet`). */
   direct(input:DirectReadCall):Promise<unknown>;
   /** One read-classed page fetch: the body of the page, already bounded to 2 MiB. */
@@ -179,7 +181,7 @@ export async function prestudyGet(rawInput:unknown,port:HtmlReadPort){
       if(analysisKey!==null&&useAi){
         try{
           const html=await fetchHtmlReadPage(port,{path:prestudyAiReportPath(analysisKey),method:'GET'});
-          const report=parsePrestudyReport(html,sourceDomParser.parseFromString);
+          const report=parsePrestudyReport(html,port.parseHtml);
           aiReport={scores:report.scores,sections:report.sections};
         }catch(error){
           if(error instanceof Error&&error.message==='prestudy_report_not_ready')omissions.push('ai_report_not_ready');
@@ -199,7 +201,7 @@ export async function prestudyGet(rawInput:unknown,port:HtmlReadPort){
     if(student&&student.displayName===null)omissions.push('summary_needs_studentName');
     else{
       try{
-        const all=parsePrestudySummary(await fetchHtmlReadPage(port,{path:PRESTUDY_SUMMARY_PATH,method:'GET'}),sourceDomParser.parseFromString);
+        const all=parsePrestudySummary(await fetchHtmlReadPage(port,{path:PRESTUDY_SUMMARY_PATH,method:'GET'}),port.parseHtml);
         summary=student?prestudyRowsForStudent(all,student.displayName!):all;
       }catch(error){omissions.push('summary_unavailable:'+(error instanceof Error?error.message:'error').slice(0,60));}
     }
@@ -238,7 +240,7 @@ export async function attendanceGet(rawInput:unknown,port:HtmlReadPort){
     let groups:LmsOption[]=[],students:LmsOption[]=[];
     for(const w of windows){
       const html=await fetchHtmlReadPage(port,{path:w.request.path,method:'GET'});
-      const page=parseAttendance(html,sourceDomParser.parseFromString,port.principal.teacherKey,{month:w.month,...(w.range?{range:w.range}:{})});
+      const page=parseAttendance(html,port.parseHtml,port.principal.teacherKey,{month:w.month,...(w.range?{range:w.range}:{})});
       rows.push(...page.rows);
       if(!groups.length){groups=page.groups;students=page.students;}
     }
@@ -258,7 +260,7 @@ export async function cismGet(rawInput:unknown,port:HtmlReadPort){
     const input=cismGetSchema.parse(rawInput);
     const omissions:string[]=[];
     const teacher={teacherKey:port.principal.teacherKey,teacherLabel:port.principal.teacherLabel};
-    const read=async(date:string)=>parseCismReport(await fetchHtmlReadPage(port,{path:cismPath(port,date),method:'GET'}),sourceDomParser.parseFromString,date,teacher);
+    const read=async(date:string)=>parseCismReport(await fetchHtmlReadPage(port,{path:cismPath(port,date),method:'GET'}),port.parseHtml,date,teacher);
     if(input.month!==undefined){
       if(input.date!==undefined)omissions.push('date_ignored_month_given');
       const monthReports=[];
@@ -295,7 +297,7 @@ export async function textbookCatalogGet(rawInput:unknown,port:HtmlReadPort){
       return {status:'observed' as const,toc,coverage:coverageNotice('pinned_toc_only',toc&&toc.status==='not_found'?['book_not_in_pinned_toc']:[]),sourceRequests:0,observedAt:observedAt(port)};
     const schoolLevel:TextbookSchoolLevel=input.schoolLevel??'middle';
     const path=TEXTBOOK_CATALOG_PATH+(schoolLevel==='middle'?'':'&grade='+schoolLevel);
-    const catalog=parseTextbookCatalog(await fetchHtmlReadPage(port,{path,method:'GET'}),sourceDomParser.parseFromString,schoolLevel);
+    const catalog=parseTextbookCatalog(await fetchHtmlReadPage(port,{path,method:'GET'}),port.parseHtml,schoolLevel);
     const kind=input.documentKind??'all';
     const needle=input.query?.toLocaleLowerCase();
     const matched=catalog.entries.filter(e=>(kind==='all'||e.kind===kind)&&(!needle||[e.filename,...e.sourceLabels].some(s=>s.toLocaleLowerCase().includes(needle))));

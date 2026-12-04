@@ -943,7 +943,7 @@ function u3bPort(o:{principal?:HtmlReadPrincipal;direct?:Record<string,(call:Dir
   const sent:Sent[]=[];
   const direct={...DIRECT,...(o.direct??{})};
   const port:HtmlReadPort={
-    principal:o.principal??U3B_PRINCIPAL,now:()=>U3B_NOW,
+    principal:o.principal??U3B_PRINCIPAL,parseHtml:sourceDomParser.parseFromString,now:()=>U3B_NOW,
     async direct(call){
       const body=new URLSearchParams({[call.nameParam]:call.name,...(call.params??{})}).toString();
       sent.push({kind:'direct',name:call.name,method:call.method??'POST',path:call.servletPath,body,role:lmsRequestRole(call.servletPath+'?'+call.nameParam+'='+call.name,body,call.method??'POST')});
