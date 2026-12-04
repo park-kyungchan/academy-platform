@@ -122,6 +122,8 @@ if not os.path.exists(final):
             arch = subprocess.run(['git', '-C', REPO, 'archive', full, MOD, 'apps/academy/dc-gang-a/src'], capture_output=True, check=True).stdout
             subprocess.run(['tar', '-x', '-C', tmp], input=arch, check=True)
             os.symlink(DEPS, os.path.join(tmp, MOD, 'node_modules'))
+            APP_DEPS = os.path.join(REPO, 'apps/academy/dc-gang-a/node_modules')
+            if os.path.isdir(APP_DEPS): os.symlink(APP_DEPS, os.path.join(tmp, 'apps/academy/dc-gang-a/node_modules'))
             for i, source in enumerate(sources):
                 out = os.path.join(tmp, 'out%d.mjs' % i)
                 subprocess.run(['/usr/local/bin/bun', 'build', MOD + '/' + source, '--target=bun', '--outfile=' + out], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
