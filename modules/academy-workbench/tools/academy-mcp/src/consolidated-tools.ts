@@ -39,7 +39,7 @@ export const surfaceTools:readonly SurfaceTool[]=[
   description:'Official answer, unit and pattern of up to 32 numeric item labels. Unknown labels are listed in notFoundLabels.',
   inputSchema:schema({labels:strs,...who,bookLabel:str},['labels'])},
  {name:'academy_textbook_catalog_get',title:'교재 목차·카탈로그',
-  description:'With book (가우스 5-1-2, +unit): units, pages and chapter assessments from kept data, no LMS request. Otherwise the LMS textbook PDF catalog (schoolLevel, documentKind, query); downloadDocumentRef saves one catalog PDF.',
+  description:'With book (가우스 5-1-2, +unit 6, 6-5 or 2-4-5): units, pages, chapter assessments and structure (대단원-중단원-소단원 names, section components, each unit\'s LMS, DailyTest and DailyRecord code with its basis) from kept data, no LMS request. Otherwise the LMS textbook PDF catalog (schoolLevel, documentKind, query); downloadDocumentRef saves one catalog PDF.',
   inputSchema:schema({book:str,unit:str,schoolLevel:oneOf('elementary','middle','high'),documentKind:oneOf('sample','answer','repair','daily','other','all'),query:str,downloadDocumentRef:str})},
  {name:'academy_prestudy_get',title:'예습영상·AI 리포트',
   description:'Prestudy videos: waiting[], completed[], summary[]; status all|waiting|completed. prestudyKey or analysisKey gives that video\'s detail and AI report (scores, sections).',

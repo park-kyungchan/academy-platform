@@ -43,13 +43,19 @@ The rules come from the newest records the teacher accepted, which win over olde
   - `- 소인수분해 오답/유사 클리닉·Daily Test 미실시로 다음 수업으로 이월` → memo `- 소인수분해 오답클리닉·유사클리닉과 DailyTest는 다음 수업에서 진행합니다.`
 - **M3. Book names.** Brand first, then `중` for middle school or nothing for elementary, then `grade-term-volume`. Write the volume only if the source states it (`N권` or a third number).
   - `초5-2 가우스 2권` → `가우스 5-2-2`; `가우스5-2-1` → `가우스 5-2-1`; `가우스 중1-1 1권` → `가우스 중1-1-1`; `22개정 가우스 중1-1-2` → `가우스 중1-1-2`; `중1-1 가우스 플러스` → `가우스플러스 중1-1`.
+  - In a unit line, the book is written spelled out as M5 says (`bookDisplay`): `가우스 중학교 1학년 1학기(시리즈 1)`. The short form above remains the name to look a book up with.
 - **M4. Davinci keeps its literal.** Reorder and space a Davinci name, but never add or drop a number in it, and never infer a middle-school Davinci series.
-- **M5. Unit codes and titles are kept literally.**
-  - Never convert between a two-part and a three-part code. A DailyTest line keeps its DailyTest's own code: `2-4-1 비례식의 성질`.
+- **M5. A unit line names the book and every level of the unit, from the book's structure.** `academy_textbook_catalog_get` with `book` and `unit` answers `structure`: write the record's `bookDisplay.text`, a comma, then the unit's `recordLabel.text` (each level as `대단원N.`, `중단원NN.`, `소단원N.` with the number its TOC prints and its title, joined by ` > `), then the activity and status (act-rq-6db4a579a2eec469a216410128d3e237).
+  - `- 가우스 중1-1-1, 2-4-4 유리수의 곱셈 개념예제·기본문제 풀이 및 오답 완료` → `- 가우스 중학교 1학년 1학기(시리즈 1), 대단원2.정수와 유리수 > 중단원04.유리수의 계산 > 소단원4.유리수의 곱셈 개념예제·기본문제 풀이 및 오답 완료`
+  - The teacher confirmed this form for every elementary and middle-school series (`basis` `teacher_confirmed`). A null text (`pending_teacher_decision`: high school): ask the teacher; never build the label by hand.
+  - The unit's codes per source (`codes.lms`, `codes.dailyTest`) are how the LMS and a DailyTest name the same unit (2-5 for 소단원4… of 중단원04): use them to find the unit, never write one source's code for another.
+  - A DailyTest line is written the same way: find the unit by its DailyTest code (`codes.dailyTest`; elementary `2-4-5` = term 2 + 대단원 4, 소단원 5, the term digit is not written) and write the book and `recordLabel`: `- 가우스 초등학교 5학년 2학기(시리즈 2), 대단원4.소수의 곱셈 > 소단원5.(1보다 작은 소수)×(1보다 작은 소수)의 계산 DailyTest 기본 100점·발전 100점`.
+  - Elementary 다빈치: a line about a whole study group ends at the group (`recordLabel.groupText`): `대단원1.분수의 나눗셈 > 분수의 나눗셈 (2)`; a line about one 소단원 adds it (`recordLabel.text`).
   - Add no code or title that the source lacks.
   - A chapter assessment is `N단원 대단원총괄평가`.
   - A bare list number loses its period: `7. 일차방정식의 풀이(응용)` → `7 일차방정식의 풀이(응용)`.
   - `*` becomes `×`.
+
 - **M6. Vocabulary.** Write the left form, never the forms on the right:
   - `DailyTest` ← `Daily Test`, `[DailyTest]`
   - `개념백지테스트` ← `개념 백지테스트`, `백지테스트`
@@ -66,3 +72,5 @@ The rules come from the newest records the teacher accepted, which win over olde
 - **M10. Units of measure.** `N문항` (never `N문제`), `N문항 중 K문항 정답`, `N점`, `p.N~p.M`, `N회차`, `N번`.
   - `(1·2회, 10문제 중 9정답)` → `(1·2회, 10문항 중 9문항 정답)`
 - **M11. Codes.** Keep printed-paper codes (`(#<code>)`), item numbers, item IDs and phone numbers exactly. Remove edition labels and informal qualifiers such as `어려운 시험지` (write `<unit title>(#<code>)` directly).
+- **M12. One unit, one line (written once).** In one field, the sections of one unit (the same 대단원, 중단원 and 소단원) go on one line: the book and the unit label once, then the sections joined by `·`. Sections with different statuses are grouped by status, the groups separated by `, `. This holds for `progress`, `homework` and `lessonMemo`, and is the first way to stay within F9: one unit line of M5 takes about 150 to 200 units.
+  - `- 가우스 중1-1-1, 2-4-4 유리수의 곱셈 개념예제·기본문제 풀이 및 오답 완료` + `- 가우스 중1-1-1, 2-4-4 유리수의 곱셈 필수예제 풀이 및 오답 완료` + `- 가우스 중1-1-1, 2-4-4 유리수의 곱셈 유형다지기 풀이 완료` + `- 가우스 중1-1-1, 2-4-4 유리수의 곱셈 Daily Restudy 풀이 완료` → `- 가우스 중학교 1학년 1학기(시리즈 1), 대단원2.정수와 유리수 > 중단원04.유리수의 계산 > 소단원4.유리수의 곱셈 개념예제·기본문제·필수예제 풀이 및 오답 완료, 유형다지기·Daily Restudy 풀이 완료`

@@ -233,3 +233,41 @@ test('repair check 5: the build over raw pages 1-16 keeps the TOC page, drops th
     expect(records[1].units.map((u:any)=>u.code)).toEqual(['5-1','5-2',null,'6-1','6-2','6-3',null,'7-1','7-2',null]);
   }finally{await rm(dir,{recursive:true,force:true});}
 },30000);
+
+// TASK-TOC-2. The structure of every catalog sample book: 대단원-중단원-소단원 with the code of each source (2026-12-04).
+test('structure: every catalog sample book has its hierarchy and per-source codes', () => {
+  const data = JSON.parse(readFileSync(resolve(import.meta.dir, '../data/textbook-structure.json'), 'utf8'));
+  expect(data.schemaVersion).toBe('academy.textbook-structure/1');
+  expect(data.records.map((r: {filename: string}) => r.filename).sort()).toEqual([...catalogSamples].sort());
+  for (const r of data.records) { expect(r.sourceSha256).toMatch(/^[a-f0-9]{64}$/); expect(r.units.length).toBeGreaterThan(0); }
+});
+test('structure: middle-school Gauss 2-4-5 is 정수와 유리수 > 유리수의 계산 > 유리수의 나눗셈; LMS and DailyTest say 2-5', () => {
+  const out: any = lookupTextbookToc('가우스 중1-1-1', '2-4-5');
+  const units = out.records[0].structure.units;
+  expect(units.length).toBe(1);
+  expect(units[0].names).toEqual(['정수와 유리수', '유리수의 계산', '유리수의 나눗셈']);
+  expect(units[0].codes.dailyRecord).toEqual({code: '2-4-5', basis: 'teacher_confirmed'});
+  expect(units[0].codes.lms.code).toBe('2-5');
+  expect(out.records[0].structure.bookDisplay).toEqual({text: '가우스 중학교 1학년 1학기(시리즈 1)', basis: 'teacher_confirmed'});
+  const four: any = lookupTextbookToc('가우스 중1-1-1', '2-4-4');
+  expect(four.records[0].structure.units.find((u: any) => u.codes.dailyRecord.code === '2-4-4').recordLabel).toMatchObject({text: '대단원2.정수와 유리수 > 중단원04.유리수의 계산 > 소단원4.유리수의 곱셈', basis: 'teacher_confirmed'});
+  const dt: any = lookupTextbookToc('가우스 5-2-2', '2-4-5');
+  expect(dt.records[0].structure.units.find((u: any) => u.matchedBy.includes('dailyTest')).recordLabel.text).toBe('대단원4.소수의 곱셈 > 소단원5.(1보다 작은 소수)×(1보다 작은 소수)의 계산');
+  // A two-part code names a minor for the LMS and a middle unit for the DailyRecord path: matchedBy keeps them apart.
+  const two: any = lookupTextbookToc('가우스 중1-1-1', '2-4');
+  const by = two.records[0].structure.units.map((u: any) => [u.minor.title, u.matchedBy.join(',')]);
+  expect(by).toEqual([['유리수의 덧셈과 뺄셈', 'middle'], ['유리수의 곱셈', 'minor,middle,lms,dailyTest'], ['유리수의 나눗셈', 'middle']]);
+});
+test('structure: elementary Gauss 4-7 is 소수의 곱셈 > 곱의 소수점의 위치 and its DailyTest code carries the term', () => {
+  const out: any = lookupTextbookToc('가우스 5-2-2', '4-7');
+  const u = out.records[0].structure.units[0];
+  expect(u.names).toEqual(['소수의 곱셈', '곱의 소수점의 위치']);
+  expect(u.codes.dailyTest).toEqual({code: '2-4-7', basis: 'teacher_confirmed'});
+  expect(u.middle).toBeNull();
+});
+test('structure: elementary Davinci keeps the study group (1-2 분수의 나눗셈 (2)) as the LMS unit', () => {
+  const out: any = lookupTextbookToc('다빈치 6-2-1', '1-2');
+  const units = out.records[0].structure.units.filter((u: any) => u.matchedBy.includes('lms'));
+  expect(units.length).toBeGreaterThan(0);
+  for (const u of units) expect(u.names.slice(0, 2)).toEqual(['분수의 나눗셈', '분수의 나눗셈 (2)']);
+});

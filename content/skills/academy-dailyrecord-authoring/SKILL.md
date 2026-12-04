@@ -34,7 +34,7 @@ The full rules, with examples, are in [references/writing-rules.md](references/w
 - **Lines.** Every line starts with `- `; lines are separated by one line-feed character (U+000A); no blank line, fence, indent, number or table. A text field never holds the two characters backslash and `n` in place of a line feed (ERR-20261116-002): in a JSON value the line feed is written as the escape `\n`, which the tool reads as one character, never as `\\n`. Check the readback for a literal backslash.
 - **One item per line, with its book.** `- <book>, <unit code> <unit title> <activity> <status>`. A progress line ends with its status or score; a homework line ends with the task; a memo line is a whole sentence ending in `니다.`.
 - **Mapping.** Done in the lesson → `progress`. Assigned for next time → `homework`. Plans, carry-overs, reasons, requests and how-to sentences → `lessonMemo`.
-- **Names.** Canonical book names, vocabulary and units as the reference lists them. Unit codes and titles are kept literally. A progress line names a unit that `academy_textbook_catalog_get` with `book` lists for its book.
+- **Names.** Canonical book names, vocabulary and units as the reference lists them. Unit codes and titles are kept literally. A line names the book and the unit as `structure` of `academy_textbook_catalog_get` (`book`, `unit`) spells them (`bookDisplay`, `recordLabel`; M5), and the sections of one unit share one line (M12).
 - **Length.** At most 400 units per text field, where every character above U+007F (every Korean character) counts 2: about 200 Korean characters. Longer text is refused with `invalid_explicit_field_value`.
 
 ## 3. Facts that must not change
