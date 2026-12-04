@@ -278,14 +278,14 @@ export async function cismGet(rawInput:unknown,port:HtmlReadPort){
 
 // ---- academy_textbook_catalog_get -------------------------------------------------------------------------------------
 export const textbookCatalogGetSchema=z.object({
-  book:z.string().trim().min(1).max(200).optional(),unit:z.string().trim().regex(/^\d{1,2}(?:-\d{1,2})?$/).optional(),
+  book:z.string().trim().min(1).max(200).optional(),unit:z.string().trim().regex(/^\d{1,2}(?:-\d{1,2}){0,2}$/).optional(),
   query:z.string().trim().min(1).max(200).optional(),
   schoolLevel:z.enum(['elementary','middle','high']).optional(),
   documentKind:z.enum(['sample','answer','repair','daily','other','all']).optional(),
   downloadDocumentRef:z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export type TextbookCatalogGetInput=z.infer<typeof textbookCatalogGetSchema>;
-export const textbookCatalogGetDescription='Textbook units and PDF catalog. book (+unit): units, pages and chapter assessments from pinned TOC text, no LMS request. query, schoolLevel, documentKind: the LMS answer/sample PDF catalog. downloadDocumentRef: save one observed PDF (owner side). Every member is optional and combinable.';
+export const textbookCatalogGetDescription='Textbook units and PDF catalog. book (+unit): units, pages, chapter assessments and the structure (대단원-중단원-소단원, sections, the code of each source) from pinned data, no LMS request. query, schoolLevel, documentKind: the LMS answer/sample PDF catalog. downloadDocumentRef: save one observed PDF (owner side). Every member is optional and combinable.';
 const MAX_CATALOG_ENTRIES=100;
 export async function textbookCatalogGet(rawInput:unknown,port:HtmlReadPort){
   return guardedHtmlRead(['pinned_toc','GaStudyAnswer'],async()=>{
