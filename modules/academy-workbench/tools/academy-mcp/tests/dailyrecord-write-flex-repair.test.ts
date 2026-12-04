@@ -2,7 +2,8 @@ import {expect,test} from 'bun:test';
 import {readdirSync,readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {DailyRecordService} from '../src/dailyrecord.ts';
-import {registerDailyRecordTools} from '../src/dailyrecord-tools.ts';
+import {surfaceDocument} from '../src/consolidated-tools.ts';
+import {registerEntitySurface} from '../src/entity-surface-tools.ts';
 import {backend,clock,fact,observation,safeguard} from './dailyrecord-fixture.ts';
 
 // TASK-FLEX-1R. Fictional records only. A supplied fact that contradicts a
@@ -74,8 +75,11 @@ test('repair check 3: the Blocking 1 statements are gone from docs and the handl
     'Every call requires current user purpose',
   ].filter(stale=>text.includes(stale))).toEqual([]);
 
+  // The handle is issued by academy_dailyrecord_get (intake is no longer a tool); review is its consumer and never names the handle the old way.
   const descriptions=new Map<string,string>();
-  registerDailyRecordTools({registerTool:(name:string,config:{description:string})=>{descriptions.set(name,config.description);}} as any,new DailyRecordService());
-  for(const tool of ['academy_dailyrecord_review','academy_dailyrecord_intake'])expect(descriptions.get(tool)).toContain('authoringHandle.observationHandle');
-  expect(descriptions.get('academy_dailyrecord_review')).not.toContain('(authoringHandle)');
+  registerEntitySurface({registerTool:(name:string,config:{description:string})=>{descriptions.set(name,config.description);}} as any,{ports:null,daily:new DailyRecordService(),official:null as never,paperPrint:null as never});
+  const surface=new Map(surfaceDocument().tools.map(t=>[t.name,t.description]));
+  expect(surface.get('academy_dailyrecord_get')).toContain('authoringHandle.observationHandle');
+  expect(descriptions.get('academy_dailyrecord_review')).toBeString();
+  expect(surface.get('academy_dailyrecord_review')).not.toContain('(authoringHandle)');
 });

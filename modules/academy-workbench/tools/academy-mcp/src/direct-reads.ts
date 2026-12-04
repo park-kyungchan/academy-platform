@@ -20,7 +20,7 @@ const refuse=(code:string):never=>{throw new DirectProbeRefusal(code);};
 export const PROBE_BASE_URL='https://dc.gang-a.kr';
 /** Where an app entry is POSTed (Interface "Allowlist", "How an entry is sent"). */
 export const MOBILE_REDIRECT_PATH='/servlet/controller.common.MobileRedirectServlet';
-export const ALLOWLIST_SCHEMA='academy.direct-reads-allowlist/1';
+export const ALLOWLIST_SCHEMA='academy.direct-reads-allowlist/2';
 /** Interface "Write prefixes": open, a prefix may be added and none is removed (R2). */
 export const WRITE_PREFIXES=['set','add','remove','update','delete','forced','call','complete','reserve','marking',
  'save','insert','send','modify','upload','cancel','regist'] as const;
@@ -32,16 +32,15 @@ const operationName=/^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const paramName=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 /** R6: a top-level answer field is named only when its name matches this. */
 export const FIELD_NAME=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-const appServlet=/^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)*\.[A-Z][A-Za-z0-9]{0,63}$/;
 const siteServlet=/^\/servlet\/controller\.[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)*\.[A-Z][A-Za-z0-9]{0,63}$/;
 const names=z.array(z.string().regex(paramName)).max(64).refine(list=>new Set(list).size===list.length);
 const entrySchema=z.object({
  servlet:z.string().max(200),
- via:z.literal('MobileRedirectServlet').nullable(),
+ via:z.null(),
  nameParam:z.enum(['reqCmd','p_process']),
  name:z.string().regex(operationName),
  method:z.enum(['GET','POST']),
- contentType:z.enum(['application/json','text/html']),
+ contentType:z.enum(['text/x-json','application/json','text/html']),
  params:names,
  studentKeyParams:names,
  teacherKeyParams:names,
@@ -53,8 +52,7 @@ const entrySchema=z.object({
  confirmed:z.object({reportAt:z.iso.datetime(),httpStatus:z.number().int().min(100).max(599),contentType:z.string().max(100)}).strict().nullable(),
 }).strict().superRefine((entry,ctx)=>{
  const bad=(message:string)=>ctx.addIssue({code:'custom',message});
- if(entry.via===null?!siteServlet.test(entry.servlet):!appServlet.test(entry.servlet))bad('servlet');
- if(entry.via!==null&&entry.method!=='POST')bad('method');
+ if(!siteServlet.test(entry.servlet))bad('servlet');
  if(entry.studentKeyParams.some(n=>!entry.params.includes(n)))bad('studentKeyParams');
  if(entry.teacherKeyParams.some(n=>entry.params.includes(n)))bad('teacherKeyParams');
  if(entry.collegeKeyParams.some(n=>entry.params.includes(n)||entry.teacherKeyParams.includes(n)))bad('collegeKeyParams');
@@ -77,7 +75,8 @@ export function writePrefixOf(word:string):string|null{
  * name of those two servlets is classed write; its exam write routes and the candidates' `write` rows class by
  * path and operation. */
 export function registryClassesWrite(path:string,name:string,method:string):boolean{
- if(path===TESTPAGE_SELECT_EX_PATH&&testpageSelectExRequestEffect(name)==='write')return true;
+ if(path==='/servlet/controller.first.RegAppCommandServlet'&&name==='appTestingUserAnswerResult')return true;
+ if(path===TESTPAGE_SELECT_EX_PATH&&!(method==='GET'&&name==='getTestOption')&&testpageSelectExRequestEffect(name)==='write')return true;
  if(path==='/servlet/controller.common.ReportViewServlet'&&reportViewRequestEffect(method,name)==='write')return true;
  if(examRouteClass('GET',path,name)==='write'||examRouteClass('POST',path,name)==='write')return true;
  return sourceEndpointCandidates().some(c=>c.semanticEffect==='write'&&c.operation===name&&c.routeTemplate.split('?')[0]===path);
@@ -128,9 +127,9 @@ export function checkCallList(value:unknown,entries:readonly AllowlistEntry[]):P
   return {entry:entry!,params};
  });
 }
-/** R13: the roster read is the app entry `first.RegAppCommandServlet` `getStudentList` whose teacher key is `pri_no`. */
+/** R13: the direct entry `/servlet/controller.first.RegAppCommandServlet` `getStudentList` whose teacher key is `pri_no`. */
 export function rosterEntryOf(entries:readonly AllowlistEntry[]):AllowlistEntry{
- const entry=entries.find(e=>e.via==='MobileRedirectServlet'&&e.servlet==='first.RegAppCommandServlet'&&e.nameParam==='reqCmd'
+ const entry=entries.find(e=>e.via===null&&e.servlet==='/servlet/controller.first.RegAppCommandServlet'&&e.nameParam==='reqCmd'
   &&e.name==='getStudentList'&&e.method==='POST'&&e.teacherKeyParams.includes('pri_no')&&e.params.includes('search_type'));
  if(!entry)refuse('direct_scope_refused');
  return entry!;
@@ -314,6 +313,13 @@ export class ProbeTransport {
  }
 }
 const loginOrSessionPath=/^\/(c_login\.jsp|servlet\/controller\.login\.LoginServlet)$|(normal|popup)_session_error\.jsp$/i;
+const isProbeStaleSessionText=(text:string):boolean=>{
+ if(isLoginOrSessionPage(text))return true;
+ if(/c_login\.jsp|SERVER_RET_SESSION_INVALID|SERVER_RET_SESSION_INACTIVE/i.test(text))return true;
+ if(/(?:top\.)?location(?:\.href)?\s*=\s*['"][^'"]*(?:login|session_error)/i.test(text))return true;
+ if(text.length<=512&&/<script\b/i.test(text)&&/\b(?:top\.)?location(?:\.href)?\s*=/i.test(text))return true;
+ return false;
+};
 
 /** How an entry is sent (Interface "Allowlist"): its teacher and college keys are the verified login's. */
 export function requestOf(entry:AllowlistEntry,params:readonly [string,string][],keys:{teacherKey:string;collegeKey:string}):{path:string;method:'GET'|'POST';body?:string}{
@@ -417,9 +423,14 @@ export async function runProbe(input:ProbeRunInput):Promise<string>{
    }catch(error){throw new DirectProbeRefusal(codeOf(error,t,'academy_transport_failed'));}
    const wallMs=ms(start),location=response.headers.get('location');
    let auth=false;
-   if(response.status>=300&&response.status<400){
+   if(response.status===401||response.status===403){
+    auth=true;
+   }else if(response.status>=300&&response.status<400){
     try{auth=location!==null&&loginOrSessionPath.test(new URL(location,PROBE_BASE_URL).pathname);}catch{}
-   }else if(!answer.over&&isLoginOrSessionPage(new TextDecoder().decode(answer.body)))auth=true;
+   }else if(!answer.over){
+    const decoded=new TextDecoder().decode(answer.body);
+    if(isProbeStaleSessionText(decoded)||(answer.body.length===0&&mediaTypeOf(response.headers.get('content-type'))==='text/html'))auth=true;
+   }
    return {response,answer,wallMs,auth};
   };
   // R13: the roster, counted in the run line and not as a call.

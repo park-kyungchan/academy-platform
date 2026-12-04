@@ -1,66 +1,43 @@
 import './network-deny.ts';
-import {appendFileSync,existsSync,readdirSync,readFileSync,mkdirSync} from 'node:fs';
+import {appendFileSync,existsSync,readFileSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {McpServer} from '@modelcontextprotocol/server';
 import {StdioServerTransport} from '@modelcontextprotocol/server/stdio';
 import {z} from 'zod';
-import {DailyRecordService} from '../src/dailyrecord.ts';
-import {registerDailyRecordTools} from '../src/dailyrecord-tools.ts';
-import {installToolAudit} from '../src/tool-audit.ts';
-import {observation,safeguard,learningPolicy} from './dailyrecord-fixture.ts';
+// A synthetic endpoint for the bridge tests that need a STRICT input schema or an injected fault, which the permissive
+// 21-tool endpoint (tests/tool-surface-fixture.ts) does not give. Usage: bun neutral-upstream-fixture.ts <events file>.
+// Faults are switched by files next to the events file (`inject-*`). Every value is invented.
 const events=process.argv[2]!;
 appendFileSync(events,'start\n');
 const base=dirname(events);
-const injectSave=existsSync(resolve(base,'inject-save-receipt-failure'));
-const injectUncertainSave=existsSync(resolve(base,'inject-uncertain-save'));
-const service=new DailyRecordService({
-  teacherScope:()=>({sourceNamespace:'academy.lms.dayrecord',teacherId:'99001'}),
-  readItemAnswers:async labels=>{appendFileSync(events,'answer\n');return {family:'item_answer',status:'observed',
-    requestedAnswerLabels:[...labels],pendingAnswerLabels:[],answerBlockedReason:null,
-    itemAnswers:labels.map(lectureKey=>({identity:{sourceNamespace:'academy_item',lectureKey,outerLectureKey:'100',sourceId:lectureKey},
-      answerLiteral:'invented answer',answerAvailability:'literal_payload_not_rendered',answerMeaning:'source_official_item_answer_not_student_response',
-      rendering:'not_qualified',paperMembership:'unqualified'})),observedAt:new Date().toISOString(),
-    coverage:'exact_requested_shared_answers_not_printed_versions',nativePrintInvoked:false,automaticRetryAllowed:false};},
-  searchStudentsByName:async name=>{appendFileSync(events,'resolve\n');if(existsSync(resolve(base,'inject-resolve-error')))throw Error('synthetic_unknown_source_failure');return name==='Invented Student'?[{studentKey:'77001',studentName:name}]:[];},
-  readStudentMetadataByName:async input=>{
-    appendFileSync(events,'metadata\n');
-    const injected=resolve(base,'inject-metadata-error');if(existsSync(injected))throw Error(readFileSync(injected,'utf8'));
-    const rows=[{studentKey:'77001',studentName:input.displayName,paperKey:'7001',attemptKey:'8001',sourceRowId:null,sourceScore:75}];
-    return {scope:{sourceNamespace:'academy.lms.metadata',teacherId:'99001',studentId:'77001',lessonDate:input.lessonDate},
-      results:input.queries.map(query=>({query,observation:{status:'observed',studentKey:'77001',studentName:input.displayName,
-        currentFilterQualification:{selector:'1',observedAt:'2040-01-16T00:00:00Z',rows},
-        observations:query.kind==='daily_history'?query.periods.map(selector=>({selector,rows,observedAt:'2040-01-16T00:00:00Z',
-          operation:'DtResultSearch',page:1,coverage:'one_observed_student_search_page_not_complete_history',fixedSourceFilter:{sort_date:selector}})):[],
-        coverage:'all_parsed_embedded_rows_on_each_observed_response_not_complete_history'}}))};
-  },
-  readDailyRecord:async scope=>{
-    appendFileSync(events,'intake\n');
-    const value=observation();value.scope={...scope};value.target={...value.target,...scope};value.observedAt=new Date().toISOString();
-    value.previousTarget={...value.previousTarget!,sourceNamespace:scope.sourceNamespace,teacherId:scope.teacherId,studentId:scope.studentId};value.toneSamples=[];
-    return {status:'observed',observation:value};
-  },
-},safeguard,Date.now,learningPolicy,(injectSave||injectUncertainSave)?{saveConfigured:()=>true,saveDailyRecord:async(_scope,patches)=>{
-  appendFileSync(events,'synthetic-save\n');
-  if(injectUncertainSave)throw Error('synthetic_backend_uncertain');
-  const receipts=resolve(base,'receipts');
-  const dispatch=readdirSync(receipts).find(name=>name.endsWith('-dispatch.json')&&JSON.parse(readFileSync(resolve(receipts,name),'utf8')).tool==='academy_dailyrecord_save');
-  if(!dispatch)throw Error('synthetic_dispatch_missing');
-  mkdirSync(resolve(receipts,dispatch.replace('-dispatch.json','-result.json')));
-  return patches.map(p=>({field:p.field,status:'persisted' as const,dispatched:true}));
-}}:null);
+const answer=(data:Record<string,unknown>)=>({content:[{type:'text' as const,text:JSON.stringify(data)}],structuredContent:data});
 const server=new McpServer({name:'fictional-neutral-upstream',version:'1.0.0'});
-if(existsSync(resolve(base,'inject-resolve-error'))||existsSync(resolve(base,'enable-resolve-audit')))installToolAudit(server,{endpoint:'dailyrecord'});
-registerDailyRecordTools(server,service);
+// A flat read with a required studentName (a strict schema: the bridge refuses a malformed call before any endpoint starts).
+server.registerTool('academy_dailyrecord_get',{inputSchema:z.object({studentName:z.string(),lessonDate:z.string().optional(),purpose:z.string().optional(),currentRequestRef:z.string().optional()}).strict()},input=>{
+  appendFileSync(events,'get\n');
+  return answer({status:'observed',sourceAvailability:'observed',academyWrites:0,parentSends:0,studentName:input.studentName,lessonDate:input.lessonDate??null});
+});
+// The save: one dispatch per call. It records the arguments it received and either answers held or fails after the request arrived.
+server.registerTool('academy_dailyrecord_save',{inputSchema:z.looseObject({attribution:z.unknown().optional()})},input=>{
+  appendFileSync(events,'synthetic-save:'+JSON.stringify({reviewDigest:input.reviewDigest??null})+'\n');
+  if(existsSync(resolve(base,'inject-uncertain-save')))throw Error('synthetic_backend_uncertain');
+  return answer({status:'held',reasonCode:'reviewed_patch_required',academyWrites:0,parentSends:0});
+});
+server.registerTool('academy_item_info_get',{inputSchema:z.object({labels:z.array(z.string()).min(1)}).strict()},input=>{
+  appendFileSync(events,'answer\n');
+  return answer({status:'observed',answers:input.labels.map(lectureKey=>({identity:{lectureKey},answerLiteral:'invented answer'}))});
+});
+// Names of retired tools that an older registry may still list: the bridge drops them, so they are never listed or called.
+for(const name of ['academy_student_resolve','academy_dailyrecord_intake','academy_item_answer_lookup','academy_dailytest_history'])
+  server.registerTool(name,{inputSchema:z.looseObject({})},()=>{appendFileSync(events,'retired-called:'+name+'\n');return answer({status:'observed'});});
 server.registerTool('academy_cism_weekly_save',{inputSchema:z.object({attribution:z.unknown().optional()}).strict()},input=>{
   appendFileSync(events,'cism-attribution:'+JSON.stringify(input.attribution)+'\n');
   if(existsSync(resolve(base,'inject-cism-transport-error')))throw Error('synthetic-cism-transport-error');
-  const data={status:'persisted',academyWrites:2,parentSends:0};
-  return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};
+  return answer({status:'persisted',academyWrites:2,parentSends:0});
 });
 server.registerTool('academy_fixture_status',{inputSchema:z.object({}).strict()},input=>{
   if(existsSync(resolve(base,'inject-source-status-error')))throw Error(readFileSync(resolve(base,'inject-source-status-error'),'utf8'));
   appendFileSync(events,'source_status:'+JSON.stringify(input)+'\n');
-  const data={sourceMode:'saved_context',synthetic:true,receivedArguments:input};
-  return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};
+  return answer({sourceMode:'saved_context',synthetic:true,receivedArguments:input});
 });
 await server.connect(new StdioServerTransport());

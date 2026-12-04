@@ -74,7 +74,9 @@ test('check 2: a server launched with --dailyrecord-learning and missing paths s
     await client.connect(transport);
     try{
       const tools=(await client.listTools()).tools.map(t=>t.name);
-      expect(tools).toContain('academy_dailyrecord_review');expect(tools).toContain('academy_dailyrecord_save');
+      // Review lives in the entity surface of the dailyrecord endpoint only; the label server keeps the save tool.
+      expect(tools).toContain('academy_dailyrecord_save');
+      if(entry==='dailyrecord-server.ts')expect(tools).toContain('academy_dailyrecord_review');else expect(tools).not.toContain('academy_dailyrecord_review');
     }finally{await client.close();await transport.close();}
   }
   expect(existsSync(missing)).toBe(false);

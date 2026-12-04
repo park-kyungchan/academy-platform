@@ -4,7 +4,7 @@ import {Server} from '@modelcontextprotocol/server';
 import {installStdioDiagnostics,createAcademyStdioTransport} from '../src/stdio-diagnostics.ts';
 import {loadPinnedSurface} from '../src/runtime-release.ts';
 import {renderAdmittedDates,surfaceListing} from '../src/surface-listing.ts';
-import {callKey,canonical,readRecords,recordingRelease,type RecordFile} from '../src/eval-record.ts';
+import {callKey,canonical,pcPdfTools,readRecords,recordingRelease,type RecordFile} from '../src/eval-record.ts';
 
 // The replay server of specs/academy-mcp/eval-replay.md (R14 to R19):
 //   bun scripts/eval-replay-server.ts --record <dir> --install <dir> [--log <file>]
@@ -55,12 +55,37 @@ const instructions=release.instructions===undefined?undefined:renderAdmittedDate
 if(log!==undefined){try{closeSync(openSync(log,'a',0o600));}catch{refuseToStart('eval_usage_invalid');}}
 /** Interface "Replay answers": a refusal is a tool error whose text is `{"code":"<code>"}`. */
 const refusal=(code:string)=>({isError:true,content:[{type:'text' as const,text:JSON.stringify({code})}]});
+const schemas=new Map<string,any>(tools.map((t:any)=>[t.name,t.inputSchema]));
+const typeHolds=(type:unknown,value:unknown)=>type===undefined||(type==='array'?Array.isArray(value):type==='object'?!!value&&typeof value==='object'&&!Array.isArray(value)
+ :type==='integer'?Number.isInteger(value):type==='null'?value===null:typeof value===type);
+/** R27: the members of `args` that the tool's pinned input schema (type, enum, required) does not accept; none for an unknown tool. */
+function schemaFaults(name:string,args:unknown):string[]{
+ const schema=schemas.get(name);
+ if(!schema)return [];
+ if(!args||typeof args!=='object'||Array.isArray(args))return ['arguments'];
+ const given=args as Record<string,unknown>,properties=(schema.properties??{}) as Record<string,any>,faults:string[]=[];
+ for(const key of schema.required??[])if(given[key]===undefined)faults.push(key);
+ for(const [key,value] of Object.entries(given)){
+  const rule=properties[key];
+  if(value===undefined||!rule)continue;
+  const types=Array.isArray(rule.type)?rule.type:[rule.type];
+  if(!types.some((type:unknown)=>typeHolds(type,value))||(Array.isArray(rule.enum)&&!rule.enum.some((e:unknown)=>JSON.stringify(e)===JSON.stringify(value))))faults.push(key);
+ }
+ return faults;
+}
+const invalidInput=(fields:string[])=>{
+ const data={code:'invalid_input',causeClass:'invalid_input',fields};
+ return {isError:true,content:[{type:'text' as const,text:JSON.stringify(data)}]};
+};
 const sleep=(ms:number)=>new Promise<void>(done=>setTimeout(done,ms));
 
 async function answer(name:string,args:unknown,arrivedAt:number):Promise<{answer:any;answered:string}>{
- // R18: reviews and saves are never recorded and never answered.
+ // R18: reviews, saves and the PC PDF tools are never recorded and never answered.
  if(/_review$/.test(name))return {answer:refusal('replay_review_not_recorded'),answered:'replay_review_not_recorded'};
- if(/_save$/.test(name))return {answer:refusal('replay_write_refused'),answered:'replay_write_refused'};
+ if(/_save$/.test(name)||pcPdfTools.includes(name))return {answer:refusal('replay_write_refused'),answered:'replay_write_refused'};
+ // R27: arguments the pinned input schema of the tool does not accept answer `invalid_input`, as the live surface does.
+ const fields=schemaFaults(name,args);
+ if(fields.length>0)return {answer:invalidInput(fields),answered:'invalid_input'};
  const found=byCall.get(callKey(name,args));
  if(!found)return {answer:refusal('replay_miss'),answered:'replay_miss'};
  // In sequence order; once all were used, the last one again.

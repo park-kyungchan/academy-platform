@@ -8,11 +8,13 @@ import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 
 // TASK-GATES-1 check 6. A fictional release base laid out as an installed one:
 // a pinned owner admission in the routing file and a dailyrecord endpoint
-// launched with the old admission arguments. No installed path, LMS or network.
+// (the 21-tool endpoint of tests/tool-surface-fixture.ts, which records each call as `<endpoint> <tool> <arguments JSON>`)
+// launched with the old admission arguments after its own two. No installed path, LMS or network.
 const entry=resolve(import.meta.dir,'../src/neutral-server.ts'),deny=resolve(import.meta.dir,'network-deny.ts');
-const upstreamFixture=resolve(import.meta.dir,'gates-upstream-fixture.ts');
+const upstreamFixture=resolve(import.meta.dir,'tool-surface-fixture.ts');
 const hash=(bytes:string|Buffer)=>createHash('sha256').update(bytes).digest('hex');
 const request={purpose:'Synthetic bridge read',currentRequestRef:'synthetic-bridge-request'};
+const readCalls=(events:string)=>readFile(events,'utf8').then(text=>text.split('\n').filter(line=>line.startsWith('dailyrecord ')).map(line=>line.split(' ')[1]!));
 
 async function installedBase(){
   const base=await mkdtemp(resolve(tmpdir(),'gates-1-bridge-'));
@@ -28,7 +30,7 @@ async function installedBase(){
   const metadata=await pin('metadata-admission.json',{schemaVersion:'academy.metadata-admission/1',sourceNamespace:'academy.lms.metadata',teacherId:'99001',
     allowedFrom:'2040-01-15',allowedThrough:'2040-01-17',studentScope:'source_verified',relativeSelectors:['1'],operations:['daily_inventory']});
   const routingValue={admissionPath:admission.path,admissionSha256:admission.sha256};
-  const endpointsValue={dailyrecord:{command:process.execPath,args:['--preload',deny,upstreamFixture,events,
+  const endpointsValue={dailyrecord:{command:process.execPath,args:['--preload',deny,upstreamFixture,'dailyrecord',events,
     '--dailyrecord-admission',admission.path,admission.sha256,'--metadata-admission',metadata.path,metadata.sha256]}};
   // The bridge's own discovery of the endpoint writes registry.json.
   await writeFile(resolve(base,'routing.json'),JSON.stringify(routingValue));
@@ -52,7 +54,7 @@ async function connect(env:Record<string,string>){
   await client.connect(transport);
   return {client,close:async()=>{await client.close();await transport.close();}};
 }
-const outsideRead={...request,displayName:'Unlisted Student',lessonDate:'2041-06-30'};
+const outsideRead={...request,studentName:'Unlisted Student',lessonDate:'2041-06-30'};
 
 test('check 6: an installed release with an admission member and old endpoint arguments lists and calls tools, with no admission handshake',async()=>{
   const f=await installedBase();
@@ -61,18 +63,16 @@ test('check 6: an installed release with an admission member and old endpoint ar
     const bridge=await connect(f.env);
     try{
       const names=(await bridge.client.listTools()).tools.map(tool=>tool.name);
-      expect(names).toEqual(expect.arrayContaining(['academy_dailyrecord_get','academy_student_resolve','academy_student_metadata_get']));
+      expect(names).toEqual(expect.arrayContaining(['academy_dailyrecord_get','academy_student_get','academy_prestudy_get']));
       expect(names).not.toContain('academy_runtime_read_admission');
       const got:any=await bridge.client.callTool({name:'academy_dailyrecord_get',arguments:outsideRead});
       expect(got.isError).toBeFalsy();
-      expect(got.structuredContent).toMatchObject({status:'observed',scope:{teacherId:'99001',studentId:'77009',lessonDate:'2041-06-30'}});
-      const resolved:any=await bridge.client.callTool({name:'academy_student_resolve',arguments:{...request,displayName:'Unlisted Student'}});
-      expect(resolved.structuredContent).toMatchObject({status:'resolved',studentKey:'77009'});
+      expect(got.structuredContent).toMatchObject({status:'observed',tool:'academy_dailyrecord_get',received:{studentName:'Unlisted Student',lessonDate:'2041-06-30'}});
+      const student:any=await bridge.client.callTool({name:'academy_student_get',arguments:{studentName:'Unlisted Student'}});
+      expect(student.structuredContent).toMatchObject({status:'observed',tool:'academy_student_get'});
     }finally{await bridge.close();}
-    const calls=(await readFile(f.events,'utf8')).split('\n').filter(line=>line.startsWith('call:'));
-    expect(calls.length).toBeGreaterThan(0);
-    // The upstream records every tool call: none is the old per-call admission handshake.
-    expect(calls).not.toContain('call:academy_runtime_read_admission');
+    // The upstream records every tool call: exactly the two reads, none is the old per-call admission handshake.
+    expect(await readCalls(f.events)).toEqual(['academy_dailyrecord_get','academy_student_get']);
   }finally{await rm(f.base,{recursive:true,force:true});}
 },120000);
 

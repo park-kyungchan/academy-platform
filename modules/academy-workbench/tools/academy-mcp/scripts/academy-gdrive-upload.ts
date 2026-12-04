@@ -1,0 +1,202 @@
+#!/usr/bin/env bun
+/** `academy-gdrive-upload` (specs/academy-mcp/pc-executor.md PC-R4): the one host command that sends an Academy PDF to the teacher's Google
+ * Drive, the same for Claude and for AGY. The report tools never upload (R16); this does, with a readback.
+ *
+ * - rclone is run with `--config /root/.config/rclone/rclone.conf` and the remote `gdrive-academy:` always, so a session whose `HOME`
+ *   differs (AGY: `/root/.agy-accounts/b`) reads the same config as Claude. `--config <path>` and `RCLONE_CONFIG` replace the path in tests only
+ *   (`ACADEMY_GDRIVE_UPLOAD_TEST=1`); in production either one refuses `test_override_refused`.
+ * - The source is a regular, non-link `%PDF-` file under `<ownerArtifactsRoot>/official-reports/`, `<ownerArtifactsRoot>/print-pdfs/` or `/tmp/`.
+ * - The target folder ID of each `--kind` (`course_book`, `cism`) is NOT in the source: it is read from the host-owned JSON file
+ *   `/root/.config/academy-mcp/gdrive-folders.json` (`{"book_report":"<drive folder id>","cism":"<drive folder id>"[,"student_paper_root":"<path>"]}`,
+ *   a regular file, owner = this user or root, mode `0600` or stricter). Refusals: `gdrive_folders_config_missing`, `_insecure`, `_invalid`, `_override_forbidden`.
+ *   `--folders-config <path>` / `ACADEMY_GDRIVE_FOLDERS_CONFIG` replace the path in tests only. `student_paper` is the path `04-학생별/<student>` and, with `--date`, `04-학생별/<student>/<YYYY-MM-DD>` (the folders are made first, `rclone mkdir`, which keeps what exists).
+ * - The Drive file name is built here from the parts given, never taken from the source path.
+ * - After `rclone copyto`, `rclone lsjson` of the folder must list that name once with `Size` equal to the local byte count.
+ * Output: one JSON line `{status:'uploaded',driveFileId,fileName,folderId,bytes,sha256}` or `{status:'failed',reasonCode,...}` (exit 1).
+ * No credential, token or config content is read or printed. Usage:
+ *   academy-gdrive-upload --kind course_book --file <pdf> --student <name> --book <book> --period <period> --version <label>
+ *   academy-gdrive-upload --kind cism --file <pdf> --period <period> --version <label>
+ *   academy-gdrive-upload --kind student_paper --file <pdf> --student <name> --title <title> --version <label> [--date <YYYY-MM-DD>]
+ * Overrides for offline tests only (need ACADEMY_GDRIVE_UPLOAD_TEST=1): `--allow-root <dir>` (repeatable), `--rclone-bin <path>`, `--config <path>`,
+ * `--folders-config <path>`, and the variables `RCLONE_CONFIG`, `ACADEMY_GDRIVE_FOLDERS_CONFIG`. */
+import {execFile} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs';
+import {isAbsolute,sep} from 'node:path';
+
+export const RCLONE_REMOTE='gdrive-academy';
+export const DEFAULT_RCLONE_CONFIG='/root/.config/rclone/rclone.conf';
+export const OWNER_ARTIFACTS_ROOT='/opt/data/profiles/dc-gang-a-dev/artifacts';
+export const DEFAULT_ALLOW_ROOTS=[OWNER_ARTIFACTS_ROOT+'/official-reports',OWNER_ARTIFACTS_ROOT+'/print-pdfs','/tmp'] as const;
+export const DEFAULT_FOLDERS_CONFIG='/root/.config/academy-mcp/gdrive-folders.json';
+export const STUDENT_PAPER_ROOT='04-학생별';
+const LESSON_DATE=/^20[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$/;
+export type UploadKind='course_book'|'cism'|'student_paper';
+/** The Drive folders of the teacher, read from the host-owned config file (never from this source). */
+export interface DriveFolders {bookReport:string;cism:string;studentPaperRoot:string}
+export interface UploadOptions {
+  kind:UploadKind;file:string;student?:string;book?:string;title?:string;period?:string;version?:string;date?:string;
+  config?:string;foldersConfig?:string;allowRoots?:readonly string[];rcloneBin?:string;env?:NodeJS.ProcessEnv;timeoutMs?:number;
+}
+export type UploadResult=
+  |{status:'uploaded';driveFileId:string;fileName:string;folderId:string;bytes:number;sha256:string}
+  |{status:'failed';reasonCode:string;fileName?:string;bytes?:number;remoteBytes?:number|null};
+const MAX_BYTES=200*1024*1024;
+
+export class UploadRefusal extends Error {constructor(readonly reasonCode:string){super(reasonCode);}}
+
+const DRIVE_ID=/^[A-Za-z0-9_-]{10,100}$/;
+const FOLDERS_MAX_BYTES=16*1024;
+/** The Drive folders from the host-owned config file: regular non-link file of this user (or root), mode 0600 or stricter, JSON object with
+ * non-empty Drive folder IDs. Nothing of the file is echoed in a refusal. */
+export function loadDriveFolders(path:string):DriveFolders{
+  if(!isAbsolute(path)||path.includes('\0'))throw new UploadRefusal('gdrive_folders_config_invalid');
+  const uid=typeof process.getuid==='function'?process.getuid():undefined;
+  const sound=(st:{isFile():boolean;mode:number;uid:number;nlink:number})=>st.isFile()&&(st.mode&0o077)===0&&st.nlink===1&&(uid===undefined||st.uid===uid||st.uid===0);
+  let link;try{link=lstatSync(path);}catch(error){throw new UploadRefusal((error as NodeJS.ErrnoException).code==='ENOENT'||(error as NodeJS.ErrnoException).code==='ENOTDIR'?'gdrive_folders_config_missing':'gdrive_folders_config_insecure');}
+  if(link.isSymbolicLink()||!sound(link))throw new UploadRefusal('gdrive_folders_config_insecure');
+  let fd:number;try{fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);}catch{throw new UploadRefusal('gdrive_folders_config_insecure');}
+  let text:string;
+  try{
+    const stat=fstatSync(fd);
+    if(!sound(stat)||stat.ino!==link.ino||stat.dev!==link.dev)throw new UploadRefusal('gdrive_folders_config_insecure');
+    if(stat.size>FOLDERS_MAX_BYTES)throw new UploadRefusal('gdrive_folders_config_invalid');
+    const buffer=Buffer.alloc(stat.size);let got=0;
+    while(got<stat.size){const n=readSync(fd,buffer,got,stat.size-got,got);if(n===0)break;got+=n;}
+    text=buffer.subarray(0,got).toString('utf8');
+  }finally{closeSync(fd);}
+  let parsed:unknown;try{parsed=JSON.parse(text);}catch{throw new UploadRefusal('gdrive_folders_config_invalid');}
+  if(parsed===null||typeof parsed!=='object'||Array.isArray(parsed))throw new UploadRefusal('gdrive_folders_config_invalid');
+  const o=parsed as Record<string,unknown>;
+  const id=(key:string)=>{const v=o[key];if(typeof v!=='string'||!DRIVE_ID.test(v))throw new UploadRefusal('gdrive_folders_config_invalid');return v;};
+  const bookReport=id('book_report'),cism=id('cism');
+  let studentPaperRoot=STUDENT_PAPER_ROOT;
+  if(o.student_paper_root!==undefined){
+    const v=o.student_paper_root;
+    if(typeof v!=='string'||v===''||v.length>200||v.startsWith('/')||v.endsWith('/')||/[\u0000-\u001f\u007f\\:*?"<>|]/.test(v)||v.split('/').some(seg=>seg===''||seg==='.'||seg==='..'))
+      throw new UploadRefusal('gdrive_folders_config_invalid');
+    studentPaperRoot=v.normalize('NFC');
+  }
+  return {bookReport,cism,studentPaperRoot};
+}
+/** Test overrides (`--config`, `RCLONE_CONFIG`, `--folders-config`, `ACADEMY_GDRIVE_FOLDERS_CONFIG`, `--allow-root`, `--rclone-bin`) need the test variable. */
+function refuseOverrides(o:UploadOptions,env:NodeJS.ProcessEnv):void{
+  if(env.ACADEMY_GDRIVE_UPLOAD_TEST==='1')return;
+  if(o.foldersConfig!==undefined||env.ACADEMY_GDRIVE_FOLDERS_CONFIG!==undefined)throw new UploadRefusal('gdrive_folders_config_override_forbidden');
+  if(o.config!==undefined||env.RCLONE_CONFIG!==undefined||o.allowRoots!==undefined||o.rcloneBin!==undefined)throw new UploadRefusal('test_override_refused');
+}
+
+/** One part of a Drive file name: printable, no path or control characters, no leading dot. */
+function part(name:string,value:string|undefined):string{
+  if(value===undefined||value.trim()==='')throw new UploadRefusal(name+'_required');
+  const v=value.normalize('NFC').trim();
+  if(v.length>80||/[\u0000-\u001f\u007f/\\:*?"<>|]/.test(v)||v.startsWith('.')||v.includes('..'))throw new UploadRefusal(name+'_invalid');
+  return v;
+}
+/** The canonical Drive file name and the folder of one upload. */
+export function driveTarget(o:Pick<UploadOptions,'kind'|'student'|'book'|'title'|'period'|'version'|'date'>,folders:DriveFolders):{fileName:string;folderId?:string;folderPath?:string}{
+  const version=part('version',o.version);
+  if(o.kind==='course_book')return {fileName:`교재 학습 리포트 ${part('student',o.student)} ${part('book',o.book)} ${part('period',o.period)} (${version}).pdf`,folderId:folders.bookReport};
+  if(o.kind==='cism')return {fileName:`CISM 주간 리포트 ${part('period',o.period)} (${version}).pdf`,folderId:folders.cism};
+  if(o.kind==='student_paper'){
+    const student=part('student',o.student);
+    if(o.date!==undefined&&!LESSON_DATE.test(o.date))throw new UploadRefusal('date_invalid');
+    return {fileName:`${student} ${part('title',o.title)} (${version}).pdf`,folderPath:`${folders.studentPaperRoot}/${student}${o.date!==undefined?'/'+o.date:''}`};
+  }
+  throw new UploadRefusal('kind_invalid');
+}
+
+/** The real path of a source PDF under an allowed root, its byte count and sha256. */
+export function qualifiedSource(file:string,roots:readonly string[]):{path:string;bytes:number;sha256:string}{
+  if(!isAbsolute(file)||file.includes('\0')||!file.endsWith('.pdf'))throw new UploadRefusal('source_path_invalid');
+  let link;try{link=lstatSync(file);}catch{throw new UploadRefusal('source_missing');}
+  if(link.isSymbolicLink()||!link.isFile())throw new UploadRefusal('source_not_regular_file');
+  const real=realpathSync(file);
+  const inside=roots.some(root=>{let r:string;try{r=realpathSync(root);}catch{return false;}return real.startsWith(r.endsWith(sep)?r:r+sep);});
+  if(!inside)throw new UploadRefusal('source_outside_allowed_roots');
+  const fd=openSync(real,constants.O_RDONLY|constants.O_NOFOLLOW);
+  try{
+    const stat=fstatSync(fd);
+    if(!stat.isFile()||stat.size<8||stat.size>MAX_BYTES)throw new UploadRefusal('source_size_invalid');
+    const hash=createHash('sha256'),buffer=Buffer.alloc(1<<20);let total=0,head='';
+    for(;;){const n=readSync(fd,buffer,0,buffer.length,null);if(n===0)break;if(total===0)head=buffer.subarray(0,5).toString('latin1');total+=n;hash.update(buffer.subarray(0,n));}
+    if(head!=='%PDF-')throw new UploadRefusal('source_not_pdf');
+    if(total!==stat.size)throw new UploadRefusal('source_changed_while_reading');
+    return {path:real,bytes:total,sha256:hash.digest('hex')};
+  }finally{closeSync(fd);}
+}
+
+function run(bin:string,args:readonly string[],env:NodeJS.ProcessEnv,timeoutMs:number):Promise<string>{
+  return new Promise((resolve,reject)=>execFile(bin,[...args],{encoding:'utf8',timeout:timeoutMs,maxBuffer:8*1024*1024,env},
+    (error,stdout)=>error?reject(new UploadRefusal('rclone_failed')):resolve(stdout)));
+}
+type Listing={Name?:unknown;Size?:unknown;ID?:unknown;IsDir?:unknown};
+function listing(text:string):Listing[]{
+  let parsed:unknown;try{parsed=JSON.parse(text);}catch{throw new UploadRefusal('rclone_listing_unreadable');}
+  if(!Array.isArray(parsed))throw new UploadRefusal('rclone_listing_unreadable');
+  return parsed as Listing[];
+}
+
+/** Uploads one PDF and reads it back. Never throws for an expected refusal: the result carries `reasonCode`. */
+export async function uploadToDrive(o:UploadOptions):Promise<UploadResult>{
+  let fileName:string|undefined;
+  try{
+    refuseOverrides(o,process.env);
+    const folders=loadDriveFolders(o.foldersConfig??process.env.ACADEMY_GDRIVE_FOLDERS_CONFIG??DEFAULT_FOLDERS_CONFIG);
+    const target=driveTarget(o,folders);fileName=target.fileName;
+    const source=qualifiedSource(o.file,o.allowRoots??DEFAULT_ALLOW_ROOTS);
+    const config=o.config??process.env.RCLONE_CONFIG??DEFAULT_RCLONE_CONFIG;
+    if(!isAbsolute(config))throw new UploadRefusal('config_path_invalid');
+    const bin=o.rcloneBin??'rclone',timeout=o.timeoutMs??180000;
+    // The environment is fixed: no HOME-dependent config, no inherited RCLONE_* option, the config path is both an option and the variable.
+    const env:NodeJS.ProcessEnv={PATH:'/usr/local/bin:/usr/bin:/bin',LANG:'C.UTF-8',HOME:o.env?.HOME??process.env.HOME??'/root',RCLONE_CONFIG:config};
+    const where=target.folderId?{base:`${RCLONE_REMOTE}:`,flags:['--drive-root-folder-id',target.folderId],folderId:target.folderId,dir:''}
+      :{base:`${RCLONE_REMOTE}:${target.folderPath}`,flags:[] as string[],folderId:folders.studentPaperRoot,dir:target.folderPath!};
+    const common=['--config',config,...where.flags];
+    const list=async()=>listing(await run(bin,['lsjson','--files-only',...common,where.base],env,timeout)).filter(e=>e.Name===fileName&&e.IsDir!==true);
+    // A path target is made first (idempotent): `rclone lsjson` of a folder that does not exist yet is an error, not an empty list.
+    if(target.folderPath!==undefined)await run(bin,['mkdir',...common,where.base],env,timeout);
+    // Never overwrite: a name already in the folder refuses before any copy.
+    if((await list()).length>0)throw new UploadRefusal('drive_file_exists');
+    await run(bin,['copyto',...common,source.path,`${where.base}${target.folderId?'':'/'}${fileName}`],env,timeout);
+    const after=await list();
+    if(after.length!==1)return {status:'failed',reasonCode:after.length===0?'drive_readback_missing':'drive_readback_duplicate',fileName,bytes:source.bytes};
+    const remote=after[0]!;
+    if(remote.Size!==source.bytes)return {status:'failed',reasonCode:'drive_size_mismatch',fileName,bytes:source.bytes,remoteBytes:typeof remote.Size==='number'?remote.Size:null};
+    if(typeof remote.ID!=='string'||remote.ID==='')return {status:'failed',reasonCode:'drive_readback_no_id',fileName,bytes:source.bytes};
+    return {status:'uploaded',driveFileId:remote.ID,fileName,folderId:where.folderId,bytes:source.bytes,sha256:source.sha256};
+  }catch(error){
+    return {status:'failed',reasonCode:error instanceof UploadRefusal?error.reasonCode:'upload_unavailable',...(fileName!==undefined?{fileName}:{})};
+  }
+}
+
+function parseArguments(argv:readonly string[]):{options:UploadOptions}|{error:string}{
+  const valued=new Set(['--kind','--file','--student','--book','--title','--period','--version','--date','--config','--folders-config','--allow-root','--rclone-bin']);
+  const values=new Map<string,string[]>();
+  for(let i=0;i<argv.length;i+=2){
+    const flag=argv[i]!;
+    if(!valued.has(flag)||i+1>=argv.length)return {error:'usage'};
+    values.set(flag,[...(values.get(flag)??[]),argv[i+1]!]);
+  }
+  for(const [flag,list] of values)if(list.length>1&&flag!=='--allow-root')return {error:'duplicate_option'};
+  const one=(flag:string)=>values.get(flag)?.[0];
+  const kind=one('--kind');
+  if(kind!=='course_book'&&kind!=='cism'&&kind!=='student_paper')return {error:'kind_invalid'};
+  const file=one('--file');if(file===undefined)return {error:'source_path_invalid'};
+  const testing=process.env.ACADEMY_GDRIVE_UPLOAD_TEST==='1';
+  if(!testing&&values.has('--folders-config')||!testing&&process.env.ACADEMY_GDRIVE_FOLDERS_CONFIG!==undefined)return {error:'gdrive_folders_config_override_forbidden'};
+  if(!testing&&(values.has('--allow-root')||values.has('--rclone-bin')||values.has('--config')||process.env.RCLONE_CONFIG!==undefined))return {error:'test_override_refused'};
+  const o:UploadOptions={kind,file,
+    ...(one('--student')!==undefined?{student:one('--student')!}:{}),...(one('--book')!==undefined?{book:one('--book')!}:{}),
+    ...(one('--title')!==undefined?{title:one('--title')!}:{}),...(one('--period')!==undefined?{period:one('--period')!}:{}),
+    ...(one('--version')!==undefined?{version:one('--version')!}:{}),...(one('--date')!==undefined?{date:one('--date')!}:{}),...(one('--config')!==undefined?{config:one('--config')!}:{}),...(one('--folders-config')!==undefined?{foldersConfig:one('--folders-config')!}:{}),
+    ...(values.has('--allow-root')?{allowRoots:values.get('--allow-root')!}:{}),...(one('--rclone-bin')!==undefined?{rcloneBin:one('--rclone-bin')!}:{})};
+  return {options:o};
+}
+
+if(import.meta.main){
+  const parsed=parseArguments(process.argv.slice(2));
+  const result:UploadResult|{status:'failed';reasonCode:string}='error' in parsed?{status:'failed',reasonCode:parsed.error}:await uploadToDrive(parsed.options);
+  process.stdout.write(JSON.stringify(result)+'\n');
+  process.exit(result.status==='uploaded'?0:1);
+}

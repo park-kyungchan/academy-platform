@@ -432,4 +432,205 @@ direct_reads_endpoint_install_the_named_endpoint_is_added
 direct_reads_endpoint_install_other_endpoints_keep_their_parsed_value
 direct_reads_endpoint_install_a_2_pointer_refuses_with_release_format_unsupported
 direct_reads_endpoint_install_the_test_hook_refuses_activate_and_paths_outside_its_root
+# 7. TS-R3 pruning (tool_surface_r3_retired_tools_and_endpoints_pruned_by_installer): a new generation installed by
+# registry_surface_install.py drops the retired tools and the endpoints paper1, paper2 and saved from registry.json,
+# endpoints.json and the pointer's endpointIdentities, takes --compositions with [], and loop_install.py --restore brings the
+# previous generation back byte for byte. The endpoint is a stub that only lists tools; nothing leaves the temporary directory.
+for f in "$inst"/*.py; do python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$f" || fail "syntax of ${f##*/}"; done
+prune_root=$tmp/prune
+mkdir -p "$prune_root/releases/g-old" "$prune_root/pointers"
+cat >"$prune_root/stub.py" <<'PY'
+import json, sys
+tools = [{'name': n, 'description': 'stub', 'inputSchema': {'type': 'object'}} for n in ('academy_student_get', 'academy_paper_get')]
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('method') == 'initialize': print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': {'protocolVersion': '2025-06-18', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'stub', 'version': '1'}}}), flush=True)
+    elif m.get('method') == 'tools/list': print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': {'tools': tools}}), flush=True)
+PY
+mk_prune_base() {  # mk_prune_base <root> <v2|v1|v2-no-bridge>: the invented old generation g-old and its pointer, in the pointer shape of src/runtime-release.ts
+mkdir -p "$1/releases/g-old" "$1/pointers"; [ "$1" = "$prune_root" ] || cp "$prune_root/stub.py" "$1/stub.py"
+python3 -I - "$1" "$2" <<'PY'
+import hashlib, json, sys
+b = sys.argv[1]; mode = sys.argv[2]; d = b + '/releases/g-old'
+tool = lambda n: {'name': n, 'description': 'old', 'inputSchema': {'type': 'object'}}
+ent = lambda ep, up, n: {'endpoint': ep, 'upstreamName': up, 'tool': tool(n)}
+reg = [ent('dailyrecord', 'academy_student_get', 'academy_student_get'), ent('dailyrecord', 'academy_runtime_inspect', 'academy_runtime_inspect'),
+       ent('dailyrecord', 'academy_student_metadata_get', 'academy_student_metadata_get'), ent('dailyrecord', 'academy_item_lookup', 'academy_item_lookup'),
+       ent('paper1', 'academy_paper_get', 'academy_paper_get'), ent('paper2', 'academy_paper_get', 'class2_academy_paper_get'), ent('saved', 'academy_x', 'saved_academy_x')]
+eps = {k: {'command': '/bin/false', 'args': []} for k in ('paper1', 'paper2', 'saved')}
+eps['dailyrecord'] = {'command': sys.executable, 'args': ['-I', b + '/stub.py']}
+files = {'routing.json': b'{"paperScopes":[]}', 'registry.json': (json.dumps(reg, indent=2) + '\n').encode(), 'endpoints.json': json.dumps(eps).encode(), 'server.mjs': b'export {};\n'}
+for f, c in files.items(): open(d + '/' + f, 'wb').write(c)
+sha = lambda c: hashlib.sha256(c).hexdigest()
+open(d + '/bridge-pin.json', 'w').write(json.dumps({'path': d + '/server.mjs', 'sha256': sha(files['server.mjs'])}))
+p = {'schemaVersion': 'academy.mcp-release/' + ('1' if mode == 'v1' else '2'), 'generation': 'g-old'}
+for k in ('routing', 'registry', 'endpoints'): p[k] = {'path': d + '/' + k + '.json', 'sha256': sha(files[k + '.json'])}
+if mode != 'v1':
+    p['endpointIdentities'] = {'dailyrecord': {'path': b + '/dr-identity.json', 'sha256': 'd' * 64}, 'paper1': {'path': b + '/p1-identity.json', 'sha256': 'e' * 64}}
+if mode == 'v2':  # v2 pins releases/<generation>/server.mjs (stable-launcher.ts:27-30, runtime-release.ts:77)
+    p['bridge'] = {'path': d + '/server.mjs', 'sha256': sha(files['server.mjs'])}
+open(d + '/release.json', 'w').write(json.dumps(p))
+open(b + '/release.json', 'w').write(json.dumps(p))
+open(b + '/surface.json', 'w').write(json.dumps({'tools': [{'name': 'academy_student_get'}, {'name': 'academy_runtime_identity'}]}))
+open(b + '/surface-bad.json', 'w').write(json.dumps({'tools': [{'name': 'academy_item_lookup'}]}))
+PY
+}
+mk_prune_base "$prune_root" v2
+printf '[]\n' >"$prune_root/entries.json"
+old_snap() { (cd "$prune_root/releases/g-old" && sha256sum *.json server.mjs); }
+old_snap >"$prune_root/old.sha"
+# a surface naming a retired tool is refused before anything is written
+run 1 o python3 -I "$inst/registry_surface_install.py" g-bad "$prune_root/surface-bad.json" dailyrecord - --base "$prune_root" --commit "$A"
+grep -q '^surface_names_retired_tool@academy_item_lookup' o.err || fail "retired tool in surface: $(cat o.err)"
+[ ! -e "$prune_root/releases/g-bad" ] || fail "a refused install staged a generation"
+# a retired endpoint cannot be the install's endpoint
+run 1 o python3 -I "$inst/registry_surface_install.py" g-bad "$prune_root/surface.json" paper1 - --base "$prune_root" --commit "$A"
+grep -q '^endpoint_retired@paper1' o.err || fail "retired endpoint: $(cat o.err)"
+# the new generation (the launcher read-back after the pointer swap fails in the scratch base, which is expected)
+run 1 o python3 -I "$inst/registry_surface_install.py" g-new "$prune_root/surface.json" dailyrecord academy_paper_get --base "$prune_root" --commit "$A" --refresh --compositions "$prune_root/entries.json" --activate
+grep -q '^staged g-new' o || fail "no staged line: $(cat o)"
+grep -q '^activated g-new previous g-old' o || fail "no activated line: $(cat o)"
+python3 -I - "$prune_root" <<'PY' || fail "new generation content"
+import json, os, sys
+b = sys.argv[1]; d = b + '/releases/g-new'
+names = sorted(r['tool']['name'] for r in json.load(open(d + '/registry.json')))
+assert names == ['academy_paper_get', 'academy_student_get'], names
+assert all(r['endpoint'] == 'dailyrecord' for r in json.load(open(d + '/registry.json')))
+assert sorted(json.load(open(d + '/endpoints.json'))) == ['dailyrecord']
+assert [t['name'] for t in json.load(open(d + '/surface.json'))['tools']] == ['academy_student_get', 'academy_runtime_identity']
+p = json.load(open(b + '/release.json')); assert p['generation'] == 'g-new' and list(p['endpointIdentities']) == ['dailyrecord'], p
+# BL-3: a v2 pointer copies server.mjs into releases/<gen>/server.mjs and pins it (matching stable-launcher.ts:27-30 and runtime-release.ts:77)
+old = json.load(open(b + '/releases/g-old/release.json'))
+assert p['schemaVersion'] == 'academy.mcp-release/2' and p['bridge'] == {'path': d + '/server.mjs', 'sha256': old['bridge']['sha256']}, p
+assert set(p) == {'schemaVersion', 'generation', 'routing', 'endpoints', 'registry', 'surface', 'bridge', 'endpointIdentities'}, sorted(p)
+assert os.path.exists(d + '/server.mjs') and not os.path.exists(d + '/bridge-pin.json')
+pr = json.load(open(d + '/provenance.json')); assert 'paper1' in pr['endpointsPruned'] and 'saved_academy_x' in pr['registryPruned'], pr
+PY
+# rollback: the old generation is intact and --restore brings its pointer back byte for byte
+old_snap >"$prune_root/old.after"; cmp -s "$prune_root/old.sha" "$prune_root/old.after" || fail "the old generation changed"
+kept=$prune_root/pointers/pointer.before-g-new.prune.json
+[ -f "$kept" ] || fail "no kept pointer"
+run 1 o python3 -I "$inst/loop_install.py" --restore "$kept" --base "$prune_root"
+[ "$(head -n 1 o)" = "restored g-old" ] || fail "restore line: $(cat o)"
+cmp -s "$prune_root/release.json" "$prune_root/releases/g-old/release.json" || fail "pointer not restored"
+grep -q 'paper2' "$prune_root/releases/g-old/endpoints.json" && grep -q 'class2_academy_paper_get' "$prune_root/releases/g-old/registry.json" || fail "old generation lost its retired entries"
+# BL-3 / MJ-7: the other pointer shapes of src/runtime-release.ts. A v1 pointer stays v1 (no bridge, no endpointIdentities: the strict v1 schema rejects both);
+# a v2 pointer without a bridge pin is refused before anything is staged; loop_install.py --restore brings a v1 pointer back too.
+v1root=$tmp/prune-v1; mk_prune_base "$v1root" v1
+run 1 o python3 -I "$inst/registry_surface_install.py" g-v1 "$v1root/surface.json" dailyrecord academy_paper_get --base "$v1root" --commit "$A" --refresh --compositions "$prune_root/entries.json" --activate
+grep -q '^activated g-v1 previous g-old' o || fail "v1: no activated line: $(cat o)"
+python3 -I - "$v1root" <<'PY' || fail "v1 pointer shape"
+import json, sys
+p = json.load(open(sys.argv[1] + '/release.json'))
+assert p['schemaVersion'] == 'academy.mcp-release/1' and p['generation'] == 'g-v1' and set(p) == {'schemaVersion', 'generation', 'routing', 'endpoints', 'registry', 'surface'}, sorted(p)
+PY
+run 1 o python3 -I "$inst/loop_install.py" --restore "$v1root/pointers/pointer.before-g-v1.prune-v1.json" --base "$v1root"
+[ "$(head -n 1 o)" = "restored g-old" ] || fail "v1 restore line: $(cat o)"
+cmp -s "$v1root/release.json" "$v1root/releases/g-old/release.json" || fail "v1 pointer not restored"
+nbroot=$tmp/prune-nobridge; mk_prune_base "$nbroot" v2-no-bridge
+run 1 o python3 -I "$inst/registry_surface_install.py" g-nb "$nbroot/surface.json" dailyrecord academy_paper_get --base "$nbroot" --commit "$A" --refresh --compositions "$prune_root/entries.json" --activate
+grep -q '^pointer_v2_bridge_missing' o.err || fail "v2 without bridge: $(cat o.err)"
+[ ! -e "$nbroot/releases/g-nb" ] && [ ! -e "$nbroot/releases/.g-nb.staging" ] && [ "$(ls "$nbroot/pointers" | wc -l)" = 0 ] || fail "a refused v2 install wrote something"
+# a v2 pointer whose pinned bridge changed is refused too
+printf 'export {}; // tampered\n' >"$prune_root/releases/g-old/server.mjs"
+run 1 o python3 -I "$inst/registry_surface_install.py" g-tb "$prune_root/surface.json" dailyrecord academy_paper_get --base "$prune_root" --commit "$A" --refresh --compositions "$prune_root/entries.json"
+grep -q '^bridge_hash_mismatch' o.err || fail "tampered bridge: $(cat o.err)"
+# MJ-7: the prune functions of both installers, as written in the files, run on a registry and an endpoints.json: every one of the 38 retired names and the
+# three retired endpoints go, every other entry stays, and a file without a retired endpoint comes back byte for byte.
+python3 -I - "$inst/loop_install.py" "$inst/registry_surface_install.py" <<'PY' || fail "retired pruning of an installer"
+import json, sys
+RETIRED = None
+for path, end in ((sys.argv[1], '\nMOD = '), (sys.argv[2], '\npointer_path = ')):
+    text = open(path, encoding='utf8').read()
+    code = text[text.index('RETIRED_TOOLS = {'):text.index(end)]
+    ns = {'json': json}; exec(code, ns)
+    assert len(ns['RETIRED_TOOLS']) == 38 and ns['RETIRED_ENDPOINTS'] == {'paper1', 'paper2', 'saved'}, path
+    assert RETIRED is None or RETIRED == ns['RETIRED_TOOLS'], 'the two installers carry different retired lists'
+    RETIRED = ns['RETIRED_TOOLS']
+    for extra in ('academy_query', 'academy_item_label_scope', 'academy_source_status', 'academy_dailytest_history_with_headers'): assert extra in RETIRED, extra
+    tool = lambda n: {'name': n, 'description': 'x', 'inputSchema': {'type': 'object'}}
+    entry = lambda ep, up, n: {'endpoint': ep, 'upstreamName': up, 'tool': tool(n)}
+    reg = [entry('dailyrecord', n, n) for n in sorted(RETIRED)] + [entry('paper1', 'academy_x', 'academy_x'), entry('paper2', 'academy_x', 'class2_academy_x'), entry('saved', 'academy_y', 'saved_academy_y'),
+           entry('dailyrecord', 'academy_student_get', 'academy_student_get'), entry('dailyrecord', 'academy_old_upstream', 'academy_kept_alias'),
+           entry('dailyrecord', 'academy_runtime_inspect', 'academy_public_alias')]
+    keep, gone = ns['prune_registry'](reg)
+    assert [r['tool']['name'] for r in keep] == ['academy_student_get', 'academy_kept_alias'], [r['tool']['name'] for r in keep]
+    assert len(gone) == len(reg) - 2, len(gone)
+    eps = {k: {'command': '/bin/false', 'args': []} for k in ('dailyrecord', 'paper1', 'paper2', 'saved', 'direct_probe')}
+    raw, names = ns['prune_endpoints'](json.dumps(eps).encode())
+    assert names == ['paper1', 'paper2', 'saved'] and sorted(json.loads(raw)) == ['dailyrecord', 'direct_probe'], names
+    plain = json.dumps({'dailyrecord': eps['dailyrecord']}).encode()
+    assert ns['prune_endpoints'](plain) == (plain, [])
+PY
+# PC-R3: an older dailyrecord spec that carries --memory-bindings has the option moved to the bridge's base-level file (<base>/memory-bindings.json),
+# never kept in the uid 10000 endpoint's new spec; the old generation and its restore stay byte-identical.
+mroot=$tmp/mroot
+mkdir -p "$mroot/arts/dr-old" "$mroot/ebase/releases/g-a"
+printf 'export {}; // invented old dailyrecord bundle\n' >"$mroot/arts/dr-old/dailyrecord-server.mjs"
+python3 -I - "$mroot/ebase/releases/g-a" "$mroot/arts/dr-old/dailyrecord-server.mjs" <<'PY'
+import hashlib, json, os, sys
+d, bundle = sys.argv[1:]
+sha = lambda b: hashlib.sha256(b).hexdigest()
+spec = {'argv': ['/usr/local/bin/bun', bundle, '--memory-bindings', '/usr/local/bin/edu-academy-memory', '/var/lib/academy-read/store.sqlite', '--dailyrecord-native', '/nonexistent/config.json', 'c' * 64],
+        'pins': {bundle: sha(open(bundle, 'rb').read()), '/nonexistent/config.json': 'c' * 64}}
+prefix = ['--wait', '45', '--conflict-exit-code', '75', '/nonexistent/account.lock', '/usr/bin/python3', '/nonexistent/native-endpoint-v2.py']
+ep = {'dailyrecord': {'command': '/usr/bin/flock', 'args': prefix + [json.dumps(spec)]}}
+files = {'routing.json': b'{}', 'registry.json': b'[]\n', 'endpoints.json': json.dumps(ep, indent=1).encode(), 'server.mjs': b'export {};\n'}
+for name, data in files.items(): open(os.path.join(d, name), 'wb').write(data)
+open(os.path.join(d, 'bridge-pin.json'), 'w').write(json.dumps({'path': os.path.join(d, 'server.mjs'), 'sha256': sha(files['server.mjs'])}))
+pointer = {'schemaVersion': 'academy.mcp-release/1', 'generation': 'g-a'}
+for k in ('routing', 'registry', 'endpoints'): pointer[k] = {'path': os.path.join(d, k + '.json'), 'sha256': sha(files[k + '.json'])}
+open(os.path.join(d, 'release.json'), 'w').write(json.dumps(pointer))
+PY
+cp "$mroot/ebase/releases/g-a/release.json" "$mroot/ebase/release.json"
+mb_before=$(cd "$mroot/ebase/releases/g-a" && sha256sum endpoints.json release.json)
+direct_reads_install_preserves_bridge_memory_bindings() {
+  local mbf=$mroot/ebase/memory-bindings.json other='{"schemaVersion":"academy.memory-bindings/1","memoryBin":"/usr/local/bin/other-memory","storePath":"/var/lib/other/store.sqlite"}'
+  local hookenv=(env ACADEMY_MCP_INSTALL_TEST_BUILD="$hook" ACADEMY_MCP_INSTALL_TEST_ROOT="$tmp")
+  # MJ-8: a staging run (no --activate) never writes <base>/memory-bindings.json; the generation carries it.
+  run 0 o "${hookenv[@]}" python3 -I "$inst/endpoint_install.py" "$commit" g-m art-m --base "$mroot/ebase" --artifacts "$mroot/arts"
+  grep -q '^memory-bindings staged ' o || fail "memory-bindings: no staged line: $(cat o)"
+  [ ! -e "$mbf" ] || fail "memory-bindings: a staging run wrote the base file"
+  python3 -I - "$mroot/ebase" <<'PY' || fail "memory-bindings content"
+import json, os, stat, sys
+b = sys.argv[1]
+mb = json.load(open(b + '/releases/g-m/memory-bindings.json'))
+assert mb == {'schemaVersion': 'academy.memory-bindings/1', 'memoryBin': '/usr/local/bin/edu-academy-memory', 'storePath': '/var/lib/academy-read/store.sqlite'}, mb
+assert stat.S_IMODE(os.stat(b + '/releases/g-m/memory-bindings.json').st_mode) == 0o600
+new = open(b + '/releases/g-m/endpoints.json').read()
+assert '--memory-bindings' not in new and 'academy-read' not in new, 'the uid 10000 spec still carries the store'
+old = json.load(open(b + '/releases/g-a/endpoints.json'))['dailyrecord']['args'][-1]
+assert '--memory-bindings' in old, 'the old generation was rewritten'
+PY
+  [ "$(cd "$mroot/ebase/releases/g-a" && sha256sum endpoints.json release.json)" = "$mb_before" ] || fail "memory-bindings: the old generation changed"
+  # An existing base file that differs from the copied option refuses (staging and activation), and writes nothing.
+  printf '%s' "$other" >"$mbf"; chmod 600 "$mbf"
+  run 1 o "${hookenv[@]}" python3 -I "$inst/endpoint_install.py" "$commit" g-c art-c --base "$mroot/ebase" --artifacts "$mroot/arts"
+  grep -q '^memory_bindings_conflict@' o.err || fail "memory-bindings: no conflict at staging: $(cat o.err)"
+  [ ! -e "$mroot/ebase/releases/g-c" ] && [ ! -e "$mroot/ebase/releases/.g-c.staging" ] || fail "memory-bindings: a refused staging left a generation"
+  run 1 o python3 -I "$inst/endpoint_install.py" "$commit" g-m art-m --base "$mroot/ebase" --artifacts "$mroot/arts" --activate
+  grep -q '^memory_bindings_conflict@' o.err || fail "memory-bindings: no conflict at activation: $(cat o.err)"
+  cmp -s "$mroot/ebase/release.json" "$mroot/ebase/releases/g-a/release.json" || fail "memory-bindings: a refused activation moved the pointer"
+  [ "$(cat "$mbf")" = "$other" ] && [ ! -e "$mroot/ebase/pointers" ] || fail "memory-bindings: a refused activation changed the file or kept something"
+  rm -f "$mbf"
+  # Activation (the read-back through the launcher fails in the scratch base, which is expected): the file is written, 0600, after the check, and the prior state (absent) is kept.
+  run 1 o python3 -I "$inst/endpoint_install.py" "$commit" g-m art-m --base "$mroot/ebase" --artifacts "$mroot/arts" --activate
+  grep -q '^memory-bindings written ' o && grep -q '^activated g-m previous g-a' o || fail "memory-bindings: activation lines: $(cat o)"
+  cmp -s "$mbf" "$mroot/ebase/releases/g-m/memory-bindings.json" || fail "memory-bindings: the activated file is not the staged one"
+  [ "$(stat -c %a "$mbf")" = 600 ] || fail "memory-bindings: file mode $(stat -c %a "$mbf")"
+  [ -f "$mroot/ebase/pointers/memory-bindings.before-g-m.ebase.absent" ] && [ -f "$mroot/ebase/pointers/pointer.before-g-m.ebase.json" ] || fail "memory-bindings: no kept prior state"
+  # Restore: the kept pointer is back and the file is gone again (it did not exist before the install).
+  run 1 o python3 -I "$inst/loop_install.py" --restore "$mroot/ebase/pointers/pointer.before-g-m.ebase.json" --base "$mroot/ebase"
+  grep -q '^memory-bindings removed ' o && [ "$(grep -c '^restored g-a' o)" = 1 ] || fail "memory-bindings: restore lines: $(cat o)"
+  [ ! -e "$mbf" ] && cmp -s "$mroot/ebase/release.json" "$mroot/ebase/releases/g-a/release.json" || fail "memory-bindings: restore did not bring the prior state back"
+  # An equal existing file stays as it is; its bytes are kept and a restore writes them back.
+  cp "$mroot/ebase/releases/g-m/memory-bindings.json" "$mbf"; chmod 600 "$mbf"; local before; before=$(sha "$mbf")
+  rm -f "$mroot/ebase/pointers/pointer.before-g-m.ebase.json" "$mroot/ebase/pointers/memory-bindings.before-g-m.ebase.absent"
+  run 1 o python3 -I "$inst/endpoint_install.py" "$commit" g-m art-m --base "$mroot/ebase" --artifacts "$mroot/arts" --activate
+  [ "$(sha "$mbf")" = "$before" ] && [ -f "$mroot/ebase/pointers/memory-bindings.before-g-m.ebase.json" ] || fail "memory-bindings: an equal file changed or its state was not kept"
+  printf 'x' >"$mbf"   # whatever the file became since, a restore puts the kept bytes back
+  run 1 o python3 -I "$inst/loop_install.py" --restore "$mroot/ebase/pointers/pointer.before-g-m.ebase.json" --base "$mroot/ebase"
+  [ "$(sha "$mbf")" = "$before" ] && grep -q '^memory-bindings restored ' o || fail "memory-bindings: restore of an existing file: $(cat o)"
+}
+direct_reads_install_preserves_bridge_memory_bindings
 echo "test-academy-mcp-install: ok"

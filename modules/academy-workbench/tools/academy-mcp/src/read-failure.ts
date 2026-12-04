@@ -2,6 +2,25 @@ import {createHash} from 'node:crypto';
 import {z} from 'zod';
 
 export type ReadFailureCategory='authentication'|'policy_denial'|'identity_ambiguity'|'contract_drift'|'malformed_response'|'partial_coverage'|'endpoint_absence'|'upstream_unavailable'|'input_validation';
+export type CauseClass='system_error'|'parser_drift'|'permission_block'|'no_data'|'invalid_input';
+export interface CoverageNotice{
+  complete:boolean;
+  scope:string;
+  omissions:string[];
+  truncated:boolean;
+}
+export interface StructuredFailure{
+  status:'unavailable'|'refused';
+  causeClass:CauseClass;
+  reasonCode:string;
+  checked:string[];
+  nextAction:string;
+  evidenceLocator?:string;
+  automaticRetryAllowed:false;
+}
+export function coverageNotice(scope:string,omissions:readonly string[]=[],truncated=false):CoverageNotice{
+  return {complete:omissions.length===0&&!truncated,scope,omissions:[...omissions],truncated};
+}
 const catalog={
   upstream_tool_inventory_mismatch:['contract_drift','src/endpoint-inventory.ts:verifyEndpointInventory'],
   query_hierarchy_not_found:['policy_denial','src/native-pool-backend.ts:read'],
@@ -235,6 +254,8 @@ const catalog={
   pc_host_key_mismatch:['policy_denial','src/pc-executor.ts:render'],
   pc_executor_failed:['upstream_unavailable','src/pc-executor.ts:render'],
   pc_executor_timeout:['upstream_unavailable','src/pc-executor.ts:render'],
+  // The default locator (the report executor). A `PcExecutorError` carries the `evidenceLocator` of the module that ran the check
+  // (`src/pc-paper-executor.ts:render` for a paper print) and `publicReadFailure` takes it as `locatorOverride`.
   pc_output_invalid:['contract_drift','src/pc-executor.ts:render'],
   pc_input_unencodable:['input_validation','src/pc-executor.ts:encodeCp949'],
   pc_executor_arguments_invalid:['input_validation','src/pc-executor.ts:pcExecutorConfiguration'],
@@ -272,6 +293,8 @@ const catalog={
   clinic_input_invalid:['input_validation','apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts:qualifyClinicRequest'],
   clinic_scope_unresolved:['contract_drift','apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts:parseWrongNoteResult'],
   clinic_response_unverified:['malformed_response','apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts:parseWriteResponse'],
+  clinic_nothing_created:['partial_coverage','apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts:parseWriteResponse'],
+  clinic_no_wrong_items:['partial_coverage','src/clinic-write-tools.ts:review'],
   clinic_readback_unverified:['malformed_response','src/clinic-write-tools.ts:save'],
   clinic_source_port_unavailable:['endpoint_absence','src/native-dailyrecord-backend.ts:sourcePort'],
   clinic_source_failed:['upstream_unavailable','src/clinic-write-tools.ts:save'],
@@ -304,8 +327,78 @@ const catalog={
   exam_route_class_mismatch:['policy_denial','apps/academy/dc-gang-a/src/lms/academyHttpClient.ts:examRequest'],
   exam_source_port_unavailable:['endpoint_absence','src/native-dailyrecord-backend.ts:sourcePort'],
   exam_source_failed:['upstream_unavailable','src/exam-write-tools.ts:save'],
+  archived_book_no_unrecorded:['partial_coverage','src/book-key-resolver.ts:resolveBookKey'],
+  prior_teacher_scope_forbidden:['policy_denial','apps/academy/dc-gang-a/src/lms/studentHistoryRead.ts:readDailyRecord'],
+  write_forbidden:['policy_denial','apps/academy/dc-gang-a/src/lms/lmsRouteRegistry.ts:assertSafeRead'],
+  write_forbidden_direct_read:['policy_denial','apps/academy/dc-gang-a/src/lms/academyHttpClient.ts:directRead'],
+  roster_answer_malformed:['malformed_response','apps/academy/dc-gang-a/src/lms/academyHttpClient.ts:parseRoster'],
+  roster_answer_drift:['contract_drift','apps/academy/dc-gang-a/src/lms/academyHttpClient.ts:parseRoster'],
+  roster_answer_unqualified:['malformed_response','apps/academy/dc-gang-a/src/lms/academyHttpClient.ts:parseRoster'],
+  json_envelope_malformed:['malformed_response','apps/academy/dc-gang-a/src/lms/academyHttpClient.ts:parseEnvelope'],
+  source_envelope_malformed:['malformed_response','apps/academy/dc-gang-a/src/lms/academyHttpClient.ts:parseEnvelope'],
+  item_label_not_found:['partial_coverage','src/item-answer-lookup.ts:lookup'],
+  unknown_item_label:['partial_coverage','src/item-answer-lookup.ts:lookup'],
 
 } as const satisfies Record<string,readonly [ReadFailureCategory,string]>;
+const CAUSE_CLASSES=new Set<CauseClass>(['system_error','parser_drift','permission_block','no_data','invalid_input']);
+const TRUSTED_LOCATOR=/^(?:src|apps\/academy\/dc-gang-a\/src\/lms)\/[A-Za-z0-9_.-]+\.(?:ts|mjs):[A-Za-z0-9_#.-]+$/;
+const SAFE_CHECK_ENTRY=/^[A-Za-z0-9_.:/-]{1,96}$/;
+export function causeClassOf(category:ReadFailureCategory,code:string):CauseClass{
+  if(code.startsWith('roster_answer_')||code.includes('envelope')||code.includes('drift')||code.includes('malformed')||code.includes('unreadable'))return 'parser_drift';
+  if(code==='authentication_required'||code==='source_authentication_failed'||code.endsWith('_authentication_required')||code==='fresh_authentication_attempt_required'||code==='source_login_challenge')return 'system_error';
+  if(code==='prior_teacher_scope_forbidden'||code==='write_forbidden'||code==='write_forbidden_direct_read')return 'permission_block';
+  if(code==='archived_book_no_unrecorded'||code==='item_label_not_found'||code==='unknown_item_label'||code==='student_name_not_found'||code==='historical_binding_missing'||code==='paper_print_list_empty'||code==='paper_exam_list_empty'||code==='native_student_name_unresolved')return 'no_data';
+  switch(category){
+    case 'authentication':
+    case 'upstream_unavailable':
+    case 'endpoint_absence':
+      return 'system_error';
+    case 'contract_drift':
+    case 'malformed_response':
+      return 'parser_drift';
+    case 'policy_denial':
+      return 'permission_block';
+    case 'partial_coverage':
+      return 'no_data';
+    case 'input_validation':
+    case 'identity_ambiguity':
+      return 'invalid_input';
+  }
+}
+function checkedFor(causeClass:CauseClass,code:string,evidenceLocator:string,sourceOperation?:string):string[]{
+  if(code==='archived_book_no_unrecorded')return ['GetMyCourseList','getTextBookProgress','book-keys-cache','edu-academy-memory'];
+  if(code==='authentication_required'||code==='source_authentication_failed'||code.endsWith('_authentication_required')||code==='fresh_authentication_attempt_required')return ['lms_session_cache','academy_authentication'];
+  if(code.startsWith('roster_answer_'))return ['direct_roster_response'];
+  if(code==='prior_teacher_scope_forbidden')return ['DayRecordServlet'];
+  if(code==='write_forbidden'||code==='write_forbidden_direct_read')return ['lms_route_registry'];
+  if(sourceOperation)return [sourceOperation];
+  if(evidenceLocator)return [evidenceLocator];
+  return [causeClass];
+}
+function nextActionFor(causeClass:CauseClass,code:string):string{
+  if(code==='archived_book_no_unrecorded')return 'Supply bookNo alongside courseKey or verify textbook number in LMS.';
+  if(code==='authentication_required'||code==='source_authentication_failed'||code.endsWith('_authentication_required')||code==='fresh_authentication_attempt_required'||code==='source_login_challenge')return 'Refresh the owner LMS session and retry the request.';
+  if(code==='prior_teacher_scope_forbidden')return 'Verify teacher scope or inspect prior teacher records from direct course/assessment endpoints.';
+  if(code==='write_forbidden'||code==='write_forbidden_direct_read')return 'Use a read-only route or invoke the gated review/save workflow with explicit user approval.';
+  switch(causeClass){
+    case 'system_error':return 'Verify upstream LMS/PC availability and retry once the service is healthy.';
+    case 'parser_drift':return 'Inspect the upstream response shape against the parser contract and update the adapter before retrying.';
+    case 'permission_block':return 'Check teacher scope or approval requirements; do not bypass write or cross-teacher boundaries.';
+    case 'no_data':return 'Verify the student, book, label, or date range and supply explicit keys if the record is archived.';
+    case 'invalid_input':return 'Fix the invalid or ambiguous input parameters and re-submit the request.';
+  }
+}
+export function structuredFailure(params:{status?:'unavailable'|'refused';causeClass:CauseClass;reasonCode:string;checked:readonly string[];nextAction:string;evidenceLocator?:string}):StructuredFailure{
+  return {
+    status:params.status??'refused',
+    causeClass:params.causeClass,
+    reasonCode:params.reasonCode,
+    checked:[...params.checked],
+    nextAction:params.nextAction,
+    ...(params.evidenceLocator?{evidenceLocator:params.evidenceLocator}:{}),
+    automaticRetryAllowed:false,
+  };
+}
 export class AcademyReadFailure extends Error {
   constructor(readonly category:ReadFailureCategory,readonly code:string,readonly evidenceLocator:string,cause?:unknown){super(code,{cause});}
 }
@@ -314,24 +407,43 @@ export class ReleaseBaseUnqualified extends Error {
   constructor(readonly reason:ReleaseBaseFailureReason){super('release_base_unqualified');}
 }
 /** Public error text is a finite domain catalog, never an upstream message pattern. */
-export function publicReadFailure(error:unknown,fallback='source_read_unavailable',depth=0): {category:ReadFailureCategory;code:string;evidenceLocator:string;automaticRetryAllowed:false;reason?:ReleaseBaseFailureReason;sourceHttpStatus?:number;sourceOperation?:string;cause?:unknown;origin?:{module:string;line:number;column:number};errorKind?:string;errorSha256?:string}{
+export function publicReadFailure(error:unknown,fallback='source_read_unavailable',depth=0): {category:ReadFailureCategory;causeClass:CauseClass;code:string;evidenceLocator:string;checked:string[];nextAction:string;automaticRetryAllowed:false;reason?:ReleaseBaseFailureReason;sourceHttpStatus?:number;sourceOperation?:string;cause?:unknown;origin?:{module:string;line:number;column:number};errorKind?:string;errorSha256?:string}{
   const frames=error instanceof Error?error.stack?.split('\n').slice(1).join('\n')??'':'';
-  const frame=/(?:\/|\()((?:academy-client|dailyrecord-server|server|neutral-server|native-dailyrecord-backend|dailyrecord|prestudyRead|textbookCatalogRead|cismWeeklyProtocol|academyHttpClient|native-pool-backend|native-pool-socket|tool-audit)\.(?:mjs|ts)):(\d{1,8}):(\d{1,6})/.exec(frames);
+  const frame=/(?:\/|\()((?:academy-client|dailyrecord-server|server|neutral-server|native-dailyrecord-backend|dailyrecord|prestudyRead|textbookCatalogRead|cismWeeklyProtocol|academyHttpClient|examPaperWrite|native-pool-backend|native-pool-socket|tool-audit)\.(?:mjs|ts)):(\d{1,8}):(\d{1,6})/.exec(frames);
   const origin=frame?{module:frame[1],line:Number(frame[2]),column:Number(frame[3])}:undefined;
   const diagnostics={...(origin?{origin}:{}),...(error instanceof Error?{errorKind: error instanceof TypeError?'TypeError':error instanceof RangeError?'RangeError':error instanceof SyntaxError?'SyntaxError':'Error',errorSha256:createHash('sha256').update(error.name+'\0'+error.message).digest('hex')}:{})};
-  const detail=error as {httpStatus?:unknown;sourceOperation?:unknown}|null;
+  const detail=error as {httpStatus?:unknown;sourceOperation?:unknown;evidenceLocator?:unknown;causeClass?:unknown}|null;
   const http=typeof detail?.httpStatus==='number'&&Number.isInteger(detail.httpStatus)&&detail.httpStatus>=400&&detail.httpStatus<=599?{sourceHttpStatus:detail.httpStatus}:{};
   const operations=new Set(['lms_schedule_read','login_document','login_submission','owned_source_request','cism_weekly_read','cism_field_save','textbook_answer_catalog','getTextBookProgress','day_record_group_selector']);
   const operation=typeof detail?.sourceOperation==='string'&&operations.has(detail.sourceOperation)?{sourceOperation:detail.sourceOperation}:{};
+  const locatorOverride=typeof detail?.evidenceLocator==='string'&&TRUSTED_LOCATOR.test(detail.evidenceLocator)?detail.evidenceLocator:undefined;
+  const causeOverride=typeof detail?.causeClass==='string'&&CAUSE_CLASSES.has(detail.causeClass as CauseClass)?detail.causeClass as CauseClass:undefined;
+  const finish=(category:ReadFailureCategory,code:string,evidenceLocator:string,extra:Record<string,unknown>={})=>{
+    const resolvedLocator=locatorOverride??evidenceLocator;
+    const causeClass=causeOverride??causeClassOf(category,code);
+    return {
+      category,
+      causeClass,
+      code,
+      evidenceLocator:resolvedLocator,
+      checked:checkedFor(causeClass,code,resolvedLocator,operation.sourceOperation),
+      nextAction:nextActionFor(causeClass,code),
+      automaticRetryAllowed:false as const,
+      ...diagnostics,
+      ...extra,
+    };
+  };
   if(error instanceof ReleaseBaseUnqualified)
-    return {category:'policy_denial' as const,code:'release_base_unqualified' as const,evidenceLocator:catalog.release_base_unqualified[1],automaticRetryAllowed:false as const,...diagnostics,reason:error.reason};
+    return finish('policy_denial','release_base_unqualified',catalog.release_base_unqualified[1],{reason:error.reason});
   if(error instanceof AcademyReadFailure && error.code==='source_authentication_failed')
-    return {category:'authentication' as const,code:error.code,evidenceLocator:catalog.source_authentication_failed[1],automaticRetryAllowed:false as const,...diagnostics,...(error.cause&&depth<2?{cause:publicReadFailure(error.cause,'source_cause_unclassified',depth+1)}:{})};
+    return finish('authentication',error.code,catalog.source_authentication_failed[1],error.cause&&depth<2?{cause:publicReadFailure(error.cause,'source_cause_unclassified',depth+1)}:{});
+  if(error instanceof Error && (error.name==='StaleSessionError' || error.message==='authentication_required'))
+    return finish('authentication','authentication_required',catalog.authentication_required[1],{...http,...operation});
   if(error instanceof z.ZodError || error instanceof SyntaxError)
-    return {category:'malformed_response' as const,code:'source_response_malformed',evidenceLocator:'academy-mcp:response-contract',automaticRetryAllowed:false as const,...diagnostics};
+    return finish('malformed_response','source_response_malformed','academy-mcp:response-contract');
   const code=error instanceof Error&&Object.hasOwn(catalog,error.message)?error.message as keyof typeof catalog:null;
-  return code?{category:catalog[code][0],code,evidenceLocator:catalog[code][1],automaticRetryAllowed:false as const,...diagnostics,...http,...operation}:
-    {category:'upstream_unavailable' as const,code:fallback,evidenceLocator:'academy-mcp:owner-read-boundary',automaticRetryAllowed:false as const,...diagnostics};
+  return code?finish(catalog[code][0],code,catalog[code][1],{...http,...operation}):
+    finish('upstream_unavailable',fallback,'academy-mcp:owner-read-boundary');
 }
 export function readFailureResult(error:unknown,fallback:string){
   const failure=publicReadFailure(error,fallback);return {reasonCode:failure.code,failure};
@@ -339,10 +451,11 @@ export function readFailureResult(error:unknown,fallback:string){
 /** Re-project a failure across process boundaries without trusting exception text, locators or arbitrary fields. */
 export function publicFailureFromData(value:unknown,depth=0):ReturnType<typeof publicReadFailure>{
  const v=value as Record<string,unknown>|null;
- const {origin:_origin,errorKind:_kind,errorSha256:_hash,...base}=publicReadFailure(Object.assign(Error(typeof v?.code==='string'?v.code:''),{httpStatus:v?.sourceHttpStatus,sourceOperation:v?.sourceOperation}),'upstream_tool_error');
+ const {origin:_origin,errorKind:_kind,errorSha256:_hash,...base}=publicReadFailure(Object.assign(Error(typeof v?.code==='string'?v.code:''),{httpStatus:v?.sourceHttpStatus,sourceOperation:v?.sourceOperation,evidenceLocator:v?.evidenceLocator,causeClass:v?.causeClass}),'upstream_tool_error');
  const origin=v?.origin as {module?:unknown;line?:unknown;column?:unknown}|undefined;
- const modules=new Set(['academy-client.mjs','dailyrecord-server.mjs','server.mjs','neutral-server.ts','native-dailyrecord-backend.ts','dailyrecord.ts','prestudyRead.ts','textbookCatalogRead.ts','cismWeeklyProtocol.ts','academyHttpClient.ts','native-pool-backend.ts','native-pool-socket.ts','tool-audit.ts']);
- return {...base,...(origin&&typeof origin.module==='string'&&modules.has(origin.module)&&Number.isSafeInteger(origin.line)&&Number(origin.line)>0&&Number.isSafeInteger(origin.column)&&Number(origin.column)>0?{origin:origin as {module:string;line:number;column:number}}:{}),
+ const modules=new Set(['academy-client.mjs','dailyrecord-server.mjs','server.mjs','neutral-server.ts','native-dailyrecord-backend.ts','dailyrecord.ts','prestudyRead.ts','textbookCatalogRead.ts','cismWeeklyProtocol.ts','academyHttpClient.ts','examPaperWrite.ts','native-pool-backend.ts','native-pool-socket.ts','tool-audit.ts']);
+ const checked=Array.isArray(v?.checked)&&v.checked.length>0&&v.checked.slice(0,12).every(x=>typeof x==='string'&&SAFE_CHECK_ENTRY.test(x))?v.checked.slice(0,12) as string[]:base.checked;
+ return {...base,checked,...(origin&&typeof origin.module==='string'&&modules.has(origin.module)&&Number.isSafeInteger(origin.line)&&Number(origin.line)>0&&Number.isSafeInteger(origin.column)&&Number(origin.column)>0?{origin:origin as {module:string;line:number;column:number}}:{}),
   ...(typeof v?.errorSha256==='string'&&/^[a-f0-9]{64}$/.test(v.errorSha256)?{errorSha256:v.errorSha256}:{}),
   ...(typeof v?.errorKind==='string'&&['Error','TypeError','RangeError','SyntaxError'].includes(v.errorKind)?{errorKind:v.errorKind}:{}),
   ...(v?.cause&&depth<2?{cause:publicFailureFromData(v.cause,depth+1)}:{})};

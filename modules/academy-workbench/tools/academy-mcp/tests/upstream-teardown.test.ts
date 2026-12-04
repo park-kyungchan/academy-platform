@@ -29,13 +29,13 @@ test('check 5: after a call whose endpoint hangs past the bound, a lookup in the
     transport=new StdioClientTransport({command:process.execPath,args:['--preload',deny,entry],env,stderr:'pipe'});
     await client.connect(transport);
 
-    const trace:any=await client.callTool({name:'academy_item_section_trace',arguments:{label:'8101'}},{timeout:120000});
+    const trace:any=await client.callTool({name:'academy_item_info_get',arguments:{label:'8101'}},{timeout:120000});
     expect(trace.structuredContent).toMatchObject({status:'blocked',phase:'upstream',endpoint:'dailyrecord',automaticRetryAllowed:false,academyWrites:0});
     const [, hanging]=await startedPids(events);
     expect(hanging).toBeGreaterThan(0);
 
     const startedAt=Date.now();
-    const lookup:any=await client.callTool({name:'academy_item_answer_lookup',arguments:{label:'8101'}},{timeout:120000});
+    const lookup:any=await client.callTool({name:'academy_student_get',arguments:{label:'8101'}},{timeout:120000});
     expect(lookup.isError).not.toBe(true);
     expect(lookup.structuredContent).toEqual({status:'observed',label:'8101'});
     expect(Date.now()-startedAt).toBeLessThan(5000);
@@ -67,7 +67,7 @@ test('a bridge ended by SIGTERM during a hanging call ends that call\'s endpoint
     client=new Client({name:'fictional-teardown-client',version:'1.0.0'});
     transport=new StdioClientTransport({command:process.execPath,args:['--preload',deny,entry],env,stderr:'pipe'});
     await client.connect(transport);
-    const pending=client.callTool({name:'academy_item_section_trace',arguments:{label:'8101'}},{timeout:120000}).catch(error=>error);
+    const pending=client.callTool({name:'academy_item_info_get',arguments:{label:'8101'}},{timeout:120000}).catch(error=>error);
     const until=Date.now()+10000;
     while(!(await readFile(events,'utf8')).includes('trace-started')&&Date.now()<until)await Bun.sleep(50);
     const [, hanging]=await startedPids(events);

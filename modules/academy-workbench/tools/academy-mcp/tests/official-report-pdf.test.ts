@@ -100,10 +100,13 @@ describe('academy_official_report_pdf_get',()=>{
     expect(await new OfficialReportPdfService(null,fakeExecutor().executor,resolve(base,'none')).get({reportType:'course_book',displayName:STUDENT}))
       .toMatchObject({status:'unavailable',reasonCode:'official_report_backend_not_configured',academyWrites:0});
     // Input refused before anything runs.
-    for(const bad of [{reportType:'cism',displayName:STUDENT},{reportType:'course_book'},{reportType:'course_book',displayName:STUDENT,studentName:'Other Invented'},
-      {reportType:'course_book',displayName:STUDENT,courseKey:COURSE},{reportType:'course_book',displayName:STUDENT,params:{unknown:true}},
-      {reportType:'course_book',displayName:STUDENT,courseKey:'0',bookNo:BOOK,studentKey:KEY}])
+    for(const bad of [{reportType:'course_book'},{reportType:'course_book',displayName:STUDENT,studentName:'Other Invented'},{reportType:'course_book',displayName:STUDENT,params:{unknown:true}},
+      {reportType:'course_book',displayName:STUDENT,courseKey:'0',bookNo:BOOK,studentKey:KEY},{reportType:'course_book',displayName:STUDENT,bookNo:'0'}])
       expect({bad,ok:officialReportPdfGetSchema.safeParse(bad).success}).toEqual({bad,ok:false});
+    // pc_executor_pcr1: flat members, a course key alone is resolved by the backend, members a type does not use are ignored.
+    for(const good of [{reportType:'course_book',displayName:STUDENT,courseKey:COURSE},{reportType:'course_book',studentName:STUDENT,bookLabel:'A'},{reportType:'cism',displayName:STUDENT,courseKey:COURSE},
+      {reportType:'diag',studentName:STUDENT,testingNo:'901',bookLabel:'x'}])
+      expect({good,ok:officialReportPdfGetSchema.safeParse(good).success}).toEqual({good,ok:true});
   });
 
   test('official_report_without_pc_executor_is_pc_executor_not_configured',async()=>{
@@ -206,13 +209,12 @@ describe('academy_official_report_pdf_get reportType cism',()=>{
   });
 
   test('official_report_cism_refuses_bad_params',async()=>{
-    for(const bad of [{reportType:'cism'},{reportType:'cism',params:{}},{reportType:'cism',params:{scope:'year'}},{reportType:'cism',params:{scope:'month'}},
-      {reportType:'cism',params:{scope:'month',month:'2040-13'}},{reportType:'cism',params:{scope:'month',month:'2040-01',date:'2040-01-16'}},
-      {reportType:'cism',params:{scope:'week',month:'2040-01'}},{reportType:'cism',params:{scope:'week',bookLabel:'x'}},{reportType:'cism',params:{scope:'week',extra:1}},
-      {reportType:'cism',params:{scope:'week'},displayName:STUDENT},{reportType:'cism',params:{scope:'week'},studentName:STUDENT},
-      {reportType:'cism',params:{scope:'week'},courseKey:COURSE,bookNo:BOOK,studentKey:KEY},{reportType:'cism',params:{scope:'week'},bookNo:BOOK},
-      {reportType:'course_book',displayName:STUDENT,params:{scope:'week'}},{reportType:'course_book',displayName:STUDENT,params:{month:'2040-01'}}])
+    for(const bad of [{reportType:'cism',params:{scope:'year'}},{reportType:'cism',params:{scope:'month'}},{reportType:'cism',scope:'month'},
+      {reportType:'cism',params:{scope:'month',month:'2040-13'}},{reportType:'cism',params:{scope:'week',extra:1}},{reportType:'cism',date:'x',unknown:1}])
       expect({bad,ok:officialReportPdfGetSchema.safeParse(bad).success}).toEqual({bad,ok:false});
+    // The week is the default; a date alone, a month alone and the earlier nested form all parse.
+    for(const good of [{reportType:'cism'},{reportType:'cism',params:{}},{reportType:'cism',date:'2040-01-16'},{reportType:'cism',month:'2040-01'},{reportType:'cism',params:{scope:'week',date:'2040-01-16'}}])
+      expect({good,ok:officialReportPdfGetSchema.safeParse(good).success}).toEqual({good,ok:true});
     const f=cismFixture('cism-bad',weekRead);
     expect(await f.service.get({reportType:'cism',params:{scope:'week',date:'next tuesday'}})).toMatchObject({status:'unavailable',reasonCode:'date_form_unsupported_use_yyyy_mm_dd_today_yesterday_or_month_day',academyWrites:0});
     expect(await f.service.get({reportType:'cism',params:{scope:'week'},outputPath:'../x.pdf'})).toMatchObject({status:'unavailable',reasonCode:'output_path_invalid'});
@@ -325,18 +327,18 @@ describe('academy_official_report_pdf_get report views',()=>{
   });
 
   test('official_report_report_view_params_are_validated_before_any_request',async()=>{
-    for(const bad of [{reportType:'diag',params:{testingNo:TESTING,classNo:CLASS}},{reportType:'diag',displayName:STUDENT,params:{testingNo:TESTING}},
-      {reportType:'diag',displayName:STUDENT,params:{classNo:CLASS}},{reportType:'diag',displayName:STUDENT,courseKey:COURSE,params:{testingNo:TESTING,classNo:CLASS}},
-      {reportType:'formative',displayName:STUDENT,bookNo:BOOK,params:{testingNo:TESTING,classNo:CLASS}},{reportType:'diag',displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS,bookLabel:'x'}},
+    for(const bad of [{reportType:'diag',params:{testingNo:TESTING,classNo:CLASS}},{reportType:'diag',displayName:STUDENT,params:{classNo:CLASS}},
       {reportType:'diag',displayName:STUDENT,params:{testingNo:'0',classNo:CLASS}},{reportType:'formative',displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS,limitDate:'2040-1-31'}},
-      {reportType:'diag',displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS,paperNo:PAPER}},{reportType:'diag',displayName:STUDENT,studentName:'Other Invented',params:{testingNo:TESTING,classNo:CLASS}},
+      {reportType:'diag',displayName:STUDENT,studentName:'Other Invented',params:{testingNo:TESTING,classNo:CLASS}},
       {reportType:'new_diag',params:{paperNo:PAPER}},{reportType:'new_diag',params:{applyCode:'APP-7'}},{reportType:'new_diag',params:{paperNo:PAPER,applyCode:''}},
       {reportType:'new_diag',params:{paperNo:PAPER,applyCode:'a'.repeat(65)}},{reportType:'new_diag',params:{paperNo:PAPER,applyCode:' APP'}},
-      {reportType:'new_diag',studentKey:KEY,params:{paperNo:PAPER,applyCode:'APP-7'}},{reportType:'new_diag',courseKey:COURSE,params:{paperNo:PAPER,applyCode:'APP-7'}},
-      {reportType:'course_book',displayName:STUDENT,params:{testingNo:TESTING}},{reportType:'cism',params:{scope:'week',paperNo:PAPER}},{reportType:'smart_book',displayName:STUDENT},
-      {reportType:'smart_book',params:{bookCode:BOOK_CODE}},{reportType:'smart_book',displayName:STUDENT,params:{bookCode:'SB 1'}},{reportType:'smart_book',displayName:STUDENT,params:{bookCode:'../SB'}},
-      {reportType:'smart_book',displayName:STUDENT,courseKey:COURSE,params:{bookCode:BOOK_CODE}},{reportType:'gang_a',displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS}}])
+      {reportType:'smart_book',displayName:STUDENT},{reportType:'smart_book',params:{bookCode:BOOK_CODE}},{reportType:'smart_book',displayName:STUDENT,params:{bookCode:'SB 1'}},
+      {reportType:'smart_book',displayName:STUDENT,params:{bookCode:'../SB'}},{reportType:'gang_a',displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS}}])
       expect({bad,ok:officialReportPdfGetSchema.safeParse(bad).success}).toEqual({bad,ok:false});
+    // Members a type does not use are ignored, not refused (no `forbids` traps).
+    for(const good of [{reportType:'diag',displayName:STUDENT,courseKey:COURSE,params:{testingNo:TESTING,classNo:CLASS}},{reportType:'formative',displayName:STUDENT,bookNo:BOOK,params:{testingNo:TESTING,classNo:CLASS,bookLabel:'x'}},
+      {reportType:'new_diag',studentKey:KEY,params:{paperNo:PAPER,applyCode:'APP-7'}},{reportType:'smart_book',displayName:STUDENT,courseKey:COURSE,params:{bookCode:BOOK_CODE}}])
+      expect({good,ok:officialReportPdfGetSchema.safeParse(good).success}).toEqual({good,ok:true});
     const f=viewFixture('view-bad',()=>viewRaw());
     expect(await f.service.get({reportType:'diag',displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS},outputPath:'../x.pdf'})).toMatchObject({status:'unavailable',reasonCode:'output_path_invalid'});
     expect(f.calls.student).toEqual([]);
@@ -432,7 +434,8 @@ describe('academy_official_report_pdf_get: the live keys of the batch reports',(
       for(const classNo of ['00','01','-1','0.5',' 0','','a','1'.repeat(17),'9007199254740992'])
         expect({reportType,classNo,ok:officialReportPdfGetSchema.safeParse({reportType,displayName:STUDENT,params:{testingNo:TESTING,classNo}}).success}).toEqual({reportType,classNo,ok:false});
       expect(officialReportPdfGetSchema.safeParse({reportType,displayName:STUDENT,params:{testingNo:'0',classNo:'0'}}).success).toBe(false);
-      expect(officialReportPdfGetSchema.safeParse({reportType,displayName:STUDENT,params:{testingNo:TESTING}}).success).toBe(false);
+      // classNo defaults to '0' (pc_executor_pcr1).
+      expect(officialReportPdfGetSchema.parse({reportType,displayName:STUDENT,testingNo:TESTING})).toMatchObject({classNo:'0'});
     }
     expect(reportViewForm('FaView',{testingNo:'902',studentKey:KEY,classNo:'0'}).toString()).toBe('p_process=FaView&p_testing_no=902&p_pri_no='+KEY+'&p_cls_no=0&p_limit_date=');
     for(const view of ['DiagReportView','GaReportView','NaScoreResultView'] as const)expect(reportViewForm(view,{testingNo:'903',studentKey:KEY,classNo:'0'}).get('p_cls_no')).toBe('0');
@@ -445,5 +448,19 @@ describe('academy_official_report_pdf_get: the live keys of the batch reports',(
     expect(f.calls.student).toEqual([{view:'FaView',displayName:STUDENT,testingNo:TESTING,classNo:'0'}]);
     expect(f.pc.calls.map(c=>c.keys)).toEqual([{testingNo:TESTING,studentKey:KEY,classNo:'0'}]);
     expect(await readFile(answer.outputPath,'utf8')).toBe('%PDF-1.3 invented');
+  });
+});
+
+// pc-executor.md R23 (PC-R4): the report tools stay upload-free; the one uploader is scripts/academy-gdrive-upload.ts.
+describe('upload-free report tools',()=>{
+  test('pc_executor_pcr4_report_tools_stay_upload_free',async()=>{
+    const f=fixture('upload-free');
+    const answer=await f.service.get({reportType:'course_book',studentName:STUDENT,bookLabel:'A'}) as Record<string,unknown>;
+    expect(answer.status).toBe('rendered');
+    for(const member of ['driveFileId','folderId','uploaded','upload','driveUrl'])expect(Object.keys(answer)).not.toContain(member);
+    for(const file of ['official-report-pdf.ts','paper-print-pdf.ts','book-key-resolver.ts']){
+      const source=readFileSync(resolve(import.meta.dir,'../src',file),'utf8');
+      expect(source).not.toMatch(/rclone|gdrive|googleapis|drive\.google/i);
+    }
   });
 });

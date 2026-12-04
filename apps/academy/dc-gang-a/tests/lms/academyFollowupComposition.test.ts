@@ -131,6 +131,12 @@ const callMetadata=async(connection:Connection,input:unknown=metadataInput())=>{
   try{return {isError:false as boolean,structuredContent:JSON.parse(JSON.stringify(await connection.service.metadata(input))) as unknown};}
   catch{return {isError:true as boolean,structuredContent:undefined as unknown};}
 };
+// `academy_dailyrecord_intake` is retired from the public surface (folded into `academy_dailyrecord_get`);
+// exercise the same DailyRecordService.intake path with the tool result shape.
+const callIntake=async(connection:Connection,input:unknown=intakeInput())=>{
+  try{return {isError:false as boolean,structuredContent:JSON.parse(JSON.stringify(await connection.service.intake(input))) as unknown};}
+  catch{return {isError:true as boolean,structuredContent:undefined as unknown};}
+};
 
 test('MCP C0/C1: actual registered tool/service/backend executes a DT-family batch with one login; fresh caller per read fails',async()=>{
   const f=sourceFixture(),connection=await dailyRecordMemory(backendFor(f.client));
@@ -204,7 +210,7 @@ test('MCP concurrency: metadata batches and DailyRecord reads share one auth pro
   const connection=await dailyRecordMemory(backendFor(f.client));
   try{
     const [a,b,intake]=await Promise.all([callMetadata(connection),callMetadata(connection,metadataInput([{kind:'daily_inventory'}])),
-      connection.client.callTool({name:'academy_dailyrecord_intake',arguments:intakeInput()})]);
+      callIntake(connection)]);
     expect(a.structuredContent).toMatchObject({status:'observed'});expect(b.structuredContent).toMatchObject({status:'observed'});
     expect(intake.structuredContent).toMatchObject({sourceAvailability:'observed'});expect(max).toBe(1);
     expect((intake.structuredContent as any).fields).toHaveLength(6);expect(JSON.stringify((intake.structuredContent as any).fields)).not.toContain('Invented assessment');
@@ -220,7 +226,7 @@ test('MCP failures close per request across concurrent metadata and subsequent D
       const [a,b]=await Promise.all([callMetadata(connection),callMetadata(connection)]);
       for(const result of [a,b])expect(result.structuredContent).toMatchObject({status:'unavailable',automaticRetryAllowed:false});
       const calls=f.calls.length;expect(calls).toBeGreaterThanOrEqual(4);
-      const intake=await connection.client.callTool({name:'academy_dailyrecord_intake',arguments:intakeInput()});
+      const intake=await callIntake(connection);
       expect(intake.structuredContent).toMatchObject({sourceAvailability:'observed'});
       expect(JSON.stringify([a,b,intake])).not.toContain('INVENTED_ERROR');expect(f.authCounts().submissions).toBe(1);
     }finally{await connection.close();f.client.close();}
@@ -240,7 +246,7 @@ test('MCP retains failed auth once, closes reverse DailyRecord failure per reque
   const broken=sourceFixture();dayRecordPort(broken.client);Object.assign(broken.client,{execute:async()=>{throw Error('invented_source_failure');}});
   const reverse=await dailyRecordMemory(backendFor(broken.client));
   try{
-    expect((await reverse.client.callTool({name:'academy_dailyrecord_intake',arguments:intakeInput()})).structuredContent).toMatchObject({sourceAvailability:'unavailable'});
+    expect((await callIntake(reverse)).structuredContent).toMatchObject({sourceAvailability:'unavailable'});
     const calls=broken.calls.length;expect((await callMetadata(reverse)).structuredContent).toMatchObject({status:'observed'});expect(broken.calls.length).toBeGreaterThan(calls);
   }finally{await reverse.close();broken.client.close();}
   const absent=sourceFixture();Object.assign(absent.client,{readDailyTestHistory:undefined});const unsupported=await dailyRecordMemory(backendFor(absent.client));
@@ -342,7 +348,7 @@ test('MCP M2: resolved invalid/unavailable DailyRecord and CISM results close pe
     }});
     const connection=await dailyRecordMemory(backend);
     try{
-      const first_=family==='dailyrecord'?connection.client.callTool({name:'academy_dailyrecord_intake',arguments:{context}}):connection.service.cism({context,selection});
+      const first_=family==='dailyrecord'?callIntake(connection,{context}):connection.service.cism({context,selection});
       const [first,second]=await Promise.all([first_,callMetadata(connection)]);
       expect(reads).toBe(1);expect(metadataCalls).toBe(1);expect(second.structuredContent).toMatchObject({status:'observed'});
       expect(f.authCounts()).toEqual({documents:1,submissions:1,principalChecks:1});
@@ -357,7 +363,7 @@ test('MCP M3: finite raw metadata scores outside a grading scale stay raw and le
   const f=sourceFixture(()=>new Response(resultHtml(scores.map((score,i)=>({...row,pNo:82001+i,testingNo:81001+i,score})))));
   dayRecordPort(f.client);const connection=await dailyRecordMemory(backendFor(f.client));
   const official=async()=>{
-    const result=await connection.client.callTool({name:'academy_dailyrecord_intake',arguments:intakeInput()});
+    const result=await callIntake(connection);
     expect(result.structuredContent).toMatchObject({sourceAvailability:'observed'});
     return (result.structuredContent as any).fields.map((field:any)=>({field:field.field,value:field.before.value,disposition:field.disposition,target:field.target}));
   };

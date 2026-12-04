@@ -1,17 +1,14 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const root = join(import.meta.dir, '..');
 const manifest = JSON.parse(readFileSync(join(root, 'docs/runtime-exposure-manifest.json'), 'utf8'));
 
-function registeredTools(): string[] {
-  const names = new Set<string>();
-  for (const f of readdirSync(join(root, 'src')).filter((x) => x.endsWith('.ts'))) {
-    const text = readFileSync(join(root, 'src', f), 'utf8');
-    for (const m of text.matchAll(/register(?:Tool)?\('([a-z0-9_]+)'/g)) names.add(m[1]);
-  }
-  return [...names].sort();
+/** The published surface of the bridge (release/surface.json): the tools a runtime sees. */
+function publishedTools(): string[] {
+  const surface = JSON.parse(readFileSync(join(root, 'release/surface.json'), 'utf8')) as { tools: { name: string }[] };
+  return surface.tools.map((t) => t.name).sort();
 }
 
 // Hermes dc-gang-a-dev profile toolset names observed 2026-10-26 (config.yaml
@@ -26,9 +23,11 @@ describe('runtime exposure manifest (P2)', () => {
       expect(HERMES_MCP_SERVERS).not.toContain(t.name);
     }
   });
-  test('manifest matches registered tools exactly', () => {
+  test('manifest matches the 22 published tools of release/surface.json exactly', () => {
     const declared = manifest.tools.map((t: { name: string }) => t.name).sort();
-    expect(declared).toEqual(registeredTools());
+    expect(declared).toEqual(publishedTools());
+    expect(declared).toHaveLength(22);
+    for (const retired of ['academy_student_history_get', 'academy_query', 'academy_textbook_toc_get', 'academy_lms_schedule_get']) expect(declared).not.toContain(retired);
   });
   test('reads are open and exact reviewed source writes stay gated', () => {
     for (const t of manifest.tools) {

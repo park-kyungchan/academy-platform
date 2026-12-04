@@ -5,28 +5,32 @@ import {createHash} from 'node:crypto';
 import {createPackagedFixture as fixture} from './release-graph-fixture.ts';
 import {prepareRuntimeRelease} from '../src/prepare-runtime-release.ts';
 const hash=(b:string|Buffer)=>createHash('sha256').update(b).digest('hex');
-const request={displayName:'Fictional Two',lessonDate:'2026-10-21',purpose:'Fictional metadata',currentRequestRef:'release-graph-request',queries:[{kind:'daily_inventory'}]};
+const request={studentName:'Fictional Two',lessonDate:'2026-10-21',purpose:'Fictional metadata',currentRequestRef:'release-graph-request'};
 test('exact packaged owner/bridge graph identifies itself, revalidates per call, keeps typed faults and detects drift before reads',async()=>{
  const f=await fixture();
  try{
   const identity=await f.client.callTool({name:'academy_runtime_identity',arguments:{}});expect(identity.structuredContent).toMatchObject({schemaVersion:'academy.mcp-release/2',bridgeSha256:f.bridge.sha256,loadedBridgeSha256:f.bridge.sha256,graphQualification:'artifact_pinned',endpointIdentities:[{manifestSha256:f.manifest.sha256}]});
-  for(let i=0;i<2;i++)expect((await f.client.callTool({name:'academy_student_metadata_get',arguments:request})).structuredContent).toMatchObject({status:'observed',scope:{studentId:'77002',lessonDate:request.lessonDate}});
-  let events=(await readFile(f.events,'utf8')).trim().split('\n').map(l=>JSON.parse(l));expect(events.filter(e=>e.op==='metadata')).toHaveLength(2);expect(new Set(events.filter(e=>e.op==='identity').map(e=>e.pid)).size).toBe(2);
+  // Without a pinned surface the callable set is the bridge's own tool plus the registry: the identity names them and counts them.
+  const registered=(JSON.parse(await readFile(f.release.registry.path,'utf8')) as {tool:{name:string}}[]).map(r=>r.tool.name);
+  expect(registered).toHaveLength(21);
+  expect(identity.structuredContent).toMatchObject({tools:['academy_runtime_identity',...registered],toolCount:22});
+  for(let i=0;i<2;i++)expect((await f.client.callTool({name:'academy_student_get',arguments:request})).structuredContent).toMatchObject({status:'observed',scope:{studentId:'77002',lessonDate:request.lessonDate}});
+  let events=(await readFile(f.events,'utf8')).trim().split('\n').map(l=>JSON.parse(l));expect(events.filter(e=>e.op==='metadata')).toHaveLength(2);expect(new Set(events.filter(e=>e.op==='metadata').map(e=>e.pid)).size).toBe(2);
   const unknown=await f.client.callTool({name:'unknown_tool',arguments:{}});expect(unknown.structuredContent).toMatchObject({code:'unknown_tool',failure:{category:'endpoint_absence'}});
   for(const [variant,category] of [['expired','authentication'],['drift','contract_drift'],['truncated','malformed_response']]){
    const original=JSON.parse(await readFile(f.release.endpoints.path,'utf8'));original.dailyrecord.args.push(variant);
    const rawManifest=JSON.parse(await readFile(f.manifest.path,'utf8'));rawManifest.launchArgumentsSha256=hash(JSON.stringify([...f.ownerArgs,variant]));
    const variantManifest=await f.pin('manifest-'+variant+'.json',rawManifest);original.dailyrecord.args[3]=variantManifest.path;original.dailyrecord.args[4]=variantManifest.sha256;
    const endpoints=await f.pin('endpoints-'+variant+'.json',original),next=await f.pin('pointer-'+variant+'.json',{...f.release,generation:variant,endpoints,endpointIdentities:{dailyrecord:variantManifest}});await rename(next.path,resolve(f.base,'release.json'));
-   const result=await f.client.callTool({name:'academy_student_metadata_get',arguments:request});expect(result.structuredContent).toMatchObject({status:'unavailable',failure:{category}});expect(JSON.stringify(result)).not.toContain('CANARY');
+   const result=await f.client.callTool({name:'academy_student_get',arguments:request});expect(result.structuredContent).toMatchObject({status:'unavailable',failure:{category}});expect(JSON.stringify(result)).not.toContain('CANARY');
   }
   const original=JSON.parse(await readFile(f.release.endpoints.path,'utf8'));original.dailyrecord.args=original.dailyrecord.args.filter((_:string,i:number)=>![2,3,4].includes(i));
   const wrong=await f.pin('endpoints-no-identity.json',original),pointer=await f.pin('pointer-no-identity.json',{...f.release,endpoints:wrong});await rename(pointer.path,resolve(f.base,'release.json'));
-  expect((await f.client.callTool({name:'academy_student_metadata_get',arguments:request})).structuredContent).toMatchObject({code:'release_endpoint_identity_mismatch'});
+  expect((await f.client.callTool({name:'academy_student_get',arguments:request})).structuredContent).toMatchObject({code:'release_endpoint_identity_mismatch'});
   const before=await readFile(f.events,'utf8');
   const broken=await f.pin('manifest-mismatch.json',{schemaVersion:'academy.endpoint-identity/1',endpoint:'dailyrecord',semanticContractVersion:'academy-read/metadata-v1',launchArgumentsSha256:hash(JSON.stringify(f.ownerArgs)),artifacts:[{...f.owner,sha256:'0'.repeat(64),role:'entry'}]});
   const badPointer=await f.pin('pointer-artifact-mismatch.json',{...f.release,endpointIdentities:{dailyrecord:broken}});await rename(badPointer.path,resolve(f.base,'release.json'));
-  expect((await f.client.callTool({name:'academy_student_metadata_get',arguments:request})).structuredContent).toMatchObject({code:'release_artifact_mismatch'});expect(await readFile(f.events,'utf8')).toBe(before);
+  expect((await f.client.callTool({name:'academy_student_get',arguments:request})).structuredContent).toMatchObject({code:'release_artifact_mismatch'});expect(await readFile(f.events,'utf8')).toBe(before);
  }finally{await f.client.close();await f.transport.close();}
 },60000);
 test('actual stdio malformed frame emits safe diagnostics and subsequent valid requests recover',async()=>{
@@ -77,7 +81,7 @@ test('release preparation pins a supplied private paper scope map without instal
 test.skipIf(!Bun.which('node'))('Node bridge reads through the exact packaged Bun owner with the same release graph',async()=>{
  const f=await fixture(Bun.which('node')!);try{
   expect((await f.client.callTool({name:'academy_runtime_identity',arguments:{}})).structuredContent).toMatchObject({graphQualification:'artifact_pinned',loadedBridgeSha256:f.bridge.sha256});
-  expect((await f.client.callTool({name:'academy_student_metadata_get',arguments:request})).structuredContent).toMatchObject({status:'observed',scope:{studentId:'77002'}});
+  expect((await f.client.callTool({name:'academy_student_get',arguments:request})).structuredContent).toMatchObject({status:'observed',scope:{studentId:'77002'}});
  }finally{await f.client.close();await f.transport.close();}
 },60000);
 
@@ -92,9 +96,22 @@ test('discovery sanitizes a missing protected graph path and recovers on a new v
  }finally{await f.client.close();await f.transport.close();}
 },60000);
 
+test('with a pinned surface the bridge lists the surface in order and academy_runtime_identity answers its tool names and count',async()=>{
+ const f=await fixture();try{
+  const bytes=await readFile(resolve(import.meta.dir,'../release/surface.json'),'utf8'),names=(JSON.parse(bytes) as {tools:{name:string}[]}).tools.map(t=>t.name);
+  expect(names).toHaveLength(22);expect(names).toContain('academy_runtime_identity');
+  const surface=await f.pin('surface.json',bytes),next=await f.pin('pointer-surface.json',{...f.release,generation:'with-surface',surface});await rename(next.path,resolve(f.base,'release.json'));
+  expect((await f.client.listTools()).tools.map(t=>t.name)).toEqual(names);
+  const identity:any=(await f.client.callTool({name:'academy_runtime_identity',arguments:{}})).structuredContent;
+  expect(identity).toMatchObject({surfaceSha256:surface.sha256,tools:names,toolCount:names.length});
+  // A tool the surface omits is not callable; a listed one still reaches the packaged owner.
+  expect((await f.client.callTool({name:'academy_student_get',arguments:request})).structuredContent).toMatchObject({status:'observed',scope:{studentId:'77002'}});
+ }finally{await f.client.close();await f.transport.close();}
+},60000);
+
 test('hot release aliases retain their active tool names in dispatch and result receipts',async()=>{
  const f=await fixture();try{
-  const registry=JSON.parse(await readFile(f.release.registry.path,'utf8')),original=registry.find((r:any)=>r.tool.name==='academy_student_metadata_get');
+  const registry=JSON.parse(await readFile(f.release.registry.path,'utf8')),original=registry.find((r:any)=>r.tool.name==='academy_student_get');
   const name='academy_synthetic_metadata_alias';registry.push({...original,tool:{...original.tool,name}});
   const pin=await f.pin('registry-hot-alias.json',registry),next=await f.pin('pointer-hot-alias.json',{...f.release,generation:'hot-alias',registry:pin});await rename(next.path,resolve(f.base,'release.json'));
   expect((await f.client.listTools()).tools.some(t=>t.name===name)).toBe(true);

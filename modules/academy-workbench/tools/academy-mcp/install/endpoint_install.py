@@ -13,13 +13,21 @@
 # with its pin. Test hook: ACADEMY_MCP_INSTALL_TEST_BUILD=<script> replaces the whole build (run as <script> <commit> <out>),
 # only under ACADEMY_MCP_INSTALL_TEST_ROOT, never with --activate; provenance records testBuild.
 # The source checkout is the top of the Git work tree this script lies in; node_modules is its module's.
+# --memory-bindings <memoryBin> <storePath> (specs/academy-mcp/pc-executor.md PC-R2, PC-R3): the root-only edu-academy-memory store is read by the
+# bridge (src/neutral-server.ts, root), never by the uid 10000 endpoint. A copied spec that still carries the option has it moved, not dropped:
+# the triple is staged as releases/<generation>/memory-bindings.json (a staging run never writes <base>/memory-bindings.json) and removed from the NEW spec.
+# --activate, after the staging checks and before the pointer swap, installs it as <base>/memory-bindings.json (0600; the bridge reads it) and keeps the prior
+# state next to the kept pointer (--kept: memory-bindings.before-<generation>.<base name>.json, or .absent when the file did not exist), so that
+# loop_install.py --restore <kept pointer> puts the exact prior state back. An existing <base>/memory-bindings.json that differs from the copied option
+# refuses memory_bindings_conflict (staging and activation), never silently wins. The old generation's files are not rewritten, so a restore still starts
+# the old endpoint exactly as before.
 # Stage (only new paths are written): build src/dailyrecord-server.ts at <commit> from the repository root of a git archive
 # (the deployed bundle's method), write it under <artifacts>/<artifact-name>/ (owned by --owner-uid when given), write
 # releases/<generation> with the bridge, routing and registry of the pointer's generation and an endpoints.json whose
 # dailyrecord spec names the new bundle and its pin. --probe: start the staged dailyrecord endpoint exactly as
 # endpoints.json does and list its tools. --activate: keep the old pointer's bytes under --kept, swap the pointer by
 # rename, read back through the launcher.
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile
 MOD = 'modules/academy-workbench/tools/academy-mcp'
 SELF = os.path.realpath(__file__)
 def name(v):
@@ -82,6 +90,14 @@ def json_arg(args):
     idx = [i for i, x in enumerate(args) if x.startswith('{')]
     if len(idx) != 1: sys.exit('endpoint_spec_unqualified')
     return idx[0]
+def read_mb():
+    # The bytes of <base>/memory-bindings.json, None when absent; a link or a non-regular file is never read.
+    path = os.path.join(base, 'memory-bindings.json')
+    try: st = os.lstat(path)
+    except FileNotFoundError: return None
+    if not stat.S_ISREG(st.st_mode): sys.exit('memory_bindings_unqualified@' + path)
+    return open(path, 'rb').read()
+mb = None
 if not os.path.exists(final):
     REPO = subprocess.run(['git', '-C', os.path.dirname(SELF), 'rev-parse', '--show-toplevel'], capture_output=True, text=True, check=True).stdout.strip()
     rev = lambda: subprocess.run(['git', '-C', REPO, 'rev-parse', commit + '^{commit}'], capture_output=True, text=True, check=True).stdout.strip()
@@ -126,7 +142,25 @@ if not os.path.exists(final):
     dr_bundle = spec_bundle(spec, 'dailyrecord')
     spec['argv'] = [new_path if p == dr_bundle else p for p in spec['argv']]
     del spec['pins'][dr_bundle]; spec['pins'][new_path] = sha(bundle)
+    # PC-R3: a copied `--memory-bindings <bin> <store>` moves to the bridge's base-level file; the new spec (uid 10000) never carries it.
+    moved = []
+    def without_memory(items):
+        out, k = [], 0
+        while k < len(items):
+            if items[k] == '--memory-bindings':
+                if k + 2 >= len(items): sys.exit('memory_bindings_arguments_invalid')
+                moved.append((items[k + 1], items[k + 2])); k += 3; continue
+            out.append(items[k]); k += 1
+        return out
+    spec['argv'] = without_memory(spec['argv'])
     args[i] = json.dumps(spec)
+    new_spec['args'] = without_memory(args)
+    i = json_arg(new_spec['args']); new_spec['args'][i] = json.dumps(spec)
+    if moved:
+        if len(set(moved)) != 1 or not all(os.path.isabs(x) for x in moved[0]): sys.exit('memory_bindings_arguments_invalid')
+        mb_path = os.path.join(base, 'memory-bindings.json')
+        mb = json.dumps({'schemaVersion': 'academy.memory-bindings/1', 'memoryBin': moved[0][0], 'storePath': moved[0][1]}).encode()
+        if read_mb() not in (None, mb): sys.exit('memory_bindings_conflict@' + mb_path)
     replaced = None
     if EP in ep:
         prior = ep[EP]['args']; replaced = spec_bundle(json.loads(prior[json_arg(prior)]), EP)
@@ -141,6 +175,7 @@ if not os.path.exists(final):
     if sha(bridge) != json.load(open(os.path.join(src, 'bridge-pin.json')))['sha256']: sys.exit('bridge_hash_mismatch')
     wfile(os.path.join(stage, 'server.mjs'), bridge)
     wfile(os.path.join(stage, 'endpoints.json'), ep_bytes)
+    if mb is not None: wfile(os.path.join(stage, 'memory-bindings.json'), mb)
     wfile(os.path.join(stage, 'bridge-pin.json'), json.dumps({'path': os.path.join(final, 'server.mjs'), 'sha256': sha(bridge)}).encode())
     if EP == 'direct_probe': wfile(os.path.join(stage, 'direct-probe.mjs'), built[1])
     record = {'path': new_path, 'sha256': sha(bundle), 'replaces': replaced}
@@ -149,6 +184,7 @@ if not os.path.exists(final):
     else: prov['dailyrecordServer'] = record
     prov.update({'priorGeneration': old_gen, 'accountReads': 0, 'academyWrites': 0})
     if TEST_BUILD is not None: prov['testBuild'] = True
+    if mb is not None: prov['memoryBindingsSha256'] = sha(mb)
     wfile(os.path.join(stage, 'provenance.json'), json.dumps(prov).encode())
     nb = old_bytes.replace(('/' + old_gen + '/').encode(), ('/' + gen + '/').encode()).replace(('"' + old_gen + '"').encode(), ('"' + gen + '"').encode())
     if nb.count(old['endpoints']['sha256'].encode()) != 1: sys.exit('pointer_rewrite_unqualified')
@@ -157,6 +193,7 @@ if not os.path.exists(final):
     wfile(os.path.join(stage, 'release.json'), nb)
     os.rename(stage, final)
     print('staged', gen, 'from', full[:12], EP, sha(bundle)[:12], 'at', new_path)
+    if mb is not None: print('memory-bindings staged', os.path.join(final, 'memory-bindings.json'), '(written to', os.path.join(base, 'memory-bindings.json'), 'only with --activate)')
 def mcp_tools(cmd, env=None):
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     msgs = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'install-readback', 'version': '1'}}},
@@ -189,11 +226,26 @@ if o.probe:
         n = mcp_tools([e['command'], *e['args']])
         print('probe', EP, 'of', g, 'tools', len(n), 'names_sha', sha('\n'.join(n).encode())[:12])
 if o.activate and old_gen != gen:
+    # The staged memory-bindings.json (when the generation carries one) becomes <base>/memory-bindings.json before the pointer swap; the prior state is kept first.
+    # A conflict refuses before anything is written.
+    staged_mb = os.path.join(final, 'memory-bindings.json'); mb_new = open(staged_mb, 'rb').read() if os.path.isfile(staged_mb) else None
+    mb_path = os.path.join(base, 'memory-bindings.json'); mb_prior = read_mb() if mb_new is not None else None
+    if mb_new is not None and mb_prior not in (None, mb_new): sys.exit('memory_bindings_conflict@' + mb_path)
     os.makedirs(KEEP, 0o700, exist_ok=True)
     keep = os.path.join(KEEP, 'pointer.before-' + gen + '.' + os.path.basename(base) + '.json')
     if not os.path.exists(keep): wfile(keep, old_bytes)
     nb = open(os.path.join(final, 'release.json'), 'rb').read()
-    t = os.path.join(base, '.release.json.' + str(os.getpid())); wfile(t, nb); os.rename(t, pointer_path)
+    if mb_new is not None:
+        mkeep = os.path.join(KEEP, 'memory-bindings.before-' + gen + '.' + os.path.basename(base))
+        if not (os.path.exists(mkeep + '.json') or os.path.exists(mkeep + '.absent')): wfile(mkeep + ('.absent' if mb_prior is None else '.json'), b'' if mb_prior is None else mb_prior)
+        if mb_prior is None:
+            t = os.path.join(base, '.memory-bindings.json.' + str(os.getpid())); wfile(t, mb_new); os.rename(t, mb_path)
+            print('memory-bindings written', mb_path)
+    t = os.path.join(base, '.release.json.' + str(os.getpid()))
+    try: wfile(t, nb); os.rename(t, pointer_path)
+    except BaseException:
+        if mb_new is not None and mb_prior is None and os.path.exists(mb_path): os.unlink(mb_path)  # the file this run wrote, nothing else
+        raise
     print('activated', gen, 'previous', old_gen, 'kept', keep)
     n = mcp_tools(['/usr/bin/env', 'ACADEMY_MCP_INSTALL_DIR=' + base, '/usr/local/bin/bun', '--no-env-file', os.path.join(base, 'launcher.mjs')])
     print('pointer', json.load(open(pointer_path))['generation'], 'tools', len(n), 'names_sha', sha('\n'.join(n).encode())[:12])

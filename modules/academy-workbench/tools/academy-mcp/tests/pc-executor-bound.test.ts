@@ -26,7 +26,7 @@ test('bridge_pc_executor_tools_get_600_s_upstream_bound_and_others_keep_the_defa
     transport=new StdioClientTransport({command:process.execPath,args:['--preload',deny,entry],env,stderr:'pipe'});
     await client.connect(transport);
     const tools=(await client.listTools()).tools.map(tool=>tool.name);
-    for(const name of [...pcExecutorTools,'academy_item_answer_lookup'])expect(tools).toContain(name);
+    for(const name of [...pcExecutorTools,'academy_student_get'])expect(tools).toContain(name);
 
     // Each PC executor call outlives the 1 s bound of the launch and still answers.
     for(const name of pcExecutorTools){
@@ -38,11 +38,11 @@ test('bridge_pc_executor_tools_get_600_s_upstream_bound_and_others_keep_the_defa
     }
     // Every other tool keeps the launch's bound: the bridge ends the call after 1 s, not 30 s.
     const startedAt=Date.now();
-    const other:any=await client.callTool({name:'academy_item_answer_lookup',arguments:{label:'8101'}},{timeout:120000});
-    expect(other.structuredContent).toMatchObject({status:'blocked',phase:'upstream',endpoint:'dailyrecord',upstreamName:'academy_item_answer_lookup',automaticRetryAllowed:false});
+    const other:any=await client.callTool({name:'academy_student_get',arguments:{label:'8101'}},{timeout:120000});
+    expect(other.structuredContent).toMatchObject({status:'blocked',phase:'upstream',endpoint:'dailyrecord',upstreamName:'academy_student_get',automaticRetryAllowed:false});
     expect(Date.now()-startedAt).toBeLessThan(10000);
     const lines=(await readFile(events,'utf8')).split('\n').filter(line=>line&&!line.startsWith('start '));
-    expect(lines).toEqual([...pcExecutorTools.flatMap(name=>[name+' started',name+' ended']),'academy_item_answer_lookup started']);
+    expect(lines).toEqual([...pcExecutorTools.flatMap(name=>[name+' started',name+' ended']),'academy_student_get started']);
   }finally{
     await client?.close();await transport?.close();
     for(const pid of await startedPids(events).catch(()=>[]))try{process.kill(pid,'SIGKILL');}catch{}

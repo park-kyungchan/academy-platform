@@ -21,8 +21,22 @@ export type PcErrorCode=typeof PC_ERROR_CODES[number];
 export type PcCleanup='done'|'incomplete';
 /** A failure of one call: `message` is the code; `pcCleanup` is set once `report.info` was sent. */
 export class PcExecutorError extends Error {
-  constructor(code:string,readonly pcCleanup?:PcCleanup){super(code);this.name='PcExecutorError';}
+  /** `diagnostic` and `evidenceLocator` are set by `pc_output_invalid` only: the failing check and the module that ran it. */
+  constructor(code:string,readonly pcCleanup?:PcCleanup,readonly diagnostic?:PcOutputDiagnostic,readonly evidenceLocator?:string){super(code);this.name='PcExecutorError';}
 }
+/** Which of the checks of a PC output failed, with structural metadata only (no title, name, path or value of the PDF). */
+export const PC_OUTPUT_DETAIL_CODES=['pc_result_not_ok','pc_pdf_not_named','pc_page_count_invalid','pc_pdf_size_exceeded','pc_pdf_header_or_producer_invalid'] as const;
+export interface PcOutputDiagnostic {detailCode:typeof PC_OUTPUT_DETAIL_CODES[number];resultStatus:string;pdfListCount:number|null;pdfTypes:string[]}
+/** The structural shape of an `examset_result.info`/`report_result.info` answer: its `result` word, the number of `pdf_list` entries and their `pdf_type` words. */
+export function pcOutputDiagnostic(detailCode:PcOutputDiagnostic['detailCode'],result:Record<string,unknown>|null):PcOutputDiagnostic{
+  const list=result&&Array.isArray(result.pdf_list)?result.pdf_list:null;
+  const word=(v:unknown)=>typeof v==='string'&&/^[A-Za-z0-9_]{1,24}$/.test(v)?v:typeof v;
+  return {detailCode,resultStatus:result===null?'absent':word(result.result),pdfListCount:list?list.length:null,
+    pdfTypes:(list??[]).slice(0,8).map(e=>e&&typeof e==='object'?word((e as Record<string,unknown>).pdf_type):'non_object')};
+}
+/** The diagnostic a `pc_output_invalid` failure carries, for the answer of the tool that ran the executor. */
+export const pcDiagnosticOf=(error:unknown):{pcDiagnostic:PcOutputDiagnostic}|Record<string,never>=>
+  error instanceof PcExecutorError&&error.diagnostic?{pcDiagnostic:error.diagnostic}:{};
 /** The keys of the `ReportViewServlet` request of a report (all absent for `course_book` and `cism`). */
 export interface ReportInfoKeys {testingNo?:string;bookCode?:string;paperNo?:string;studentKey?:string;classNo?:string;applyCode?:string}
 export interface PcRenderInput {reportType:PcReportType;keys:ReportInfoKeys;blockData:Record<string,unknown>;outputPath:string}
@@ -209,7 +223,7 @@ export function pcReportExecutor(config:PcExecutorConfig,options:PcExecutorOptio
 
   async function call(input:PcRenderInput,deadline:number):Promise<PcRendered>{
     let sent=false,name:string|null=null;
-    const fail=(code:string):never=>{throw new PcExecutorError(code,sent?'incomplete':undefined);};
+    const fail=(code:string,diagnostic?:PcOutputDiagnostic):never=>{throw new PcExecutorError(code,sent?'incomplete':undefined,diagnostic,diagnostic?'src/pc-executor.ts:render':undefined);};
     /** One step: the time left of the call bounds the step's own limit; a step stopped by the call's deadline is a timeout. */
     const limit=(ms:number)=>{const left=deadline-Date.now();if(left<=0)fail('pc_executor_timeout');return {ms:Math.min(ms,left),byDeadline:left<ms};};
     const connectFailure=(ran:Ran,byDeadline:boolean,isScp:boolean)=>{
@@ -290,7 +304,7 @@ export function pcReportExecutor(config:PcExecutorConfig,options:PcExecutorOptio
       if(failure)fail(failure);
       if(!result||result.result!=='ok')fail('pc_executor_failed');
       const list=result!.pdf_list;
-      if(!Array.isArray(list)||list.length!==1||!list[0]||typeof list[0]!=='object'||(list[0] as Record<string,unknown>).pdf_type!=='report')fail('pc_output_invalid');
+      if(!Array.isArray(list)||list.length!==1||!list[0]||typeof list[0]!=='object'||(list[0] as Record<string,unknown>).pdf_type!=='report')fail('pc_output_invalid',pcOutputDiagnostic('pc_pdf_not_named',result));
       const entry=(list as Record<string,unknown>[])[0]!,pages=entry.page_cnt;
       if(typeof pages!=='number'||!Number.isInteger(pages)||pages<1)fail('pc_executor_failed');
       if(name===null)fail('pc_executor_failed');
@@ -299,9 +313,9 @@ export function pcReportExecutor(config:PcExecutorConfig,options:PcExecutorOptio
       try{
         await scpStep(remote(name!),'./'+temp,directory);
         const file=join(directory,temp);
-        if((await stat(file)).size>MAX_PDF_BYTES)fail('pc_output_invalid');
+        if((await stat(file)).size>MAX_PDF_BYTES)fail('pc_output_invalid',pcOutputDiagnostic('pc_pdf_size_exceeded',result));
         const pdf=await readFile(file);
-        if(pdf.subarray(0,5).toString('latin1')!=='%PDF-'||!pdfProducer(pdf)?.startsWith(PC_PDF_PRODUCER))fail('pc_output_invalid');
+        if(pdf.subarray(0,5).toString('latin1')!=='%PDF-'||!pdfProducer(pdf)?.startsWith(PC_PDF_PRODUCER))fail('pc_output_invalid',pcOutputDiagnostic('pc_pdf_header_or_producer_invalid',result));
         await chmod(file,0o600);
         try{await link(file,input.outputPath);}
         catch(e){fail((e as NodeJS.ErrnoException).code==='EEXIST'?'output_exists':'output_path_invalid');}
@@ -311,7 +325,7 @@ export function pcReportExecutor(config:PcExecutorConfig,options:PcExecutorOptio
     // 5. The PDF and report_result.info are deleted on the PC, also after a failure, once a qualified name is known.
     const pcCleanup=await cleanup();
     if(rendered)return {...rendered,pcCleanup};
-    throw new PcExecutorError(error instanceof Error?error.message:'pc_executor_failed',pcCleanup);
+    throw new PcExecutorError(error instanceof Error?error.message:'pc_executor_failed',pcCleanup,error instanceof PcExecutorError?error.diagnostic:undefined,error instanceof PcExecutorError?error.evidenceLocator:undefined);
   }
 
   return {async render(input){

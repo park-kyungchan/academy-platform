@@ -1,7 +1,6 @@
 import {expect,test} from 'bun:test';
 import {z} from 'zod';
 import {DailyRecordService,dailyRecordReconcileSchema,dailyRecordIntakeSchema,dailyRecordReviewSchema,dailyRecordSaveSchema,studentMetadataBatchSchema,studentMetadataGetSchema} from '../src/dailyrecord.ts';
-import {dailyTestHeaderRouteSchema,readDailyTestHeaders} from '../src/dailytest-header-route.ts';
 import {dailyRecordGetSchema} from '../src/dailyrecord-read.ts';
 
 // 2040-03-15 12:00 in Asia/Seoul, a fixed clock.
@@ -33,27 +32,15 @@ test('a metadata batch without scope.lessonDate reads today in Asia/Seoul',async
   expect(seen).toEqual([today,'2040-03-14']);
 });
 
-test('the DailyTest header route without lessonDate reads today in Asia/Seoul',async()=>{
-  const request={displayName:name,...base,periods:['11']};
-  expect(dailyTestHeaderRouteSchema.safeParse(request).success).toBe(true);
-  const seen:string[]=[];
-  const port={metadata:async(input:any)=>{seen.push(input.lessonDate);throw Error('stop_after_date');},headers:async()=>{throw Error('must_not_call');}};
-  await expect(readDailyTestHeaders(request,port,()=>clock)).rejects.toThrow('stop_after_date');
-  await expect(readDailyTestHeaders({...request,lessonDate:'3/10'},port,()=>clock)).rejects.toThrow('stop_after_date');
-  expect(seen).toEqual([today,'2040-03-10']);
-});
-
 test('strict schemas stay strict and a bad date is still refused',()=>{
   expect(studentMetadataGetSchema.safeParse({displayName:name,queries,extra:1}).success).toBe(false);
   expect(studentMetadataBatchSchema.safeParse({...base,scope:{...scope,extra:1},queries}).success).toBe(false);
   expect(studentMetadataBatchSchema.safeParse({...base,scope,queries,extra:1}).success).toBe(false);
-  expect(dailyTestHeaderRouteSchema.safeParse({displayName:name,periods:['11'],extra:1}).success).toBe(false);
-  expect(dailyTestHeaderRouteSchema.safeParse({displayName:name,periods:['11'],lessonDate:''}).success).toBe(false);
   expect(studentMetadataGetSchema.safeParse({displayName:name,queries}).data?.lessonDate).toBe('today');
 });
 
-test('the input schemas advertise lessonDate as optional on the three read tools',()=>{
-  for(const schema of [studentMetadataGetSchema,studentMetadataBatchSchema.shape.scope,dailyTestHeaderRouteSchema,dailyRecordGetSchema]){
+test('the input schemas advertise lessonDate as optional on the read schemas',()=>{
+  for(const schema of [studentMetadataGetSchema,studentMetadataBatchSchema.shape.scope,dailyRecordGetSchema]){
     const json=z.toJSONSchema(schema as never,{io:'input'}) as {required?:string[];properties:Record<string,{description?:string}>};
     expect(json.required??[]).not.toContain('lessonDate');
     expect(json.properties.lessonDate!.description).toContain('Omit for today');

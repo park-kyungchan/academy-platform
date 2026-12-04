@@ -5,9 +5,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
-import {canonicalJson,dayFileRefuses,lessonWindowRefuses,realEduLessons,seoulTime} from '../src/eval-record.ts';
+import {canonicalJson,dayFileRefuses,lessonWindowRefuses,pcPdfTools,realEduLessons,recordable,recordedTools,seoulTime} from '../src/eval-record.ts';
 import {clockPreload,connectBridge,denyPreload,fakeBridge,linesSince,makeInstall,modeOf,moduleRoot,privateDir,recordFiles,recordScript,
- recordedReads,replayScript,scratch,sizeOf,snapshot,task,writeTasks,type Install} from './eval-fixtures.ts';
+ recordedReads,replayScript,scratch,sizeOf,snapshot,surfaceBytes,task,writeTasks,type Install} from './eval-fixtures.ts';
 
 // specs/academy-mcp/eval-replay.md R1 to R5 and R8 to R13 (R13 for the recorder and the replay server), and the
 // driver's half of R26: the bridge's recording mode (src/neutral-server.ts) and the recording driver
@@ -24,10 +24,10 @@ const rootGivesAway=(()=>{
 })();
 const outside='2040-01-07T01:00:00.000Z',inside='2040-01-06T05:00:00.000Z';
 let S:string,home:string,install:Install,bin:string,calls:string,memory:string,eduLessons:string,eduConfig:string,store:string,env:Record<string,string>;
-const resolveRead=recordedReads.find(r=>r.tool==='academy_student_resolve')!;
+const resolveRead=recordedReads.find(r=>r.tool==='academy_student_get')!;
 const cismRead=recordedReads.find(r=>r.tool==='academy_cism_get')!;
-const scheduleRead=recordedReads.find(r=>r.tool==='academy_lms_schedule_get')!;
-const invalidRead={tool:'academy_paper_inspect',arguments:{view:'everything',studentId:'77001'}};
+const scheduleRead=recordedReads.find(r=>r.tool==='academy_attendance_get')!;
+const invalidRead={tool:'academy_item_info_get',arguments:{studentName:'Invented Student'}};
 
 beforeAll(async()=>{
  S=await scratch('academy-eval-record-');
@@ -123,7 +123,7 @@ describe('the bridge records with ACADEMY_MCP_RECORD_DIR set',()=>{
    expect(readdirSync(dir)).toEqual([]);
    const recorded=await attempt(bridge.client,resolveRead);
    expect(recorded.code).toBeNull();expect(recorded.requests).toHaveLength(1);
-   expect(recordFiles(dir)).toEqual(['000001-academy_student_resolve.json']);
+   expect(recordFiles(dir)).toEqual(['000001-academy_student_get.json']);
   }finally{await bridge.close();}
   for(const value of ['relative-record',join(S,'r1-file'),dir+'/','']){
    const other=await connectBridge(install,{ACADEMY_MCP_RECORD_DIR:value});
@@ -138,7 +138,7 @@ describe('the bridge records with ACADEMY_MCP_RECORD_DIR set',()=>{
   const answers:any[]=[];
   try{for(const read of reads)answers.push(await bridge.client.callTool({name:read.tool,arguments:read.arguments}));}
   finally{await bridge.close();}
-  expect(recordFiles(dir)).toEqual(['000001-academy_student_resolve.json','000002-academy_cism_get.json']);
+  expect(recordFiles(dir)).toEqual(['000001-academy_student_get.json','000002-academy_cism_get.json']);
   recordFiles(dir).forEach((name,i)=>{
    const path=join(dir,name),record=JSON.parse(readFileSync(path,'utf8'));
    expect(modeOf(path)).toBe(0o600);
@@ -153,7 +153,7 @@ describe('the bridge records with ACADEMY_MCP_RECORD_DIR set',()=>{
   });
   expect(JSON.parse(readFileSync(join(dir,'release.json'),'utf8'))).toEqual({generation:install.generation,surfaceSha256:install.surfaceSha256});
   expect(modeOf(join(dir,'release.json'))).toBe(0o600);
-  expect(readdirSync(dir).sort()).toEqual(['000001-academy_student_resolve.json','000002-academy_cism_get.json','release.json']);
+  expect(readdirSync(dir).sort()).toEqual(['000001-academy_student_get.json','000002-academy_cism_get.json','release.json']);
  },60000);
 
  test('eval_record_refuses_an_unpinned_release',async()=>{
@@ -174,6 +174,17 @@ describe('the bridge records with ACADEMY_MCP_RECORD_DIR set',()=>{
   await check();
  },60000);
 
+ test('eval_record_closed_list_is_the_eleven_read_tools_of_the_surface',()=>{
+  // ER-R1: 11 recordable reads; no review, save or PC PDF tool; the surface holds every one of them.
+  const surface=(JSON.parse(surfaceBytes()).tools as {name:string}[]).map(t=>t.name);
+  expect(recordedTools).toHaveLength(11);
+  expect(recordedTools.every(t=>surface.includes(t)&&/_get$|_identity$/.test(t)&&!pcPdfTools.includes(t))).toBe(true);
+  expect(surface.filter(t=>/_(review|save)$/.test(t))).toHaveLength(8);
+  for(const tool of [...surface.filter(t=>/_(review|save)$/.test(t)),...pcPdfTools])expect({tool,recordable:recordable(tool,{})}).toEqual({tool,recordable:false});
+  for(const tool of recordedTools)expect({tool,recordable:recordable(tool,{})}).toEqual({tool,recordable:true});
+  expect(recordable('academy_textbook_catalog_get',{downloadDocumentRef:'a'.repeat(64)})).toBe(false);
+ });
+
  test('eval_record_refuses_tools_off_the_closed_list',async()=>{
   const dir=await newRecord(),bridge=await connectBridge(install,{ACADEMY_MCP_RECORD_DIR:dir});
   const receipts=()=>readdirSync(join(install.base,'receipts')).length;
@@ -181,13 +192,14 @@ describe('the bridge records with ACADEMY_MCP_RECORD_DIR set',()=>{
   try{
    for(const name of ['academy_dailyrecord_review','academy_dailyrecord_save','academy_cism_weekly_review','academy_cism_weekly_save',
     'academy_clinic_paper_review','academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save',
-    'academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_runtime_identity','academy_capabilities','academy_invented_tool']){
+    'academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_book_report_pdf_get','academy_capabilities','academy_invented_tool']){
     const result:any=await bridge.client.callTool({name,arguments:{}});
     expect({name,code:result.structuredContent?.code}).toEqual({name,code:'eval_tool_not_recordable'});
    }
-   for(const view of ['pdf',undefined]){
-    const result:any=await bridge.client.callTool({name:'academy_textbook_catalog_get',arguments:{...(view?{view}:{}),documentRef:'a'.repeat(64)}});
-    expect({view,code:result.structuredContent?.code}).toEqual({view,code:'eval_tool_not_recordable'});
+   // A textbook catalog read that downloads a document (a PDF write) is off the list, with or without a query.
+   for(const extra of [{},{query:'Invented'}]){
+    const result:any=await bridge.client.callTool({name:'academy_textbook_catalog_get',arguments:{...extra,downloadDocumentRef:'a'.repeat(64)}});
+    expect({extra,code:result.structuredContent?.code}).toEqual({extra,code:'eval_tool_not_recordable'});
    }
   }finally{await bridge.close();}
   expect({events:sizeOf(install.events),lms:sizeOf(install.lms),receipts:receipts()}).toEqual(before);
@@ -207,10 +219,10 @@ describe('the bridge records with ACADEMY_MCP_RECORD_DIR set',()=>{
    await rm(join(dir,'release.json'));
    const recorded=await attempt(bridge.client,resolveRead);
    expect(recorded.code).toBeNull();
-   expect(recordFiles(dir)).toEqual(['000001-academy_student_resolve.json']);
+   expect(recordFiles(dir)).toEqual(['000001-academy_student_get.json']);
    expect(JSON.parse(readFileSync(join(dir,'release.json'),'utf8'))).toEqual({generation:install.generation,surfaceSha256:install.surfaceSha256});
    expect((await attempt(bridge.client,cismRead)).code).toBeNull();
-   expect(recordFiles(dir)).toEqual(['000001-academy_student_resolve.json','000002-academy_cism_get.json']);
+   expect(recordFiles(dir)).toEqual(['000001-academy_student_get.json','000002-academy_cism_get.json']);
   }finally{await bridge.close();}
  },60000);
 });
@@ -218,7 +230,8 @@ describe('the bridge records with ACADEMY_MCP_RECORD_DIR set',()=>{
 describe('the recording driver',()=>{
  test('eval_record_task_declaring_an_unrecordable_tool_is_refused',async()=>{
   for(const read of [{tool:'academy_dailyrecord_save',arguments:{}},{tool:'academy_dailyrecord_review',arguments:{}},
-   {tool:'academy_textbook_catalog_get',arguments:{view:'pdf',documentRef:'a'.repeat(64)}},{tool:'academy_paper_print_pdf_get',arguments:{}}]){
+   {tool:'academy_textbook_catalog_get',arguments:{downloadDocumentRef:'a'.repeat(64)}},{tool:'academy_paper_print_pdf_get',arguments:{}},
+   {tool:'academy_book_report_pdf_get',arguments:{}},{tool:'academy_official_report_pdf_get',arguments:{}}]){
    const dir=await newRecord(),before=sizeOf(install.events);
    const run=driver(args(await tasksOf(task('a-first',[resolveRead]),task('b-second',[read])),dir));
    expect({tool:read.tool,exitCode:run.exitCode,stderr:run.stderr}).toEqual({tool:read.tool,exitCode:1,stderr:'eval_tool_not_recordable\n'});
@@ -228,7 +241,7 @@ describe('the recording driver',()=>{
  },60000);
 
  test('eval_record_sends_exactly_the_declared_reads_serialized',async()=>{
-  const dir=await newRecord(),first=recordedReads.slice(0,3),second=recordedReads.slice(3,5);
+  const dir=await newRecord(),first=recordedReads.slice(1,4),second=recordedReads.slice(4,6);
   const run=driver(args(await tasksOf(task('t1',first),task('t2',second)),dir));
   expect(run.stderr).toBe('');expect(run.exitCode).toBe(0);
   expect(JSON.parse(run.stdout)).toEqual({status:'ok',tasks:2,reads:5,edu:0});
@@ -252,10 +265,10 @@ describe('the recording driver',()=>{
   const dir=await newRecord(),before=sizeOf(install.events);
   const run=driver(args(await tasksOf(task('t1',[resolveRead,invalidRead,cismRead]),task('t2',[scheduleRead])),dir));
   expect(run.exitCode).toBe(1);
-  expect(JSON.parse(readFileSync(join(dir,'VOID.json'),'utf8'))).toEqual({task:'t1',tool:'academy_paper_inspect',code:'tool_input_invalid'});
+  expect(JSON.parse(readFileSync(join(dir,'VOID.json'),'utf8'))).toEqual({task:'t1',tool:'academy_item_info_get',code:'tool_input_invalid'});
   expect(modeOf(join(dir,'VOID.json'))).toBe(0o600);
-  expect(recordFiles(dir)).toEqual(['000001-academy_student_resolve.json','000002-academy_paper_inspect.json']);
-  expect(tools(linesSince(install.events,before))).toEqual(['academy_student_resolve']);
+  expect(recordFiles(dir)).toEqual(['000001-academy_student_get.json','000002-academy_item_info_get.json']);
+  expect(tools(linesSince(install.events,before))).toEqual(['academy_student_get']);
   const replay=Bun.spawnSync([process.execPath,'--preload',denyPreload,replayScript,'--record',dir,'--install',install.base],{stdout:'pipe',stderr:'pipe',env});
   expect({exitCode:replay.exitCode,stderr:replay.stderr.toString()}).toEqual({exitCode:1,stderr:'replay_recording_void\n'});
   // A declared refusal is recorded and the run goes on.
@@ -269,8 +282,8 @@ describe('the recording driver',()=>{
   try{
    const voided=driver(args(await tasksOf(task('t1',[{...resolveRead,expectedRefusal:'owner_account_busy'},cismRead])),busy));
    expect(voided.exitCode).toBe(1);
-   expect(JSON.parse(readFileSync(join(busy,'VOID.json'),'utf8'))).toEqual({task:'t1',tool:'academy_student_resolve',code:'owner_account_busy'});
-   expect(recordFiles(busy)).toEqual(['000001-academy_student_resolve.json']);
+   expect(JSON.parse(readFileSync(join(busy,'VOID.json'),'utf8'))).toEqual({task:'t1',tool:'academy_student_get',code:'owner_account_busy'});
+   expect(recordFiles(busy)).toEqual(['000001-academy_student_get.json']);
   }finally{await rm(install.busy,{force:true});}
  },120000);
 
@@ -324,7 +337,12 @@ describe('the recording driver',()=>{
   expect(changed).toContain('edu-store/lesson-runs.jsonl');
   // No save and no review was called, and every result receipt counts no LMS write.
   expect(readFileSync(install.events,'utf8').split('\n').filter(l=>/ academy_[a-z0-9_]+_(save|review) /.test(l))).toEqual([]);
-  for(const path of changed.filter(p=>/-result\.json$/.test(p)))expect(JSON.parse(readFileSync(join(S,path),'utf8')).academyWrites).toBe(0);
+  // The bridge's own academy_runtime_identity receipt (status identity_observed) counts no count member: it reaches no endpoint.
+  for(const path of changed.filter(p=>/-result\.json$/.test(p))){
+   const receipt=JSON.parse(readFileSync(join(S,path),'utf8'));
+   if(receipt.status==='identity_observed')expect({endpoint:receipt.endpoint,academyWrites:receipt.academyWrites}).toEqual({endpoint:null,academyWrites:undefined});
+   else expect(receipt.academyWrites).toBe(0);
+  }
  },180000);
 
  test('eval_record_lesson_window_refuses_before_each_call_and_each_edu_run',async()=>{
@@ -338,7 +356,7 @@ describe('the recording driver',()=>{
   const tree=await eduTree('edu-lessons-mid'),dayFile=join(tree,'days','20400107','STATE.md'),mid=await newRecord();
   const midRun=driver(args(await tasksOf(task('t1',[resolveRead,cismRead])),mid,{install:fake,eduLessons:tree}),outside,{EVAL_FAKE_LOG:log,EVAL_FAKE_DAY_FILE:dayFile});
   expect({exitCode:midRun.exitCode,stderr:midRun.stderr}).toEqual({exitCode:1,stderr:'lesson_window\n'});
-  expect(readFileSync(log,'utf8').split('\n').filter(Boolean)).toEqual([`arrive academy_student_resolve ${canonicalJson(resolveRead.arguments)}`,'answer academy_student_resolve']);
+  expect(readFileSync(log,'utf8').split('\n').filter(Boolean)).toEqual([`arrive academy_student_get ${canonicalJson(resolveRead.arguments)}`,'answer academy_student_get']);
   expect(JSON.parse(readFileSync(join(mid,'VOID.json'),'utf8'))).toEqual({task:'t1',tool:'academy_cism_get',code:'lesson_window'});
   // And before each edu run: the first run opens the day; the second is not run.
   const eduTreeD=await eduTree('edu-lessons-edu'),eduRecord=await newRecord(),mark=callLines().length;

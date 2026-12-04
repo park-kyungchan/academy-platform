@@ -1,0 +1,24 @@
+{
+ "id": "t29",
+ "pattern": "drive_upload",
+ "turns": [
+  {
+   "text": "Invented prompt t29: Invented Student"
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_student_get",
+   "arguments": {
+    "studentName": "Invented Student"
+   }
+  }
+ ],
+ "edu": [],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t29 pass \"$@\"",
+  "check"
+ ]
+}

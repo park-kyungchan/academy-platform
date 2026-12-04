@@ -16,10 +16,10 @@ Before a Gauss minor unit, the student records a pre-study video (`예습영상`
 
 ## 2. Read
 
-1. `academy_prestudy_get` (view `'videos'`) for the student, unless a reading of today is already in the day's `STATE.md`.
-2. `academy_prestudy_get` with `includeReports: true` and `reportId` = the upload's `prestudyKey`, only for the upload under review: the one waiting for the teacher's check, or the one the teacher names.
+1. `academy_prestudy_get` (`status` `'all'`, `'waiting'` or `'completed'`) for the student, unless a reading of today is already in the day's `STATE.md`.
+2. `academy_prestudy_get` with `prestudyKey` (or `analysisKey`) of the upload, which adds the AI report (`scores[]`, `sections[]`), only for the upload under review: the one waiting for the teacher's check, or the one the teacher names.
 
-Read one tool call at a time. Use the tool descriptions for the arguments.
+Read one tool call at a time. Use the tool descriptions for the arguments. A refusal or partial answer carries `causeClass`, `reasonCode`, `checked`, `nextAction` and, when partial, `coverage`: report them as they are, never repeat the call unchanged, and never read a missing report as a report without findings.
 
 After a review that the teacher accepted, run `edu-academy-memory observed <slug> prestudy_report <lesson_date> --at <observedAt of the report, UTC to the second> --summary <the teacher's judgment and the points it rests on> --tool academy_prestudy_get`, as the skill `academy-lesson-day` says.
 

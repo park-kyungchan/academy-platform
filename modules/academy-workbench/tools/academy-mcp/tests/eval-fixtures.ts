@@ -39,7 +39,7 @@ export async function makeInstall(base:string,opts:{bridge?:string;preloads?:str
  const events=join(base,'events.txt'),lms=join(base,'lms.txt'),busy=join(base,'busy');
  await writeFile(events,'');await writeFile(lms,'');
  const endpoint=(name:string)=>({command:process.execPath,args:[...preloadArgs(preloads),'--preload',denyPreload,endpointFixture,name,events,lms,busy]});
- await writeFile(join(base,'endpoints.json'),JSON.stringify({dailyrecord:endpoint('dailyrecord'),paper1:endpoint('paper1'),saved:endpoint('saved')}),{mode:0o600});
+ await writeFile(join(base,'endpoints.json'),JSON.stringify({dailyrecord:endpoint('dailyrecord')}),{mode:0o600});
  await writeFile(join(base,'routing.json'),'{}',{mode:0o600});
  const discovery=Bun.spawn([process.execPath,...preloadArgs(preloads),'--preload',denyPreload,bridge,'--discover'],
   {env:{PATH:basePath(),HOME:base,ACADEMY_MCP_INSTALL_DIR:base},stdout:'pipe',stderr:'pipe'});
@@ -80,35 +80,28 @@ export const linesSince=(path:string,before:number)=>readFileSync(path,'utf8').s
 export const sizeOf=(path:string)=>readFileSync(path,'utf8').length;
 
 export type Read={tool:string;arguments:Record<string,unknown>};
-const scope={sourceNamespace:'academy.lms.dayrecord',teacherId:'99001',studentId:'77001',lessonDate:'2040-01-16'};
-/** One read of every recorded tool (Interface "Recorded tools"), each answered without a tool error by the fixture. */
+/** One read of every recorded tool (Interface "Recorded tools": the 11 recordable read tools of the 22-tool surface), each answered
+ * without a tool error by the fixture; the bridge's own identity tool first. */
 export const recordedReads:Read[]=[
- {tool:'academy_runtime_inspect',arguments:{view:'capabilities',capabilityView:'operations',offset:0,limit:5}},
- {tool:'academy_runtime_inspect',arguments:{view:'source_contracts',studentId:'77001',kind:'printed_code'}},
- {tool:'academy_runtime_inspect',arguments:{view:'paper_contracts',studentId:'77001'}},
- {tool:'academy_dailyrecord_get',arguments:{view:'intake',...scope}},
- {tool:'academy_dailyrecord_get',arguments:{view:'status',scope}},
- {tool:'academy_student_resolve',arguments:{displayName:'Invented Student'}},
- {tool:'academy_dailytest_history',arguments:{includeHeaders:false,studentId:'77001',periods:['11']}},
- {tool:'academy_dailytest_history',arguments:{includeHeaders:false,studentName:'Invented Student',periods:['11']}},
- {tool:'academy_paper_inspect',arguments:{view:'headers',studentId:'77001',paperCodes:['#23']}},
- {tool:'academy_paper_inspect',arguments:{view:'definition',studentId:'77001',paperCode:'#23',definitionView:'header'}},
- {tool:'academy_paper_inspect',arguments:{view:'attempt',studentId:'77001',paperCode:'#23',period:{from:'2040-01-01',through:'2040-01-16'}}},
- {tool:'academy_textbook_section_results_get',arguments:{displayName:'Invented Student'}},
- {tool:'academy_clinic_paper_status_get',arguments:{displayName:'Invented Student'}},
- {tool:'academy_item_lookup',arguments:{include:['section','answer'],displayName:'Invented Student',labels:['101'],view:'compact'}},
- {tool:'academy_textbook_catalog_get',arguments:{view:'catalog',query:'가우스',limit:5}},
- {tool:'academy_textbook_catalog_get',arguments:{view:'toc',book:'가우스 5-1-2',unit:'6'}},
- {tool:'academy_prestudy_get',arguments:{view:'videos',displayName:'Invented Student'}},
- {tool:'academy_prestudy_get',arguments:{view:'teacher_summary',displayName:'Invented Student',includeReports:true,reportId:'5002'}},
- {tool:'academy_cism_get',arguments:{scope:'week',date:'2040-01-16'}},
- {tool:'academy_cism_get',arguments:{scope:'month',month:'2040-01'}},
- {tool:'academy_lms_schedule_get',arguments:{view:'attendance'}},
+ {tool:'academy_runtime_identity',arguments:{}},
+ {tool:'academy_student_get',arguments:{studentName:'Invented Student',includeUnits:true}},
+ {tool:'academy_textbook_results_get',arguments:{studentName:'Invented Student',bookLabel:'Invented Book'}},
+ {tool:'academy_assessment_results_get',arguments:{studentKey:'77001',startDate:'2040-01-01',endDate:'2040-01-16',testType:'dailytest'}},
+ {tool:'academy_paper_get',arguments:{paperCode:'#23'}},
+ {tool:'academy_item_info_get',arguments:{labels:['101'],studentName:'Invented Student'}},
+ {tool:'academy_textbook_catalog_get',arguments:{query:'가우스',schoolLevel:'middle'}},
+ {tool:'academy_textbook_catalog_get',arguments:{book:'가우스 5-1-2',unit:'6'}},
+ {tool:'academy_prestudy_get',arguments:{studentName:'Invented Student',status:'waiting'}},
+ {tool:'academy_prestudy_get',arguments:{studentName:'Invented Student',analysisKey:'5002'}},
+ {tool:'academy_dailyrecord_get',arguments:{studentName:'Invented Student',date:'2040-01-16'}},
+ {tool:'academy_cism_get',arguments:{date:'2040-01-16'}},
+ {tool:'academy_cism_get',arguments:{month:'2040-01'}},
+ {tool:'academy_attendance_get',arguments:{date:'2040-01-16'}},
 ];
-/** The reads of the neutrality fixture: the recorded reads, the identity view (bridge-only) and two compositions whose fixture answer is a refusal. */
-export const neutralityReads:Read[]=[...recordedReads,{tool:'academy_runtime_inspect',arguments:{view:'identity'}},
- {tool:'academy_dailyrecord_get',arguments:{view:'record',displayName:'Invented Student'}},
- {tool:'academy_dailytest_history',arguments:{studentName:'Invented Student',lessonDate:'2040-01-16',periods:['11']}}];
+/** The reads of the neutrality fixture: the recorded reads and a DailyRecord read of a date range and a second student name. */
+export const neutralityReads:Read[]=[...recordedReads,
+ {tool:'academy_dailyrecord_get',arguments:{studentKey:'77001',dates:['2040-01-15','2040-01-16']}},
+ {tool:'academy_student_get',arguments:{studentName:'Another Invented Student'}}];
 
 /** A task file of the Interface "Task file". */
 export function task(id:string,reads:(Read&{expectedRefusal?:string})[],edu:string[][]=[]){

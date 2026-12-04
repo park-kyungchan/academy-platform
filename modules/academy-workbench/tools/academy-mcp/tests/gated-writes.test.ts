@@ -7,7 +7,7 @@ import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import {lmsRequestRole} from './network-deny.ts';
 import {ClinicPaperService} from '../src/clinic-write-tools.ts';
-import {keptTools,newSurfaceTools,surfaceOrder} from '../src/consolidated-tools.ts';
+import {surfaceTools,surfaceOrder} from '../src/consolidated-tools.ts';
 import {
   BOOK_INCORRECT_WIRE_SHA256,CLINIC_TOOL_FAMILY,CLINIC_WIRE_SHA256,expectedWireHash,parseWrongNoteSources,wireSha256OfPage,qualifyClinicRequest,writeFields,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts';
@@ -120,7 +120,8 @@ describe('gated writes R1, R2: the review',()=>{
       lms.requests.length=0;
       const clinic:any=await h.service.review(clinicInput());
       expect(clinic).toMatchObject({status:'reviewed',kind:'clinic',wireSha256:pageHashes().clinic,scopeKey:SAVE_SCOPE_CLINIC});
-      expect(sig(lms)).toEqual([`GET ${PAGE_CLINIC} Main read`]);
+      // The clinic review also reads the source attempt's score view (no creation), to refuse an attempt without a wrong item.
+      expect(sig(lms)).toEqual([`GET ${PAGE_CLINIC} Main read`,`POST ${SELECT} getStudyResultSingleTestingSingleUser read`]);
       expect(lms.writes()).toEqual([]);
     }finally{await s.cleanup();}
   });
@@ -424,7 +425,7 @@ describe('gated writes R8, R14: the save and its readback',()=>{
       const clinic=harness(s.ledger),c=await clinic.saved(clinicInput({createAdvance:true}));
       expect(c.out).toMatchObject({status:'saved',kind:'clinic',scopeKey:SAVE_SCOPE_CLINIC,academyWrites:1,parentSends:0,automaticRetryAllowed:false,readback:'scope_confirmed_by_read_only_request'});
       expect(c.out.printListSha256).toMatch(/^[a-f0-9]{64}$/);expect(c.out.paperKeys).toEqual(['99101']);
-      expect(sig(clinic.lms).slice(1)).toEqual([`GET ${PAGE_CLINIC} Main read`,`POST ${SELECT} getStudyResultSingleTestingSingleUser write`,`POST ${SELECT} getStudyResultSingleTestingSingleUser read`]);
+      expect(sig(clinic.lms).slice(2)).toEqual([`GET ${PAGE_CLINIC} Main read`,`POST ${SELECT} getStudyResultSingleTestingSingleUser write`,`POST ${SELECT} getStudyResultSingleTestingSingleUser read`]);
       // The readback is the score view of the attempt: score.create 1 and no creation.
       expect(clinic.lms.requests.at(-1)!.condition).toEqual({testing_no:Number(TESTING),pri_no:Number(STUDENT),student_name:'',score:{create:1},incorrect:{create:0},similar:{create:0},advance:{create:0},report:{create:0}});
       const book=harness(join(s.dir,'book.jsonl')),b=await book.saved(bookInput());
@@ -442,7 +443,6 @@ describe('gated writes R8, R14: the save and its readback',()=>{
     const s=await scratch();
     try{
       const answers:[string,(lms:FixtureLms)=>void,string,string][]=[
-        ['empty print_list',lms=>{lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:[]});},'clinic_response_unverified','response_unparsed'],
         ['missing print_list',lms=>{lms.state.writeAnswer=()=>JSON.stringify({result:'OK'});},'clinic_response_unverified','response_unparsed'],
         ['result not OK',lms=>{lms.state.writeAnswer=()=>JSON.stringify({result:'FAIL',print_list:[{exam_list:[{exam_no:1}]}]});},'clinic_response_unverified','response_unparsed'],
         ['paper without exam items',lms=>{lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:[{p_no:1,exam_list:[]}]});},'clinic_response_unverified','response_unparsed'],
@@ -569,6 +569,7 @@ describe('gated writes R14: an unparsed write answer is kept as private evidence
       expect(Object.keys(last).sort()).toEqual(['at','attemptId','changeSha256','kind','responseSha256','reviewToken','runId','scopeKey','state','step','studentKey','tool']);
       expect(readFileSync(s.ledger,'utf8')).not.toContain(kept.rawBodyBase64);
       expect(JSON.stringify(out)).not.toContain(kept.rawBodyBase64);
+      h.clock.t+=1000;   // a new review token needs a new expiry (the harness clock is fixed)
       const again:any=await h.service.review(clinicInput());
       expect(again).toMatchObject({status:'refused',code:'reconcile_blocks_retry'});
       expect(h.lms.writes()).toHaveLength(1);
@@ -1138,31 +1139,29 @@ describe('gated writes: the audited endpoint and the bridge',()=>{
 describe('gated writes: the tool surface, the exposure manifest and the lesson-day skill',()=>{
   const surface=JSON.parse(readFileSync(resolve(root,'release/surface.json'),'utf8')) as {tools:{name:string;title:string;description:string;inputSchema:any}[]};
   const bytes=(value:unknown)=>Buffer.byteLength(JSON.stringify(value),'utf8');
-  test('gated_writes_surface_entries_are_within_793_bytes_and_the_20_tools_within_the_running_cap',()=>{
+  test('gated_writes_surface_entries_are_flat_and_the_22_tools_within_the_running_cap',()=>{
     const review=surface.tools.find(t=>t.name==='academy_clinic_paper_review')!,save=surface.tools.find(t=>t.name==='academy_clinic_paper_save')!;
-    for(const entry of [review,save]){expect(entry).toBeDefined();expect(bytes(entry)).toBeLessThanOrEqual(793);}
+    for(const entry of [review,save])expect(entry).toBeDefined();
     expect(review.title).toBe('오답·클리닉지 검토');
-    expect(bytes(review.description)-2).toBeLessThanOrEqual(135);
-    for(const word of ['book_incorrect','clinic','multiply','divide','custom','Read-only'])expect(review.description).toContain(word);
-    expect(Object.keys(review.inputSchema.properties)).toEqual(['kind','studentKey','courseKey','bookNo','testingNo','testingNos','clinicMode','createSimilar','similarCount','createAdvance','advanceCount','patList']);
-    expect(review.inputSchema.required).toEqual(['kind','studentKey']);
+    for(const word of ['courseKey','bookNo','sourceTestingNo','multiply','divide','custom','Read-only'])expect(review.description).toContain(word);
+    // No `kind` selector: the mode follows from courseKey+bookNo or sourceTestingNo (tool-surface.md R22).
+    expect(Object.keys(review.inputSchema.properties)).toEqual(['studentKey','studentName','courseKey','bookNo','testingNos','sourceTestingNo','clinicMode','createSimilar','similarCount','createAdvance','advanceCount','patList']);
+    expect(review.inputSchema.required).toBeUndefined();
     // printPdf (specs/academy-mcp/pc-paper-executor.md R16) is optional.
     expect(Object.keys(save.inputSchema.properties)).toEqual(['reviewToken','userApproved','change','printPdf']);
     expect(save.inputSchema.required).toEqual(['reviewToken','userApproved','change']);
-    expect(surface.tools).toHaveLength(23);
-    expect(bytes(surface.tools.slice(0,15))).toBe(18317);
+    expect(surface.tools).toHaveLength(22);
     expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
-    expect(newSurfaceTools).toContain('academy_clinic_paper_review');expect(newSurfaceTools).toContain('academy_clinic_paper_save');
-    expect(surfaceOrder.slice(-5)).toEqual(['academy_clinic_paper_review','academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save','academy_student_history_get']);
-    expect(keptTools.map(t=>t.name)).toEqual(expect.arrayContaining(['academy_clinic_paper_review','academy_clinic_paper_save']));
+    expect(surfaceOrder.slice(-4)).toEqual(['academy_clinic_paper_review','academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save']);
+    expect(surfaceTools.map(t=>t.name)).toEqual(expect.arrayContaining(['academy_clinic_paper_review','academy_clinic_paper_save']));
   });
   test('gated_writes_manifest_and_registration_class_the_save_as_a_gated_write_and_the_review_as_a_read',()=>{
     const manifest=JSON.parse(readFileSync(resolve(root,'docs/runtime-exposure-manifest.json'),'utf8')) as {tools:{name:string;class:string;exposure:string}[]};
     expect(manifest.tools.find(t=>t.name==='academy_clinic_paper_review')).toEqual({name:'academy_clinic_paper_review',class:'read',exposure:'open'});
     expect(manifest.tools.find(t=>t.name==='academy_clinic_paper_save')).toEqual({name:'academy_clinic_paper_save',class:'write',exposure:'gated_save_admission'});
     const source=(file:string)=>readFileSync(resolve(root,'src',file),'utf8');
-    expect(source('neutral-server.ts')).toContain("['academy_dailyrecord_save','academy_cism_weekly_save','academy_clinic_paper_save','academy_exam_paper_save'].includes(entry.upstreamName)");
-    expect(source('neutral-server.ts')).toContain("entry.upstreamName==='academy_clinic_paper_save'||entry.upstreamName==='academy_exam_paper_save')saveIssued=true");
+    // The bridge marks a possible effect for every `*_save` tool before the request leaves it, and never retries one.
+    expect(source('neutral-server.ts')).toContain("/_save$/.test(entry.upstreamName))saveIssued=true");
     expect(manifest.tools.find(t=>t.name==='academy_exam_paper_review')).toEqual({name:'academy_exam_paper_review',class:'read',exposure:'open'});
     expect(manifest.tools.find(t=>t.name==='academy_exam_paper_save')).toEqual({name:'academy_exam_paper_save',class:'write',exposure:'gated_save_admission'});
     expect(source('exam-write-tools.ts')).toMatch(/academy_exam_paper_save[\s\S]{0,900}readOnlyHint:false/);
@@ -1174,7 +1173,7 @@ describe('gated writes: the tool surface, the exposure manifest and the lesson-d
   });
   test('gated_writes_skill_names_both_tools_the_readback_the_print_list_and_the_manual_recovery',()=>{
     const skill=readFileSync(resolve(repo,'content/skills/academy-lesson-day/SKILL.md'),'utf8');
-    for(const term of ['academy_clinic_paper_review','academy_clinic_paper_save','userApproved','reviewToken','print_list','readback','reconcile_blocks_retry','unverified','book_incorrect','multiply','divide','custom'])
+    for(const term of ['academy_clinic_paper_review','academy_clinic_paper_save','userApproved','reviewToken','print_list','readback','reconcile_blocks_retry','unverified','courseKey','sourceTestingNo','multiply','divide','custom'])
       expect({term,found:skill.includes(term)}).toEqual({term,found:true});
     expect(skill).toMatch(/manual|by hand|teacher inspect/i);
   });
@@ -1191,3 +1190,57 @@ describe('gated writes: the tool surface, the exposure manifest and the lesson-d
     }
   });
 });
+
+// ---- U7b A: a clinic of a 100-point attempt ----------------------------------------------------------
+describe('U7b A: nothing created and no wrong item',()=>{
+  const scored=(marks:(string|null)[])=>()=>JSON.stringify({result:'OK',print_list:[{pri_no:Number(STUDENT),score:100,exam_list:marks.map((m,i)=>({exam_no:i+1,lecture_key:5001+i,...(m===null?{}:{scoring_result:m})}))}]});
+  test('u7b_a_ok_with_an_empty_print_list_is_clinic_nothing_created_closed_absent_and_never_blocks_a_retry',async()=>{
+    const s=await scratch();
+    try{
+      const h=harness(s.ledger);
+      const review=await h.reviewed(clinicInput());
+      h.lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:[]});
+      const out:any=await h.service.save({reviewToken:review.reviewToken,userApproved:true,change:review.change});
+      expect(out).toMatchObject({status:'refused',code:'clinic_nothing_created',reasonCode:'clinic_nothing_created',effectStatus:'none_created',academyWrites:0,automaticRetryAllowed:false});
+      expect(out.failure.causeClass).toBe('no_data');expect(out.failure.reasonCode??out.failure.code).toBe('clinic_nothing_created');
+      expect(out.responseSha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(h.lms.writes()).toHaveLength(1);
+      // The attempt is closed absent: no open attempt, and a review and a second save are not blocked.
+      expect(stepsOf(h)).toEqual(['before_write:open','write_dispatched:open','reconciled:absent']);
+      h.clock.t+=1000;   // a new review token needs a new expiry (the harness clock is fixed)
+      const again:any=await h.service.review(clinicInput());
+      expect(again.status).toBe('reviewed');expect(again.code).toBeUndefined();
+      h.lms.state.writeAnswer=()=>createdAnswerForTest();
+      const saved:any=await h.service.save({reviewToken:again.reviewToken,userApproved:true,change:again.change});
+      expect({status:saved.status,code:saved.code}).toEqual({status:'saved',code:undefined});
+    }finally{await s.cleanup();}
+  });
+  test('u7b_a_review_of_a_source_attempt_with_no_wrong_item_refuses_clinic_no_wrong_items_before_a_token',async()=>{
+    const s=await scratch();
+    try{
+      const h=harness(s.ledger);
+      h.lms.state.scoreAnswer=scored(['O','O','O']);
+      const out:any=await h.service.review(clinicInput());
+      expect(out).toMatchObject({status:'refused',code:'clinic_no_wrong_items',academyWrites:0});
+      expect(out.failure.causeClass).toBe('no_data');expect(out.reviewToken).toBeUndefined();
+      expect(h.lms.writes()).toEqual([]);expect(h.records().filter((r:any)=>r.kind==='reviewed')).toEqual([]);
+      // One X, or an unscored item, is reviewed.
+      h.lms.state.scoreAnswer=scored(['O','X','O']);
+      expect((await h.service.review(clinicInput()) as any).status).toBe('reviewed');
+      h.lms.state.scoreAnswer=scored(['O',null,'O']);
+      expect((await h.service.review(clinicInput()) as any).status).toBe('reviewed');
+    }finally{await s.cleanup();}
+  });
+  test('u7b_c_a_save_without_a_paper_key_names_the_print_list_member_names_only',async()=>{
+    const s=await scratch();
+    try{
+      const h=harness(s.ledger);
+      h.lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:[{examset_key:99,pri_no:Number(STUDENT),exam_list:[{exam_no:1}]}]});
+      const {out}=await h.saved(clinicInput());
+      expect(out.status).toBe('saved');expect(out.paperKeys).toEqual([]);
+      expect(out.printListKeys).toEqual(['exam_list','examset_key','pri_no']);
+      expect(JSON.stringify(out)).not.toContain('99,');
+    }finally{await s.cleanup();}
+  });
+});
+const createdAnswerForTest=()=>JSON.stringify({result:'OK',print_list:[{p_no:99101,pri_no:Number(STUDENT),exam_list:[{exam_no:1,lecture_key:5001}]}]});

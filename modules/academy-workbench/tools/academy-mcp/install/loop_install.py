@@ -9,7 +9,8 @@
 # kept pointer bytes back by rename after checking every pinned file's sha256 and base, then reads tools/list back.
 # Build src/neutral-server.ts at <commit> of the checkout; copy routing/registry/endpoints of the base's active generation
 # (checked against the pointer's sha256); pin the surface file when given; write bridge-pin and release.json; activate the
-# pointer by rename; read tools/list back through the base's launcher.
+# pointer by rename; read tools/list back through the base's launcher. The copied registry and endpoints.json of the new generation
+# drop the retired tools and endpoints (RETIRED_TOOLS, RETIRED_ENDPOINTS); a surface naming a retired tool is refused; the old files stay as they are.
 # --paper-admit adds student ids to the paperScopes entry of an endpoint in the copied routing.json (specs/academy-mcp/paper-admit.md);
 # it is computed before any file of the base is written. --paper-admit-preview prints the sha256 of the routing.json an install
 # would write and writes nothing.
@@ -17,6 +18,28 @@
 # entry of the routing.json the call would write (roster_student_unrouted@<n>) or in more than one (roster_student_duplicate@<n>),
 # so that no paper read of a roster student ends in paper_scope_unresolved (specs/academy-mcp/paper-admit.md R22-R25).
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+# The retired surface (specs/academy-mcp/tool-surface.md TS-R3), pruned from the NEW generation only; the kept pointer and the
+# old generation's files are never rewritten, so a restore brings the old generation back byte for byte.
+# tests/tool-surface.test.ts checks these lists against src/consolidated-tools.ts (retiredToolNames, retiredEndpointNames): 38 names.
+RETIRED_TOOLS = {'academy_runtime_inspect', 'academy_student_resolve', 'academy_dailytest_history', 'academy_paper_inspect',
+    'academy_textbook_section_results_get', 'academy_clinic_paper_status_get', 'academy_item_lookup', 'academy_textbook_toc_get',
+    'academy_lms_schedule_get', 'academy_student_history_get',
+    'academy_capabilities', 'academy_source_read_contracts', 'academy_paper_read_contracts', 'academy_dailyrecord_intake',
+    'academy_dailyrecord_execution_status', 'academy_dailyrecord_reconcile', 'academy_student_metadata_get', 'academy_daily_test_inventory',
+    'academy_item_section_trace', 'academy_item_answer_lookup', 'academy_textbook_catalog', 'academy_textbook_pdf',
+    'academy_prestudy_report_get', 'academy_cism_weekly_get', 'academy_cism_month', 'academy_paper_headers',
+    'academy_paper_definition_lookup', 'academy_printed_paper_lookup',
+    # earlier bridge compositions and upstream endpoint tools (src/runtime-release.ts treated them as retired too)
+    'academy_runtime_read_admission', 'academy_item_label_scope', 'academy_find_item_labels', 'academy_review_type_questions', 'academy_cism_section', 'academy_student_metadata', 'academy_textbook_section_results', 'academy_query', 'academy_source_status', 'academy_dailytest_history_with_headers'}
+RETIRED_ENDPOINTS = {'paper1', 'paper2', 'saved'}
+def prune_registry(reg):
+    keep = [r for r in reg if r['endpoint'] not in RETIRED_ENDPOINTS and r['tool']['name'] not in RETIRED_TOOLS and r['upstreamName'] not in RETIRED_TOOLS]
+    return keep, [r['tool']['name'] for r in reg if r not in keep]
+def prune_endpoints(raw):
+    e = json.loads(raw)
+    if not isinstance(e, dict) or not (RETIRED_ENDPOINTS & set(e)): return raw, []
+    gone = sorted(RETIRED_ENDPOINTS & set(e))
+    return json.dumps({k: v for k, v in e.items() if k not in RETIRED_ENDPOINTS}, indent=2).encode() + b'\n', gone
 MOD = 'modules/academy-workbench/tools/academy-mcp'
 SELF = os.path.realpath(__file__)
 def generation(v):
@@ -90,11 +113,25 @@ def readback():
     print('tools', len(names), 'bytes', len(compact), 'names_sha', sha('\n'.join(sorted(names)).encode())[:12])
 if o.restore is not None:
     b = open(o.restore, 'rb').read(); ptr = json.loads(b)
-    if ptr.get('schemaVersion') != 'academy.mcp-release/1': sys.exit('restore_pointer_schema_unexpected')
+    if ptr.get('schemaVersion') not in ('academy.mcp-release/1', 'academy.mcp-release/2'): sys.exit('restore_pointer_schema_unexpected')
+    if ptr['schemaVersion'] == 'academy.mcp-release/2':  # the pinned bridge artifact of a v2 pointer must still match its pin
+        bp = ptr.get('bridge')
+        if not isinstance(bp, dict) or not isinstance(bp.get('path'), str) or sha(open(bp['path'], 'rb').read()) != bp.get('sha256'): sys.exit('restore_hash_mismatch@bridge')
     for k in ('routing', 'registry', 'endpoints', 'surface'):
         if k not in ptr: continue
         if not ptr[k]['path'].startswith(os.path.join(BASE, 'releases') + '/'): sys.exit('restore_outside_base@' + k)
         if sha(open(ptr[k]['path'], 'rb').read()) != ptr[k]['sha256']: sys.exit('restore_hash_mismatch@' + k)
+    # memory-bindings.json (install/endpoint_install.py --activate keeps its prior state beside the kept pointer): back to that exact state, before the pointer.
+    kname = os.path.basename(o.restore); mkeep = os.path.join(os.path.dirname(os.path.abspath(o.restore)), 'memory-bindings.' + kname[len('pointer.'):-len('.json')]) if kname.startswith('pointer.before-') and kname.endswith('.json') else None
+    mb_path = os.path.join(BASE, 'memory-bindings.json')
+    if mkeep is not None and (os.path.isfile(mkeep + '.json') or os.path.isfile(mkeep + '.absent')):
+        if os.path.isfile(mkeep + '.json'):
+            prior = open(mkeep + '.json', 'rb').read()
+            if os.path.lexists(mb_path) and not os.path.isfile(mb_path): sys.exit('restore_memory_bindings_unqualified')
+            t = os.path.join(BASE, '.memory-bindings.json.' + str(os.getpid())); wfile(t, prior); os.rename(t, mb_path); print('memory-bindings restored', mb_path)
+        elif os.path.lexists(mb_path):
+            if not os.path.isfile(mb_path): sys.exit('restore_memory_bindings_unqualified')
+            os.unlink(mb_path); print('memory-bindings removed (absent before the install)', mb_path)
     t = os.path.join(BASE, '.release.json.' + str(os.getpid())); wfile(t, b); os.rename(t, os.path.join(BASE, 'release.json'))
     print('restored', ptr['generation']); readback(); sys.exit(0)
 PREVIEW = o.paper_admit_preview
@@ -165,10 +202,15 @@ for k in ('routing', 'registry', 'endpoints'):
     b = open(host[k]['path'], 'rb').read()
     if sha(b) != host[k]['sha256']: sys.exit('copy_hash_mismatch@' + k)
     if k == 'routing' and ADMITTED is not None: b = ADMITTED
+    if k == 'registry':
+        kept_reg, gone = prune_registry(json.loads(b))
+        if gone: b = json.dumps(kept_reg, indent=2, ensure_ascii=False).encode() + b'\n'
+    if k == 'endpoints': b = prune_endpoints(b)[0]
     wfile(os.path.join(stage, k + '.json'), b)
     pointer[k] = {'path': os.path.join(final, k + '.json'), 'sha256': sha(b)}
 if surface != 'none':
-    b = open(surface, 'rb').read(); json.loads(b)
+    b = open(surface, 'rb').read(); retired = [t['name'] for t in json.loads(b)['tools'] if t['name'] in RETIRED_TOOLS]
+    if retired: shutil.rmtree(stage); sys.exit('surface_names_retired_tool@' + ','.join(retired))
     wfile(os.path.join(stage, 'surface.json'), b)
     pointer['surface'] = {'path': os.path.join(final, 'surface.json'), 'sha256': sha(b)}
 wfile(os.path.join(stage, 'server.mjs'), server)

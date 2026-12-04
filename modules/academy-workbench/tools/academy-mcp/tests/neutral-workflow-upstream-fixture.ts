@@ -4,6 +4,7 @@ import {resolve} from 'node:path';
 import {McpServer} from '@modelcontextprotocol/server';
 import {StdioServerTransport} from '@modelcontextprotocol/server/stdio';
 import {registerDailyRecordTools} from '../src/dailyrecord-tools.ts';
+import {registerEntitySurface} from '../src/entity-surface-tools.ts';
 import {createDailyRecordWorkflow,dailyRecordWorkflowConfiguration} from '../src/dailyrecord-workflow.ts';
 import {nativeWorkflowService} from './dailyrecord-workflow-fixture.ts';
 
@@ -24,4 +25,6 @@ const {service}=nativeWorkflowService(base,createDailyRecordWorkflow({storeDir:c
 });
 const server=new McpServer({name:'fictional-workflow-upstream',version:'1.0.0'});
 registerDailyRecordTools(server,service);
+// Review and reconcile are the flat `academy_dailyrecord_review` tool; no LMS read port is configured.
+registerEntitySurface(server,{ports:null,daily:service,official:null as never,paperPrint:null as never});
 await server.connect(new StdioServerTransport());

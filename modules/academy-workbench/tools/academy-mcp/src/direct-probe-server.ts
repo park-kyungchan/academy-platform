@@ -16,7 +16,7 @@ export function nativeLaunchArgs(argv:readonly string[]):string[]{
 }
 
 await serveProbeEndpoint({allowlist,baseUrl:PROBE_BASE_URL,underlying:(url,init)=>fetch(url,init),open:async transport=>{
- const native=await nativeDailyRecordConfiguration(nativeLaunchArgs(process.argv.slice(2)),null,null,null,null,{transport});
+ const native=await nativeDailyRecordConfiguration(nativeLaunchArgs(process.argv.slice(2)),null,null,null,null,{transport,noSessionCache:true});
  if(!native)throw new DirectProbeRefusal('direct_probe_not_configured');
  // The college key is the one AcademyHttpClient.authenticate returns after its g_clg_no check, passed back by
  // authenticateOwner() (specs/academy-mcp/direct-reads.md, Interface "Allowlist", "Teacher keys").

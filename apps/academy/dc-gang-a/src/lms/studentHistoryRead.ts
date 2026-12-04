@@ -383,6 +383,16 @@ export function parseRosterKeys(raw: string): Set<string> {
   return roster;
 }
 
+/** Direct roster read (SH-R1, DR-R6): the answer of `RegAppCommandServlet` `getStudentList` called directly, no `MobileRedirectServlet` pre-gate.
+ * The 26-byte `SERVER_RET_SESSION_INVALID` body of the mobile gateway is an authentication refusal, never `direct_scope_refused` (F01). */
+export function parseDirectRosterKeys(answer: unknown): Set<string> {
+  if (typeof answer === 'string') {
+    if (/SERVER_RET_SESSION_(INVALID|INACTIVE)/.test(answer)) refuse('authentication_required');
+    return parseRosterKeys(answer);
+  }
+  return parseRosterKeys(JSON.stringify(answer ?? null));
+}
+
 /** R5: Parse GetMyCourseList JSON response into teachers[], courses[], and optional diff. */
 export function parseEnrollmentHistory(
   raw: string,
@@ -680,6 +690,9 @@ export function parseDailyRecordHistoryPage(
     return {entry: emptyEntry('prior_teacher_scope_forbidden'), otherStudentRowsOmitted: 0};
   }
   if (!form && !doc.querySelector('table')) refuse('source_drift');
+  // MJ-3: a page of a prior teacher that names no teacher at all cannot show whose rows it holds (the LMS may have answered with the logged-in teacher's page): parser drift,
+  // never `observed` under the prior teacher and never `prior_teacher_scope_forbidden` (a permission block) for a parse that found nothing.
+  if (requestedTeacherKey !== principalTeacherKey && pageTeacher === null) refuse('source_drift');
 
   const rows = [...doc.querySelectorAll('table tbody tr, table tr')];
   if (rows.length > MAX_HISTORY_ROWS) refuse('source_rejected');

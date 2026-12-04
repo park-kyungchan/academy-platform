@@ -124,3 +124,13 @@ export function parseResultPrintList(text:string,studentKey:string):Record<strin
     return item;
   });
 }
+
+/** `p_option_type` values `academy_paper_get` sends to `getTestExamList`: `2` (full exam rows) or a print case (`teacher_paper`, ...). */
+export const PAPER_GET_OPTION_TYPES=['2',...PAPER_PRINT_CASES] as const;
+export type PaperGetOptionType=typeof PAPER_GET_OPTION_TYPES[number];
+/** The direct (`callDirectServlet`) params of `getTestExamList` for one paper: same wire as `paperExamListForm` / `paperPrintSourceForm` without `p_process`. */
+export function paperGetParams(paperNo:string,optionType:PaperGetOptionType='2'):Record<string,string>{
+  if(!paperNoQualified(paperNo))throw Error('paper_no_invalid');
+  if(!(PAPER_GET_OPTION_TYPES as readonly string[]).includes(optionType))throw Error('paper_print_case_invalid');
+  return {p_no:paperNo,p_option_type:optionType};
+}

@@ -12,9 +12,9 @@
  ],
  "reads": [
   {
-   "tool": "academy_student_resolve",
+   "tool": "academy_student_get",
    "arguments": {
-    "displayName": "Invented Student"
+    "studentName": "Invented Student"
    }
   }
  ],

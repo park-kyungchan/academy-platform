@@ -7,6 +7,8 @@ import {resolve} from 'node:path';
 import {PC_REPORT_TYPES,PcExecutorError,cp949JsonText,decodeCp949,encodeCp949,pcExecutorConfiguration,pcReportExecutor,pdfProducer,processStartTime,reportInfoText,
   type PcCleanup,type PcExecutorOptions} from '../src/pc-executor.ts';
 import {sshOptionArgv} from '../src/ssh-argv.ts';
+import {pcDiagnosticOf} from '../src/pc-executor.ts';
+import {readFailureResult} from '../src/read-failure.ts';
 
 // src/pc-executor.ts (specs/academy-mcp/pc-executor.md) against fake ssh and scp programs that keep an invented
 // "PC" report directory on this host: no network, no PC, invented values only.
@@ -370,5 +372,29 @@ describe('the host-wide lock',()=>{
       expect(existsSync(lock)).toBe(false);
       expect((await readdir(f.lockDir)).filter(n=>n.endsWith('.tmp'))).toEqual([]);
     }
+  });
+});
+
+describe('U7b C: the report executor names the check of a pc_output_invalid',()=>{
+  const N='20261128123456789.pdf';
+  const pdf=(extra:Record<string,unknown>={},list?:unknown[])=>({result:'ok',pdf_list:list??[{pdf_type:'report',pdf_file:N,pri_no:0,page_cnt:3,...extra}]});
+  test('u7b_c_report_output_failures_carry_detail_code_structural_metadata_and_the_report_locator',async()=>{
+    const cases:[string,Scenario,string,Record<string,unknown>][]=[
+      ['two entries',{result:pdf({},[{pdf_type:'report',pdf_file:N},{pdf_type:'answer',pdf_file:'20261128123456780.pdf'}]),made:[{name:N,content:HARU}]},'pc_pdf_not_named',{resultStatus:'ok',pdfListCount:2,pdfTypes:['report','answer']}],
+      ['another pdf type',{result:pdf({pdf_type:'answer'}),made:[{name:N,content:HARU}]},'pc_pdf_not_named',{resultStatus:'ok',pdfListCount:1,pdfTypes:['answer']}],
+      ['not a pdf',{result:pdf(),made:[{name:N,content:'<html>'}]},'pc_pdf_header_or_producer_invalid',{resultStatus:'ok',pdfListCount:1,pdfTypes:['report']}],
+    ];
+    for(const [label,scenario,detailCode,meta] of cases){
+      const f=await fixture(scenario,{});
+      let error:PcExecutorError|null=null;
+      try{await render(f,'bad.pdf');}catch(e){error=e as PcExecutorError;}
+      expect({label,message:error?.message}).toEqual({label,message:'pc_output_invalid'});
+      expect({label,diagnostic:error!.diagnostic as unknown}).toEqual({label,diagnostic:{detailCode,...meta} as unknown});
+      const answer:any={...readFailureResult(error,'official_report_unqualified_no_automatic_retry'),...pcDiagnosticOf(error)};
+      expect({label,locator:answer.failure.evidenceLocator,pcCleanup:error!.pcCleanup}).toEqual({label,locator:'src/pc-executor.ts:render',pcCleanup:error!.pcCleanup});
+    }
+    // A failure that is not an output failure carries no diagnostic.
+    expect(pcDiagnosticOf(new PcExecutorError('pc_unreachable'))).toEqual({});
+    expect(pcDiagnosticOf(Error('pc_output_invalid'))).toEqual({});
   });
 });

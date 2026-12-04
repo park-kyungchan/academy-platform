@@ -305,3 +305,61 @@ export function parseTextbookBindings(html: string, parse: (html: string, mime: 
   if (!bindings.size) throw Error('textbook_binding_source_unqualified');
   return [...bindings.values()];
 }
+
+// ---- U3b: direct CourseDManageServlet prestudy reads (specs/academy-mcp/lms-reads.md LR-R3 / student-history.md SH-R3) ----
+// `GetMyPreStudyList`, `GetCtPreStudyListInfo`, `GetUnPreStudyListInfo` and `GetPreStudyInfo` answer `text/x-json` and, live, carry
+// `analysis_key`, `use_prestudy_ai_report`, `score`, `status`, `teacher_pri_no` (phase1-live-probe.md section 3, rows 10 to 13).
+export const COURSE_DMANAGE_PATH = '/servlet/controller.coursemanage.CourseDManageServlet';
+export const PRESTUDY_DIRECT_COMMANDS = ['GetMyPreStudyList', 'GetCtPreStudyListInfo', 'GetUnPreStudyListInfo', 'GetPreStudyInfo'] as const;
+/** Fields that never leave the adapter: a video location embeds a student key (R9) and a national id is never needed. */
+const PRESTUDY_DROPPED_FIELDS = new Set(['file_path', 'user_jumin', 'password', 'cookie', 'jsessionid']);
+const camel = (name: string) => name.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
+
+/** One direct row, losslessly: every non-credential member, camel-cased, with video locations dropped. */
+export function prestudyDirectRow(row: unknown): Record<string, unknown> {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) throw Error('prestudy_direct_row_unqualified');
+  const out: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(row as Record<string, unknown>)) {
+    if (PRESTUDY_DROPPED_FIELDS.has(name)) continue;
+    out[camel(name)] = typeof value === 'string' ? cleanCell(value) : value;
+  }
+  const raw = row as Record<string, unknown>;
+  // The names the tools answer with: keys written as digits, whatever the server's own member name.
+  for (const [from, to] of [['teacher_pri_no', 'teacherKey'], ['student_pri_no', 'studentKey'], ['analysis_key', 'analysisKey'], ['prestudy_key', 'prestudyKey']] as const)
+    if (raw[from] !== undefined && raw[from] !== null && /^[0-9]{1,16}$/.test(String(raw[from]))) out[to] = String(raw[from]);
+  return out;
+}
+const unwrap = (answer: unknown): Record<string, unknown> => {
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw Error('prestudy_direct_unqualified');
+  const obj = answer as Record<string, unknown>;
+  if (obj.result !== undefined && String(obj.result).toUpperCase() !== 'OK') throw Error('prestudy_direct_result_not_ok');
+  return obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data) ? obj.data as Record<string, unknown> : obj;
+};
+/** The rows of a list answer under its own member name; a missing member is drift, an empty array is no data. */
+export function prestudyDirectRows(answer: unknown, member: 'prestudy_list' | 'ctprestudy_list_info' | 'unprestudy_list_info'): Record<string, unknown>[] {
+  const data = unwrap(answer);
+  const rows = data[member];
+  if (!Array.isArray(rows)) throw Error('prestudy_direct_drift');
+  if (rows.length > PRESTUDY_MAX_ROWS) throw Error('prestudy_source_rejected');
+  return rows.map(prestudyDirectRow);
+}
+export interface PrestudyDirectDetail {
+  detail: Record<string, unknown>;
+  prestudyKey: string | null;
+  analysisKey: string | null;
+  useAiReport: boolean;
+}
+/** `GetPreStudyInfo`: the whole record, and the `analysis_key` that opens `prestudy_ai_report.jsp` when the server enables the report. */
+export function prestudyDirectDetail(answer: unknown): PrestudyDirectDetail {
+  const data = unwrap(answer);
+  const detail = prestudyDirectRow(data);
+  delete detail.result; delete detail.message;
+  const key = (v: unknown) => (typeof v === 'number' || typeof v === 'string') && /^[1-9][0-9]{0,15}$/.test(String(v)) ? String(v) : null;
+  const flag = String(data.use_prestudy_ai_report ?? '').toLowerCase();
+  return {detail, prestudyKey: key(data.prestudy_key), analysisKey: key(data.analysis_key), useAiReport: ['y', 'yes', 'true', '1'].includes(flag)};
+}
+/** The one URL path of the AI report of an analysis key. */
+export function prestudyAiReportPath(analysisKey: string): string {
+  if (!/^[1-9][0-9]{0,15}$/.test(analysisKey)) throw Error('tool_input_invalid');
+  return PRESTUDY_REPORT_PATH + '?analysis_key=' + analysisKey;
+}

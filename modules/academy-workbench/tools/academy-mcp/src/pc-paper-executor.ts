@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {dirname,isAbsolute,join} from 'node:path';
 import {sshOptionArgv} from './ssh-argv.ts';
 import {
-  CONNECT,HOST_KEY,MAX_PDF_BYTES,PC_EXE_DIR,PC_PDF_NAME,PC_PDF_PRODUCER,PcExecutorError,acquireLock,decodeCp949,encodeCp949,pdfProducer,
+  CONNECT,HOST_KEY,MAX_PDF_BYTES,PC_EXE_DIR,PC_PDF_NAME,PC_PDF_PRODUCER,PcExecutorError,acquireLock,decodeCp949,encodeCp949,pcOutputDiagnostic,pdfProducer,type PcOutputDiagnostic,
   powershellWords,runFixed,sleep,type PcCleanup,type PcExecutorConfig,type PcExecutorOptions,type Ran,
 } from './pc-executor.ts';
 
@@ -114,10 +114,11 @@ export const pcPaperScripts={
       +"if(-not $p.WaitForExit("+EXE_WAIT_SECONDS*1000+")){Stop-Process -Id $p.Id -Force;'"+EXE_TIMEOUT_WORD+"';exit "+EXE_TIMEOUT_EXIT+"};exit 0";
   },
   collect:()=>PS_HEAD+"if(Test-Path -LiteralPath $r){[Convert]::ToBase64String([IO.File]::ReadAllBytes($r))}else{'-'};exit 0",
-  /** pdf.info, examset.info and examset_result.info, and the PDF the result named when one is known. */
-  cleanup:(name:string|null)=>{
-    if(name!==null&&!PC_PDF_NAME.test(name))throw new PcExecutorError('pc_executor_failed');
-    return PS_HEAD+(name===null?'':"$f=Join-Path $x '"+name+"';if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f -Force};")
+  /** pdf.info, examset.info and examset_result.info, and every PDF the result named that ETestMaker made (one name, none, or the several of a failed run). */
+  cleanup:(names:string|readonly string[]|null)=>{
+    const list=names===null?[]:typeof names==='string'?[names]:[...new Set(names)];
+    if(list.some(name=>!PC_PDF_NAME.test(name)))throw new PcExecutorError('pc_executor_failed');
+    return PS_HEAD+list.map(name=>"$f=Join-Path $x '"+name+"';if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f -Force};").join('')
       +"foreach($f in @($r,$e,$i)){if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f -Force}};exit 0";
   },
 };
@@ -137,7 +138,7 @@ export function pcPaperExecutor(config:PcExecutorConfig,options:PcExecutorOption
   async function call(input:PcPrintInput,bytes:Buffer,deadline:number):Promise<PcPrinted>{
     let sent=false,listed:Set<string>|null=null,makerStarted=false,makerTimedOut=false,collected=false;
     let result:Record<string,unknown>|null=null,name:string|null=null;
-    const fail=(code:string):never=>{throw new PcExecutorError(code);};
+    const fail=(code:string,diagnostic?:PcOutputDiagnostic):never=>{throw new PcExecutorError(code,undefined,diagnostic,diagnostic?'src/pc-paper-executor.ts:render':undefined);};
     const limit=(ms:number)=>{const left=deadline-Date.now();if(left<=0)fail('pc_executor_timeout');return {ms:Math.min(ms,left),byDeadline:left<ms};};
     const connectFailure=(ran:Ran,byDeadline:boolean,isScp:boolean)=>{
       if(ran.timedOut)return byDeadline?'pc_executor_timeout':'pc_unreachable';
@@ -180,6 +181,19 @@ export function pcPaperExecutor(config:PcExecutorConfig,options:PcExecutorOption
       return typeof file==='string'&&PC_PDF_NAME.test(file)&&!listed.has(file)?file:null;
     };
 
+    /** MJ-9: every PDF a result names that was not in examset\ before ETestMaker ran (qualified names only), and whether an entry could not be identified as one
+     * of them (a name that does not qualify, one that was already listed, an entry that is no record): those are never deleted and the cleanup is then `incomplete`. */
+    const newPdfs=()=>{
+      const list=result?.pdf_list;
+      if(!Array.isArray(list))return {names:[] as string[],unidentified:false};
+      const names:string[]=[];let unidentified=false;
+      for(const entry of list){
+        const file=isRecord(entry)?entry.pdf_file:undefined;
+        if(typeof file==='string'&&PC_PDF_NAME.test(file)&&listed!==null&&!listed.has(file))names.push(file);else unidentified=true;
+      }
+      return {names:[...new Set(names)],unidentified};
+    };
+
     // 1. Refuse while the teacher is printing: nothing has been sent yet.
     const busy=await sshStep(pcPaperScripts.busy());
     if(busy.code!==0)fail('pc_executor_failed');
@@ -208,17 +222,18 @@ export function pcPaperExecutor(config:PcExecutorConfig,options:PcExecutorOption
       if(maker.code!==0)fail('pc_executor_failed');
       result=await collect();
       name=namedPdf();
-      if(!result||result.result!=='ok'||name===null)fail('pc_output_invalid');
+      if(!result||result.result!=='ok')fail('pc_output_invalid',pcOutputDiagnostic('pc_result_not_ok',result));
+      if(name===null)fail('pc_output_invalid',pcOutputDiagnostic('pc_pdf_not_named',result));
       const entry=(result!.pdf_list as Record<string,unknown>[])[0]!,pages=entry.page_cnt;
-      if(typeof pages!=='number'||!Number.isInteger(pages)||pages<1)fail('pc_output_invalid');
+      if(typeof pages!=='number'||!Number.isInteger(pages)||pages<1)fail('pc_output_invalid',pcOutputDiagnostic('pc_page_count_invalid',result));
       // 4. The PDF, copied beside the output path under a fixed temporary name, checked, then linked into place.
       const directory=dirname(input.outputPath),temp='.pc-executor-'+randomBytes(8).toString('hex')+'.tmp';
       try{
         await scpStep(remote('examset/'+name),'./'+temp,directory);
         const file=join(directory,temp);
-        if((await stat(file)).size>MAX_PDF_BYTES)fail('pc_output_invalid');
+        if((await stat(file)).size>MAX_PDF_BYTES)fail('pc_output_invalid',pcOutputDiagnostic('pc_pdf_size_exceeded',result));
         const pdf=await readFile(file);
-        if(pdf.subarray(0,5).toString('latin1')!=='%PDF-'||!pdfProducer(pdf)?.startsWith(PC_PDF_PRODUCER))fail('pc_output_invalid');
+        if(pdf.subarray(0,5).toString('latin1')!=='%PDF-'||!pdfProducer(pdf)?.startsWith(PC_PDF_PRODUCER))fail('pc_output_invalid',pcOutputDiagnostic('pc_pdf_header_or_producer_invalid',result));
         await chmod(file,0o600);
         try{await link(file,input.outputPath);}
         catch(e){fail((e as NodeJS.ErrnoException).code==='EEXIST'?'output_exists':'output_path_invalid');}
@@ -231,12 +246,15 @@ export function pcPaperExecutor(config:PcExecutorConfig,options:PcExecutorOption
       try{if(makerTimedOut)await sleep(Math.min(afterTimeoutMs,deadline-Date.now()));result=await collect();name=namedPdf();}catch{name=null;}
     }
     // 5. pdf.info, examset.info, examset_result.info and the named PDF are deleted on the PC, after a failure too.
+    // Every qualified new PDF the result names is deleted, not only the one a successful run names; an entry that cannot be identified, or a deletion that fails,
+    // is `incomplete` (R13), never `done`.
     let pcCleanup:PcCleanup='incomplete';
     if(sent&&deadline-Date.now()>0){
-      try{const ran=await sshStep(pcPaperScripts.cleanup(name));pcCleanup=ran.code===0?'done':'incomplete';}catch{pcCleanup='incomplete';}
+      const made=newPdfs();
+      try{const ran=await sshStep(pcPaperScripts.cleanup(made.names));pcCleanup=ran.code===0&&!made.unidentified?'done':'incomplete';}catch{pcCleanup='incomplete';}
     }
     if(printed)return {...printed,pcCleanup};
-    throw new PcExecutorError(error instanceof Error?error.message:'pc_executor_failed',sent?pcCleanup:undefined);
+    throw new PcExecutorError(error instanceof Error?error.message:'pc_executor_failed',sent?pcCleanup:undefined,error instanceof PcExecutorError?error.diagnostic:undefined,error instanceof PcExecutorError?error.evidenceLocator:undefined);
   }
 
   return {async print(input){

@@ -467,3 +467,90 @@ test('journalState of a lesson with an earlier lesson is unchanged',async()=>{
   expect(f.previousRequests).toHaveLength(1);
  }finally{f.restore();}
 });
+
+// U8 MJ-2: a login redirect of an HTML read page is a stale session (the owner re-logs in), not a page-shape failure.
+async function pageClient(answer:(url:string,init:RequestInit)=>Response){
+ const {AcademyHttpClient}=await import('../../src/lms/academyHttpClient');let calls=0;const seen:{url:string;method:string}[]=[];
+ const client=new AcademyHttpClient({teacherLabel:'Invented Teacher',teacherKey:'99001',collegeKey:'88001'},async(url,init)=>{
+  calls++;if(calls<=3)return new Response(calls===1?login:principal);
+  seen.push({url,method:String(init?.method??'GET')});return answer(url,init as RequestInit);
+ });
+ await client.authenticate({username:'inventedUser',password:'inventedPassword'});
+ return {client,seen};
+}
+test('u8_mj2_fetch_read_page_turns_a_login_redirect_into_a_stale_session_not_a_page_failure',async()=>{
+ const {StaleSessionError}=await import('../../src/lms/academyHttpClient');
+ for(const location of ['/c_login.jsp','https://dc.gang-a.kr/c_login.jsp?x=1']){
+  const {client,seen}=await pageClient(()=>new Response('',{status:302,headers:{location}}));
+  const error=await client.fetchReadPage({path:'/servlet/controller.cct.tutor.AttendanceServlet?p_process=Main',method:'GET'}).catch(e=>e);
+  expect(error).toBeInstanceOf(StaleSessionError);expect((error as Error).message).toBe('authentication_required');
+  expect(seen).toHaveLength(1);
+  // The client closed itself: a second read needs a fresh login.
+  await expect(client.fetchReadPage({path:'/servlet/controller.cct.tutor.AttendanceServlet?p_process=Main',method:'GET'})).rejects.toThrow('authentication_required');
+ }
+ // A foreign redirect target is the same stale-session answer (it is never followed); a 403 stays one too.
+ const foreign=await pageClient(()=>new Response('',{status:302,headers:{location:'https://example.invalid/'}}));
+ expect(await foreign.client.fetchReadPage({path:'/servlet/controller.cct.tutor.AttendanceServlet?p_process=Main',method:'GET'}).catch(e=>e)).toBeInstanceOf(StaleSessionError);
+ const denied=await pageClient(()=>new Response('no',{status:403}));
+ expect(await denied.client.fetchReadPage({path:'/servlet/controller.cct.tutor.AttendanceServlet?p_process=Main',method:'GET'}).catch(e=>e)).toBeInstanceOf(StaleSessionError);
+});
+
+// U8 MJ-1: in read mode `#request` itself refuses a request that is not on the read routes; the transport never sees it. Outside a mode, or in write mode, nothing is checked.
+test('u8_mj1_request_in_read_mode_refuses_a_mutating_endpoint_before_the_transport_and_never_replays_it',async()=>{
+ const {runInRequestMode}=await import('../../src/lms/readModeGuard');
+ const sent:string[]=[];
+ const {client}=await pageClient((url,init)=>{sent.push(String(init?.method??'GET')+' '+url);return new Response('<html>ok</html>');});
+ const reads=<T>(fn:()=>Promise<T>)=>runInRequestMode('read',fn);
+ const examPath='/servlet/controller.tutor.fa.';
+ const writes:[string,()=>Promise<unknown>][]=[
+  ['Auto',()=>client.writeExamGet(examPath+'TestPageRegServlet?p_process=Auto&x=1')],
+  ['SaveMunhang',()=>client.writeExamGet('/servlet/controller.common.TestpageSelectServlet?reqCmd=SaveMunhang')],
+  ['hang Save',()=>client.writeExamGet(examPath+'TestHangServlet?reqCmd=Save')],
+  ['paper Save (multipart POST)',()=>client.writeExamMultipart(examPath+'TestPageRegServlet?reqCmd=Save',[['a','b']])],
+  ['clinic create (create flag 1)',()=>client.postTestpageSelectEx({p_process:'getStudyResultSingleTestingSingleUser',condition:JSON.stringify({incorrect:{create:1},similar:{create:0},advance:{create:0}})})],
+ ];
+ for(const [label,send] of writes){
+  const error=await reads(send).catch(e=>e);
+  expect({label,error:(error as Error).message}).toEqual({label,error:'write_forbidden_direct_read'});
+ }
+ // No request left the client, and the guard is not a replay: a refused write is a refusal of the first attempt.
+ expect(sent).toEqual([]);
+ // The routes of the read lists still go out in read mode (the score view of the clinic review has create 0).
+ await reads(()=>client.readExamRoute(examPath+'TestHangServlet?p_process=Main'));
+ await reads(()=>client.postTestpageSelectEx({p_process:'getStudyResultSingleTestingSingleUser',condition:JSON.stringify({incorrect:{create:0},similar:{create:0},advance:{create:0}})})).catch(()=>undefined);
+ expect(sent.map(x=>x.split('?')[0])).toEqual(['GET https://dc.gang-a.kr'+examPath+'TestHangServlet','POST https://dc.gang-a.kr/servlet/controller.common.TestpageSelectExServlet']);
+ // Outside a mode (library use) and in write mode the same writes are not stopped here: their own gates decide.
+ sent.length=0;
+ await client.writeExamGet(examPath+'TestPageRegServlet?p_process=Auto&x=1');
+ await runInRequestMode('write',()=>client.writeExamGet(examPath+'TestHangServlet?reqCmd=Save'));
+ expect(sent).toHaveLength(2);
+ client.close();
+});
+test('u8_mj1_read_mode_classifies_every_dispatch_member_and_fails_closed',async()=>{
+ const {requestEffect}=await import('../../src/lms/readModeGuard');
+ const url=(p:string)=>new URL(p,'https://dc.gang-a.kr');
+ const cases:[string,string,string|undefined,'read'|'write'][]=[
+  ['POST','/servlet/controller.cct.tutor.DayRecordServlet','p_process=Main&std_ymd=20400101','read'],
+  ['POST','/servlet/controller.cct.tutor.DayRecordServlet?p_process=Main','reqCmd=udtHw&hw_txt=x','write'],
+  ['GET','/servlet/controller.cct.tutor.DayRecordServlet?p_process=Main&reqCmd=udtMemo',undefined,'write'],
+  ['POST','/servlet/controller.cct.tutor.DayRecordServlet','p_process=Main&p_process=udtAttn','write'],
+  ['GET','/servlet/controller.cct.tutor.DayRecordServlet?reqCmd=udtPrg&prg_txt=x',undefined,'write'],
+  ['POST','/servlet/controller.cct.common.CourseCommonServlet','reqCmd=SetCismContentData','write'],
+  ['POST','/servlet/controller.cct.common.CourseCommonServlet','reqCmd=SetDailyTest&daily_test_no=3','write'],
+  ['GET','/servlet/controller.cct.common.CourseCommonServlet?reqCmd=CismChartMain&the_date=2040-01-01',undefined,'read'],
+  ['POST','/servlet/controller.common.TestpageSelectServlet','reqCmd=SaveTestPool','write'],
+  ['POST','/servlet/controller.common.TestpageSelectServlet','reqCmd=SaveLectureUseLog','write'],
+  ['POST','/servlet/controller.login.LoginServlet','p_process=c_login&userid=x','read'],
+  ['POST','/servlet/controller.login.LoginServlet','p_process=c_login&reqCmd=SaveTestPool','write'],
+  ['GET','/servlet/controller.login.LoginServlet?p_process=c_login',undefined,'write'],
+  ['POST','/servlet/controller.common.MobileRedirectServlet','request_servlet=coursemanage.CourseDManageServlet&reqCmd=GetMyCourseList','read'],
+  ['POST','/servlet/controller.common.MobileRedirectServlet','request_servlet=coursemanage.CourseDManageServlet&reqCmd=SaveAnything','write'],
+  ['GET','/servlet/controller.unknown.NewServlet?reqCmd=Anything',undefined,'write'],
+  ['GET','/servlet/controller.unknown.NewServlet',undefined,'write'],
+  ['GET','/c_login.jsp',undefined,'read'],['POST','/common/etest_pool.jsp','a=1','write'],['PUT','/c_login.jsp',undefined,'write'],['DELETE','/servlet/controller.cct.tutor.DayRecordServlet?p_process=Main',undefined,'write'],
+ ];
+ for(const [method,path,body,expected] of cases)expect({method,path,body,effect:requestEffect(method,url(path),body)}).toEqual({method,path,body,effect:expected});
+ // A body that is not a plain form (a FormData with a dispatch member) is never read as a read.
+ const form=new FormData();form.append('reqCmd','getStudentList');
+ expect(requestEffect('POST',url('/servlet/controller.common.ObjectSelectServlet'),form)).toBe('write');
+});

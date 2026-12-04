@@ -10,8 +10,8 @@ const events=process.argv[2]!,pcDelayMs=Number(process.argv[3]),otherDelayMs=Num
 appendFileSync(events,'start '+process.pid+'\n');
 const server=new McpServer({name:'fictional-pc-bound-upstream',version:'1.0.0'});
 const input=z.object({label:z.string().regex(/^[0-9]{1,8}$/)}).strict();
-for(const name of ['academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_clinic_paper_save','academy_item_answer_lookup']){
-  const delayMs=name==='academy_item_answer_lookup'?otherDelayMs:pcDelayMs;
+for(const name of ['academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_clinic_paper_save','academy_student_get']){
+  const delayMs=name==='academy_student_get'?otherDelayMs:pcDelayMs;
   server.registerTool(name,{inputSchema:input},async({label})=>{
     appendFileSync(events,name+' started\n');
     await new Promise(resolve=>setTimeout(resolve,delayMs));

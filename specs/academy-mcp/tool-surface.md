@@ -1,66 +1,72 @@
-# The tool surface of `academy_operations`: `release/surface.json` and the Academy skills
+# The tool surface of `academy_operations`: 22 entity tools in `release/surface.json` and the Academy skills
 
 ## Purpose
 
 The installed TypeScript Academy server, registered as the MCP server `academy_operations`,
-offers 39 tools at commit 76d04632, whose compact `tools[]` JSON is 38,348 B (about 37 KiB):
-four of them always answer that they are unavailable, six repeat another tool or read an old
-snapshot, and many split one read into several tools. This contract fixes the surface that
-replaces them: 15 tools after the existing tools are consolidated, and at most 24 (23
-planned) after the 8 new tools of Waves 3 to 6 are added, with the four Academy skills naming
+offered 39 tools at commit 76d04632 and then 15 consolidated multiplexers (with 8 more
+planned) whose `view`, `scope`, `kind`, `family`, `include` and `includeHeaders` selectors
+forbade or required other arguments, so a call with a benign extra argument was refused. This
+contract fixes the surface that replaces them: exactly 22 entity-centric tools with flat
+parameters, no selector that forbids another argument, the Academy server's direct-API fields
+returned without field stripping, one structured refusal shape, and the Academy skills naming
 only tools that exist. It is the contract of the regenerated
 `modules/academy-workbench/tools/academy-mcp/release/surface.json` and of
-`content/skills/academy-*/SKILL.md`. It is relied on by the agents that call the tools, by
-the skills, by the release install that copies `surface.json`, and by the units that build
-and check the surface.
+`content/skills/academy-*/SKILL.md`. It is relied on by the agents that call the tools, by the
+skills, by the release install that copies `surface.json` and prunes retired tools, and by the
+units that build and check the surface. The transport and the owner session reuse the read
+tools sit on are specified in [direct-reads.md](direct-reads.md).
 
 ## Requirements
 
-Size
+Surface and size
 
-- R1: The 15 tools of the consolidation of the existing tools (the table "The 15 tools after consolidation") are in `tools[]` of `surface.json`, and their compact JSON, the 15 tools alone in their surface order, is at most 18 KiB (18,432 B), which leaves at least 11,568 B below the 30,000 B limit of R2 for the new tools. R1 bounds these 15 tools only; R2 bounds the whole surface as the new tools are added. Tests: `tool_surface_r1_r8_fifteen_tools`.
-- R2: After the 8 new tools of the table "New tools" are added, `tools[]` holds at most 24 tools (23 planned) and its compact JSON is at most 30,000 B. Until then the running cap holds: while `n` of the 8 new tools are not yet in `surface.json`, the compact JSON is at most 30,000 B − 795 B × `n` and `tools[]` holds at most 24 − `n` tools. Tests: `tool_surface_r2_running_cap`.
+- R1: `tools[]` of `surface.json` (`academy.mcp-surface/1`) SHALL hold exactly the 22 tools of the table "The 22 tools", by those names and in that order, and the compact `JSON.stringify(surface.tools)` (no whitespace between tokens, UTF-8) SHALL be at most 30,000 B. Tests: `tool_surface_r1_r2_twenty_two_tools`.
+- R2: Every tool name SHALL match `^academy_[a-z0-9_]+$` and be distinct; no name has the prefix `class2_`. Every tool's `inputSchema` in `surface.json` sets `additionalProperties: false` and lists only members the endpoint accepts (the bridge-set `preResolvedBindings` is never listed): a call that holds another member is refused `invalid_input`, reasonCode `unknown_input_member`, with `unknownMembers` (names only, no value) and `validMembers`, by the endpoint before any handler or LMS request (`src/strict-input.ts`), so that `{student:…}` on `academy_student_get` or `{name:…}` on `academy_assessment_results_get` is never answered as "the whole roster". Two members that name the same thing do not pick a winner: `studentKey` with a `studentName` of another student (`academy_official_report_pdf_get`, `academy_clinic_paper_review`) refuses `student_key_name_conflict`, `paperNo` with `testingNo` on `academy_paper_print_pdf_get` refuses `paper_no_testing_no_conflict`. Tests: `tool_surface_r1_r2_twenty_two_tools`, `u8_mj5_every_tool_of_surface_json_sets_additionalProperties_false_and_lists_no_bridge_set_member`, `u8_mj5_every_member_of_a_published_schema_is_a_member_of_the_runtime_schema_of_the_same_tool`, `u8_mj5_student_get_with_student_and_assessment_results_with_name_are_refused_not_answered_as_all`, `u8_mj5_every_registered_tool_refuses_an_unknown_member_before_its_handler_and_accepts_its_own_members`, `u8_mj5_the_bridge_set_preResolvedBindings_is_accepted_at_runtime_and_never_listed_as_a_valid_member`, `u8_mj5_official_report_with_a_studentKey_and_a_conflicting_studentName_is_refused`, `u8_mj5_paper_print_with_paperNo_and_testingNo_is_refused_naming_both`, `u8_mj5_clinic_review_with_a_studentKey_and_a_conflicting_studentName_is_refused_and_a_matching_pair_passes`.
+- R3: Retired tools SHALL be absent from `surface.json` and from `registry.json`: `academy_runtime_inspect`, `academy_student_resolve`, `academy_dailytest_history`, `academy_dailytest_history_with_headers`, `academy_paper_inspect`, `academy_textbook_section_results_get`, `academy_clinic_paper_status_get`, `academy_item_lookup`, `academy_textbook_toc_get`, `academy_lms_schedule_get`, `academy_student_history_get`, and every tool of the table "Old to new" that is marked removed. The legacy `paper1`, `paper2` and `saved` endpoints SHALL be absent from `registry.json` and from `endpoints.json`, and no hidden route tool SHALL stand behind a tool of the surface. Tests: `tool_surface_r3_retired_absent`.
+- R4: Direct-API read tools (`academy_student_get`, `academy_textbook_results_get`, `academy_assessment_results_get`, `academy_paper_get`, `academy_item_info_get`, `academy_prestudy_get`) SHALL return every field the Academy server returns, without a field allowlist that strips fields, except cookies, credentials and `user_jumin`, which SHALL never be returned. Tests: `tool_surface_r4_lossless_fields`, `tool_surface_r4_secret_fields_dropped`.
 
-Accounting
+Flat arguments
 
-- R3: Each of the 39 tools of the table "Old to new" is accounted for as its row states: a tool marked removed is not in `surface.json`, a tool marked kept is there under its own name, and a tool mapped to a new tool and argument is not there under its old name, while the new tool takes that argument. Tests: `tool_surface_r3_accounting`.
-- R4: For each mapped row, the new tool called with the row's argument and the old tool's other inputs answers, on the same recorded fixture transport, the members the old tool answered with the same values, and sends the same LMS requests. An old input whose name the new tool gives to its discriminating argument is taken under the name the table "The 15 tools after consolidation" gives it: `view` of `academy_dailyrecord_get` (`full`, `compact`) as `detail`, `view` of `academy_capabilities` as `capabilityView`, `view` of `academy_paper_definition_lookup` (`definition`, `header`) as `definitionView`, `prestudyKey` of `academy_prestudy_report_get` as `reportId`, and `displayName` of `academy_dailytest_history_with_headers` as `studentName` (`displayName` is still taken). Tests: `tool_surface_r4_parity`, `tool_surface_r4_bridge_rows`.
-- R5: A value of a discriminating argument that the tool's row of the table "The 15 tools after consolidation" does not list is refused as an invalid input before any LMS request. R5 checks only the discriminating arguments that the row lists for that tool: the object-valued `scope` that `academy_dailyrecord_get` takes in the views `intake` and `status` is the DailyRecord scope, not a discriminating argument, and is checked by that view's own input. Tests: `tool_surface_r5_selector_refused`, `tool_surface_r5_bridge_refuses`.
-
-Clean surface
-
-- R6: No dead stub: no tool of `surface.json` answers every call with an unavailable status, and no description says that the tool is not available. Tests: `tool_surface_r6_r7_r14_descriptions`.
-- R7: No duplicate: the names in `tools[]` are distinct, and no two tools, for valid inputs, send the same LMS requests and answer the same members; no description says that a tool is the same as, or returns the same rows as, another. Tests: `tool_surface_r6_r7_r14_descriptions`.
-- R8: Every tool name matches `^academy_[a-z0-9_]+$`; no name has the prefix `class2_`. Tests: `tool_surface_r1_r8_fifteen_tools`.
-- R9: `tools[]` of `surface.json` equals, member for member, the tools that the server built from the same commit lists, so the file is regenerated and never edited by hand. Tests: `tool_surface_r9_built_surface`, `tool_surface_r9_pinned_list`.
+- R5: No tool of `surface.json` SHALL define a discriminating selector (`view`, `scope`, `kind`, `family`, `source`, `include`, `includeHeaders`) or a `superRefine` rule that refuses a benign optional argument given together with another (`member_not_for_selector`, `reports_pairing`, `direct_keys_together_required`); a call that adds an optional argument the tool defines is never refused for that reason alone. Tests: `tool_surface_r5_no_selector_no_forbids`.
+- R6: No dead stub: no tool of `surface.json` answers every call with an unavailable status, and no description says that the tool is not available. Tests: `tool_surface_r6_r7_descriptions`.
+- R7: No duplicate: no two tools, for valid inputs, send the same LMS requests and answer the same members; no description says that a tool is the same as, or returns the same rows as, another. Tests: `tool_surface_r6_r7_descriptions`.
+- R8: Every student-scoped tool (`academy_student_get`, `academy_textbook_results_get`, `academy_assessment_results_get`, `academy_item_info_get`, `academy_prestudy_get`, `academy_dailyrecord_get`, `academy_book_report_pdf_get`, `academy_official_report_pdf_get`, `academy_paper_print_pdf_get`, `academy_clinic_paper_review`) SHALL accept `studentKey`, `studentName`, or both; when both are given they SHALL resolve to the same student, and a pair that does not is refused as `invalid_input` before any LMS request. A date argument SHALL accept `YYYY-MM-DD`, `today` and `yesterday`. Tests: `tool_surface_r8_student_addressing`.
+- R9: `tools[]` of `surface.json` equals, member for member, the tools that the server built from the same commit lists, so the file is regenerated by `bun scripts/build-surface.ts` from `src/consolidated-tools.ts` and never edited by hand. Tests: `tool_surface_r9_built_surface`, `tool_surface_r9_pinned_list`.
 
 Skills
 
-- R10: Skill sync: every match of `(?:class2_)?academy_[a-z0-9_]+` in the four files `content/skills/academy-*/SKILL.md`, other than the server name `academy_operations`, is the name of a tool in `surface.json` (100% of the matches). Tests: `tool_surface_r10_skill_sync`.
-- R11: A skill that names a consolidated tool for a read names the `view`, `scope` or `include` value of the read it means. Tests: `tool_surface_r11_skill_selectors`.
+- R10: Skill sync: every match of `(?:class2_)?academy_[a-z0-9_]+` in the four files `content/skills/academy-*/SKILL.md`, other than the server name `academy_operations`, is the name of a tool in `surface.json` (100% of the matches). `content/SHA256SUMS` and `scripts/install-content.sh` install the skills to `/root/.agents/skills/` without a `/home/<legacy-user>/` path and without the orphaned skill `lead-shell-monitor`. Tests: `tool_surface_r10_skill_sync`.
+- R11: A skill that names a tool for a read names only the flat parameters that the tool's `surface.json` entry defines. Tests: `tool_surface_r11_skill_parameters`.
 
 Writes
 
-- R12: Write-tool separation: every LMS request is classed read or write by its named route and operation (Interface, "Request classes"), never by its HTTP method alone. A `*_save` call sends only login requests, optionally one initial before-state read request, and, for each reviewed change or step, at most one pre-write before-state or `wireSha256` read request, one write request and one readback read request; it sends no browse query and answers no standalone read view such as `intake`, `status` or `reconcile`. (no test yet; observed by the unit that consolidates the tool surface)
-- R13: No tool other than a `*_save` tool sends a request classed write; a `*_review` tool sends only requests classed read. Tests: `tool_surface_r13_no_write_route`, `tool_surface_i1_request_classes`, `tool_surface_i1_resolution_write_forbidden`.
-- R14: The consolidation trims repeated prose of the descriptions but keeps, in the description of each consolidated tool, every Korean trigger keyword of the descriptions of the old tools it replaces (each Hangul term of those descriptions at commit 76d04632) and their step and parameter contracts (the numbered steps, the parameters and their allowed values). Tests: `tool_surface_r6_r7_r14_descriptions`.
+- R12: Write-tool separation: every LMS request is classed read or write by its named route and operation (Interface, "Request classes"), never by its HTTP method alone. A `*_save` call sends only login requests, optionally one initial before-state read request, and, for each reviewed change or step, at most one pre-write before-state or `wireSha256` read request, one write request and one readback read request; it sends no browse query. (no test yet; observed by the unit that builds the surface)
+- R13: No tool other than a `*_save` tool sends a request classed write; a read tool and a `*_review` tool send only requests classed read (`write_forbidden` sends 0 write requests across them). Tests: `tool_surface_r13_no_write_route`, `tool_surface_i1_request_classes`, `tool_surface_i1_resolution_write_forbidden`.
+- R14: Session use: a read tool and a `*_review` tool MAY reuse the owner session cache as [direct-reads.md](direct-reads.md) DR-R5 specifies; a `*_save` tool SHALL authenticate fresh on every call, never takes the cache, and never retries an uncertain write. Tests: `tool_surface_r14_save_fresh_login`.
 
 Bridge bound
 
-- R15: The bridge bounds one upstream call of a tool that drives the PC executor, `academy_official_report_pdf_get`, `academy_paper_print_pdf_get` or `academy_clinic_paper_save`, by the greater of 600 s and the bound of every other tool (the SDK's 60 s, or `ACADEMY_MCP_UPSTREAM_TIMEOUT_MS` when the launch sets it), which every other tool keeps; the executor's own bounds of [pc-executor.md](pc-executor.md) R4 and [pc-paper-executor.md](pc-paper-executor.md) R2 stay. Tests: `bridge_pc_executor_tools_get_600_s_upstream_bound_and_others_keep_the_default`.
+- R15: The bridge bounds one upstream call of a tool that drives the PC executor, `academy_book_report_pdf_get`, `academy_official_report_pdf_get`, `academy_paper_print_pdf_get` or `academy_clinic_paper_save`, by the greater of 600 s and the bound of every other tool (the SDK's 60 s, or `ACADEMY_MCP_UPSTREAM_TIMEOUT_MS` when the launch sets it), which every other tool keeps; the executor's own bounds of [pc-executor.md](pc-executor.md) R4 and [pc-paper-executor.md](pc-paper-executor.md) R2 stay. Tests: `bridge_pc_executor_tools_get_600_s_upstream_bound_and_others_keep_the_default`.
+
+Refusal
+
+- R16: Every tool failure SHALL answer `{status, causeClass, reasonCode, checked, nextAction, automaticRetryAllowed: false}` with `causeClass` one of `system_error`, `parser_drift`, `permission_block`, `no_data`, `invalid_input`. A parser or envelope mismatch SHALL report `parser_drift`, never `policy_denial`; an item label the server does not know SHALL report `no_data`, never `upstream_unavailable`; an input path through an array SHALL keep its integer index (never `"unknown_key"`). Tests: `tool_surface_r16_refusal_shape`, `tool_surface_r16_cause_classes`.
+- R17: A read that answers part of what was asked SHALL include `coverage: {complete, basis, omitted?}`; a complete read has `complete: true`. A `invalid_input` refusal names the missing or conflicting keys. Tests: `tool_surface_r17_coverage_notice`.
+
+Inferred modes
+
+- R18: `academy_runtime_identity` SHALL take no argument and SHALL report `{generation, surfaceSha256, bridgeSha256, endpoints, sessionCacheActive, observedAt}`, where `generation`, `surfaceSha256` and the tool list come from the pinned `surface.json`; no tool of the surface depends on the retired `academy_runtime_inspect`. Tests: `tool_surface_r18_runtime_identity`.
+- R19: `academy_book_report_pdf_get` SHALL take exactly six flat parameters, `studentKey?`, `studentName?`, `bookLabel?`, `courseKey?`, `bookNo?`, `outputPath?`. Tests: `tool_surface_r19_book_report_params`.
+- R20: `academy_official_report_pdf_get` SHALL take `reportType` (`cism`, `diag`, `new_diag`, `formative`, `ganga`, `na_score`, `smart_book`) and flat optional keys, with `classNo` defaulting to `'0'`; it has no nested `params` object. Tests: `tool_surface_r20_official_report_params`.
+- R21: `academy_clinic_paper_review` SHALL infer its mode from the keys given, `courseKey` with `bookNo` for a book-incorrect paper and `sourceTestingNo` for a clinic paper, with no `kind` argument. Tests: `tool_surface_r21_clinic_infers_mode`.
+- R22: `academy_exam_paper_review` SHALL infer the family from the keys given, `da` from `courseNo` and `fa` from `sourcePaperNo` or `items`, with no `family` argument. Tests: `tool_surface_r22_exam_infers_family`.
+- R23: `academy_paper_print_pdf_get` SHALL infer a paper print (`paperNo`, `printCase`) from a score print (`testingNo` with a student), with no `source` argument. Tests: `tool_surface_r23_paper_print_infers_source`.
 
 ## Interface
 
 ### Compact `tools[]` JSON
 
-The bytes of `JSON.stringify(surface.tools)` (no whitespace between tokens, UTF-8). At commit
-76d04632: 39 tools, 38,348 B.
-
-| Stage | Tools | Compact `tools[]` |
-| --- | --- | --- |
-| The 15 tools of the consolidation (R1) | 15 | at most 18 KiB (18,432 B) for those 15 alone, at least 11,568 B below the R2 limit |
-| While `n` of the 8 new tools remain to be added (R2) | at most 24 − `n` | at most 30,000 B − 795 B × `n` |
-| After the 8 new tools (R2) | at most 24, 23 planned | at most 30,000 B |
+The bytes of `JSON.stringify(surface.tools)`: at most 30,000 B for the 22 tools (R1).
 
 ### Request classes
 
@@ -69,88 +75,51 @@ A request is read or write as `apps/academy/dc-gang-a/src/lms/lmsRouteRegistry.t
 HTTP method does not decide it: `academy_dailyrecord_save` writes with a GET and reads with a
 POST. A route that neither classes is write until the unit that adds it classes it.
 
+### The 22 tools
+
+| # | Tool | Flat parameters | Reads or writes |
+| --- | --- | --- | --- |
+| 1 | `academy_runtime_identity` | none | bridge and endpoint handshake |
+| 2 | `academy_student_get` | `studentKey?`, `studentName?`, `courseKey?`, `includeUnits?` | direct read; without a student, the teacher's roster |
+| 3 | `academy_textbook_results_get` | `studentKey?`, `studentName?`, `bookLabel?`, `courseKey?`, `bookNo?`, `sourceTitles?`, `unitCode?`, `sectionKind?` | direct read |
+| 4 | `academy_assessment_results_get` | `studentKey?`, `studentName?`, `startDate?`, `endDate?`, `testType?` (`all`, `da`, `fa`, `na`, `dailytest`, `new_diag`), `sortDate?`, `unitCode?` | direct read; `new_diag` is an HTML read |
+| 5 | `academy_paper_get` | `paperNo?`, `paperCode?`, `testingNo?`, `printCase?` | direct read |
+| 6 | `academy_item_info_get` | `labels`, `studentKey?`, `studentName?`, `bookLabel?` | direct read; unknown labels in `notFoundLabels` |
+| 7 | `academy_textbook_catalog_get` | `book?`, `unit?`, `schoolLevel?`, `documentKind?`, `query?`, `downloadDocumentRef?` | pinned TOC and an HTML read |
+| 8 | `academy_prestudy_get` | `studentKey?`, `studentName?`, `status?` (`all`, `waiting`, `completed`), `prestudyKey?`, `analysisKey?` | direct read and an HTML AI report |
+| 9 | `academy_dailyrecord_get` | `studentKey?`, `studentName?`, `date?`, `dates?`, `teacherKey?` | HTML read; `openAttempts[]` inline |
+| 10 | `academy_dailyrecord_review` | `observationHandle?`, `proposals?`, `context?`, `cismObservationHandle?`, `reconcile?`, `resolution?` | review, reads only |
+| 11 | `academy_dailyrecord_save` | `reviewDigest`, `instruction`, `observationHandle?`, `proposals?`, `context?` | gated write |
+| 12 | `academy_cism_get` | `date?`, `month?` | HTML read; the current week if both are omitted |
+| 13 | `academy_cism_weekly_review` | `date`, `expectedReportSha256`, `request`, `changes[]` | review, reads only |
+| 14 | `academy_cism_weekly_save` | `date`, `expectedReportSha256`, `request`, `changes[]`, `reviewDigest` | gated write |
+| 15 | `academy_attendance_get` | `date?`, `startDate?`, `endDate?`, `groupKey?` | HTML read; answers `groups[]` |
+| 16 | `academy_book_report_pdf_get` | `studentKey?`, `studentName?`, `bookLabel?`, `courseKey?`, `bookNo?`, `outputPath?` | PC executor |
+| 17 | `academy_official_report_pdf_get` | `reportType`, `studentKey?`, `studentName?`, `testingNo?`, `classNo?`, `bookCode?`, `paperNo?`, `applyCode?`, `date?`, `outputPath?` | PC executor, [pc-executor.md](pc-executor.md) |
+| 18 | `academy_paper_print_pdf_get` | `paperNo?`, `printCase?`, `testingNo?`, `studentKey?`, `studentName?`, `outputPath?` | PC executor, [pc-paper-executor.md](pc-paper-executor.md) |
+| 19 | `academy_clinic_paper_review` | `studentKey?`, `studentName?`, `courseKey?`, `bookNo?`, `testingNos?`, `sourceTestingNo?`, `clinicMode?`, `createSimilar?`, `similarCount?`, `createAdvance?`, `advanceCount?`, `patList?` | review, reads only, [gated-writes.md](gated-writes.md) |
+| 20 | `academy_clinic_paper_save` | `reviewToken`, `userApproved`, `change`, `printPdf?` | gated write, [gated-writes.md](gated-writes.md) |
+| 21 | `academy_exam_paper_review` | `testName`, `testgubunNo`, `targets[]`, `start`, `end`, `testingMinutes`, `courseNo?`, `sourcePaperNo?`, `items?` | review, reads only, [gated-writes.md](gated-writes.md) |
+| 22 | `academy_exam_paper_save` | `reviewToken`, `userApproved`, `change` | gated write, [gated-writes.md](gated-writes.md) |
+
+The members each tool answers are in the design of the rebuild and in the contracts linked
+above; this file fixes the names, the flat parameters and the rules above.
+
 ### Old to new
 
 | Old tool | Becomes |
 | --- | --- |
-| `academy_item_label_scope` | removed (unavailable stub) |
-| `academy_find_item_labels` | removed (unavailable stub) |
-| `academy_review_type_questions` | removed (unavailable stub) |
-| `academy_cism_section` | removed (unavailable stub) |
-| `academy_student_metadata` | removed (superseded by `academy_dailytest_history`) |
-| `academy_student_metadata_get` | removed (superseded by `academy_dailytest_history`) |
-| `academy_textbook_section_results` | removed (duplicate of `academy_textbook_section_results_get`) |
-| `class2_academy_paper_headers` | removed (folded into `academy_paper_inspect`) |
-| `academy_query` | removed (old snapshot) |
-| `academy_source_status` | removed (old snapshot) |
-| `academy_runtime_identity` | `academy_runtime_inspect(view:'identity')` |
-| `academy_capabilities` | `academy_runtime_inspect(view:'capabilities')` |
-| `academy_source_read_contracts` | `academy_runtime_inspect(view:'source_contracts')` |
-| `academy_paper_read_contracts` | `academy_runtime_inspect(view:'paper_contracts')` |
-| `academy_dailyrecord_get` | `academy_dailyrecord_get(view:'record')` |
-| `academy_dailyrecord_intake` | `academy_dailyrecord_get(view:'intake')` |
-| `academy_dailyrecord_execution_status` | `academy_dailyrecord_get(view:'status')` |
-| `academy_dailyrecord_reconcile` | `academy_dailyrecord_get(view:'reconcile')` |
-| `academy_dailyrecord_review` | kept |
-| `academy_dailyrecord_save` | kept |
-| `academy_student_resolve` | kept |
-| `academy_daily_test_inventory` | `academy_dailytest_history(includeHeaders:false)` |
-| `academy_dailytest_history_with_headers` | `academy_dailytest_history(includeHeaders:true)` |
-| `academy_paper_headers` | `academy_paper_inspect(view:'headers')` |
-| `academy_paper_definition_lookup` | `academy_paper_inspect(view:'definition')` |
-| `academy_printed_paper_lookup` | `academy_paper_inspect(view:'attempt')` |
-| `academy_textbook_section_results_get` | kept, with the direct-key fallback of [direct-key-lookup.md](direct-key-lookup.md) |
-| `academy_clinic_paper_status_get` | kept |
-| `academy_item_section_trace` | `academy_item_lookup(include:['section'])` |
-| `academy_item_answer_lookup` | `academy_item_lookup(include:['answer'])` |
-| `academy_textbook_catalog` | `academy_textbook_catalog_get(view:'catalog')` |
-| `academy_textbook_toc_get` | `academy_textbook_catalog_get(view:'toc')` |
-| `academy_textbook_pdf` | `academy_textbook_catalog_get(view:'pdf')` |
-| `academy_prestudy_get` | `academy_prestudy_get(view:'videos')` |
-| `academy_prestudy_report_get` | `academy_prestudy_get(includeReports:true, reportId)` |
-| `academy_cism_weekly_get` | `academy_cism_get(scope:'week')` |
-| `academy_cism_month` | `academy_cism_get(scope:'month')` |
-| `academy_cism_weekly_review` | kept |
-| `academy_cism_weekly_save` | kept |
-
-Totals: 10 removed, 29 mapped or kept into 15 tools (runtime 4 to 1, DailyRecord 6 to 3,
-student, DailyTest and paper 6 to 3, textbook, items and clinic 7 to 4, prestudy 2 to 1,
-CISM 4 to 3).
-
-### The 15 tools after consolidation and their arguments
-
-| Tool | Discriminating arguments |
-| --- | --- |
-| `academy_runtime_inspect` | `view`: `identity`, `capabilities`, `source_contracts`, `paper_contracts`; the old `view` of `academy_capabilities` (`hierarchy`, `operations`, `source_contract`, `workflow_rules`) is `capabilityView` |
-| `academy_dailyrecord_get` | `view` (default `record`): `record`, `intake`, `status`, `reconcile`; the old `view` of `academy_dailyrecord_get` (`full`, `compact`) is `detail` |
-| `academy_dailyrecord_review` | none |
-| `academy_dailyrecord_save` | none |
-| `academy_student_resolve` | none |
-| `academy_dailytest_history` | `includeHeaders` (boolean, default `true`); `studentName` (or `displayName`) and `studentId`: with `includeHeaders: true` a name is required; with `includeHeaders: false`, `studentId`, or a name that the call resolves to the `studentId` |
-| `academy_paper_inspect` | `view`: `headers`, `definition`, `attempt`; the old `view` of `academy_paper_definition_lookup` (`definition`, `header`) is `definitionView` |
-| `academy_textbook_section_results_get` | none |
-| `academy_clinic_paper_status_get` | none |
-| `academy_item_lookup` | `include`: a non-empty subset of `section`, `answer` |
-| `academy_textbook_catalog_get` | `view`: `catalog`, `toc`, `pdf` |
-| `academy_prestudy_get` | `view` (optional, default `videos`): `videos`, `incomplete`, `teacher_summary`; `includeReports` (optional boolean); `reportId` (optional; together with `includeReports: true` only, as [lms-reads.md](lms-reads.md) states) |
-| `academy_cism_get` | `scope`: `week`, `month` |
-| `academy_cism_weekly_review` | none |
-| `academy_cism_weekly_save` | none |
-
-`academy_item_lookup(include:['section','answer'])` answers both old tools' reads in one call.
-
-### New tools
-
-| Tool | Contract |
-| --- | --- |
-| `academy_official_report_pdf_get` | [pc-executor.md](pc-executor.md): `StudyQReport.exe` on the user's PC, the Academy server's answer passed verbatim |
-| `academy_paper_print_pdf_get` | [pc-paper-executor.md](pc-paper-executor.md): `StudyQPdfManager.exe` and `ETestMaker.exe` on the user's PC, the print list from the Academy server |
-| `academy_lms_schedule_get` | [lms-reads.md](lms-reads.md) |
-| `academy_clinic_paper_review` | [gated-writes.md](gated-writes.md) |
-| `academy_clinic_paper_save` | [gated-writes.md](gated-writes.md) |
-| `academy_exam_paper_review` | [gated-writes.md](gated-writes.md) |
-| `academy_exam_paper_save` | [gated-writes.md](gated-writes.md) |
-| `academy_student_history_get` | [student-history.md](student-history.md) |
+| `academy_runtime_inspect`, `academy_runtime_identity` (old), `academy_capabilities`, `academy_source_read_contracts`, `academy_paper_read_contracts` | `academy_runtime_identity` (zero arguments) |
+| `academy_student_resolve`, `academy_student_history_get` | `academy_student_get`, `academy_assessment_results_get`, `academy_prestudy_get`, `academy_dailyrecord_get` |
+| `academy_dailytest_history`, `academy_dailytest_history_with_headers`, `academy_daily_test_inventory`, `academy_lms_schedule_get` | `academy_assessment_results_get` (and `academy_attendance_get` for attendance) |
+| `academy_paper_inspect`, `academy_paper_headers`, `academy_paper_definition_lookup`, `academy_printed_paper_lookup` | `academy_paper_get` |
+| `academy_textbook_section_results_get`, `academy_clinic_paper_status_get` | `academy_textbook_results_get` |
+| `academy_item_lookup`, `academy_item_section_trace`, `academy_item_answer_lookup` | `academy_item_info_get` |
+| `academy_textbook_toc_get`, `academy_textbook_pdf`, `academy_textbook_catalog` | `academy_textbook_catalog_get` |
+| `academy_dailyrecord_intake`, `academy_dailyrecord_execution_status`, `academy_dailyrecord_reconcile` | `academy_dailyrecord_get` (`openAttempts[]`) and `academy_dailyrecord_review` (`reconcile`, `resolution`) |
+| `academy_cism_weekly_get`, `academy_cism_month` | `academy_cism_get` |
+| `academy_item_label_scope`, `academy_find_item_labels`, `academy_review_type_questions`, `academy_cism_section`, `academy_student_metadata`, `academy_student_metadata_get`, `academy_textbook_section_results`, `class2_academy_paper_headers`, `academy_query`, `academy_source_status` | removed |
+| the other tools of the 22 | kept under their own names |
 
 ### Skills
 
@@ -168,15 +137,15 @@ the tools through the bridge over recorded synthetic fixture endpoints
 (`tests/tool-surface-fixture.ts`). Its I1 tests class each LMS request by its named route and
 operation with the `write_forbidden` helper of `tests/network-deny.ts`. The test of R15 is
 `tests/pc-executor-bound.test.ts`, over the fictional endpoint `tests/pc-bound-upstream-fixture.ts`. `surface.json` is
-built by `bun scripts/build-surface.ts` from `src/consolidated-tools.ts`.
+built by `bun scripts/build-surface.ts` from `src/consolidated-tools.ts`. The release install
+(`install/registry_surface_install.py`, `install/loop_install.py`) prunes the retired tools and
+endpoints of R3 on installing a new generation and keeps `--restore` as the rollback.
 
 ## Not included
 
-- The members that each tool answers beyond the parity of R4; each tool's own contract
-  states them.
-- The text of the descriptions, beyond R6, R7 and R14.
+- The members that each tool answers beyond R4; each tool's own contract states them.
+- The text of the descriptions, beyond R6 and R7.
 - The Rust replacement's tools; no Rust MCP crate is part of this surface.
 - Installing a release generation; `surface.json` is installed by the release install.
-- The retired snapshot and non-DailyTest reads `academy_query`, `academy_source_status` and
-  `academy_student_metadata_get`: no tool of the new surface answers their old snapshot or
-  non-DailyTest rows.
+- The retired snapshot reads `academy_query` and `academy_source_status`: no tool of the new
+  surface answers their old snapshot rows.

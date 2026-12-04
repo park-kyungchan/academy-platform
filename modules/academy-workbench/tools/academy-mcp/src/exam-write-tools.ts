@@ -43,7 +43,7 @@ export interface ExamPaperOptions {
 const optional=z.unknown().optional();
 /** The review input. Target and scope members are checked by the service (R7), and unknown members are kept so that a public or class scope is refused by name. */
 export const examPaperReviewSchema=z.looseObject({
-  family:z.enum(['fa','da']),testName:optional,testgubunNo:optional,sourcePaperNo:optional,items:optional,courseNo:optional,targets:optional,start:optional,end:optional,testingMinutes:optional,
+  family:z.enum(['fa','da']).optional(),testName:optional,testgubunNo:optional,sourcePaperNo:optional,items:optional,courseNo:optional,targets:optional,start:optional,end:optional,testingMinutes:optional,
 });
 /** The save input: exactly the token, the approval and the reviewed change. Their values are checked by the service, in the order of R3 to R7. */
 export const examPaperSaveSchema=z.object({reviewToken:z.string().max(200).optional(),userApproved:z.unknown().optional(),change:z.unknown().optional()}).strict();
@@ -62,6 +62,15 @@ const numeric=(a:string,b:string)=>Number(a)-Number(b);
 /** What a reconciling review reads of one open attempt. */
 type Reconciled={state:'absent'}|{state:'persisted'}|{state:'saved_unassigned';testno:string;munhangCount:number}|{state:'staged_only';testno:string};
 
+/** The family of a review from its members, no `family` selector: `courseNo` is a unit exam (da), `sourcePaperNo` or `items` an FA (fa). An explicit `family` of an older caller is kept. */
+export function inferExamFamily(raw:unknown):unknown{
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return raw;
+  const r=raw as Record<string,unknown>;
+  if(r.family!==undefined)return r;
+  const family=r.courseNo!==undefined?'da':(r.sourcePaperNo!==undefined||r.items!==undefined)?'fa':undefined;
+  return family?{...r,family}:r;
+}
+
 export class ExamPaperService {
   #tail:Promise<unknown>=Promise.resolve();
   readonly ledger:GatedWriteLedger;
@@ -73,7 +82,7 @@ export class ExamPaperService {
   /** One LMS session and one ledger lock serve one call at a time in this process. */
   #serial<T>(run:()=>Promise<T>):Promise<T>{const next=this.#tail.then(run,run);this.#tail=next.catch(()=>undefined);return next;}
 
-  review(raw:unknown){return this.#serial(()=>this.#review(raw));}
+  review(raw:unknown){return this.#serial(()=>this.#review(inferExamFamily(raw)));}
   save(raw:unknown){return this.#serial(()=>this.#save(raw));}
 
   // ---- review ---------------------------------------------------------------------------------------

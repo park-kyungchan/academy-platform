@@ -77,9 +77,18 @@ export interface ExamRequest extends ExamPeriod {
   family: ExamFamily; testName: string; testgubunNo: number; source: ExamItemSource; targets: {studentName: string; studentKey: string}[];
 }
 
-const invalid = (): never => { throw new GatedWriteRefusal('tool_input_invalid'); };
-const publicScope = (): never => { throw new GatedWriteRefusal('public_scope_forbidden'); };
-const classDeferred = (): never => { throw new GatedWriteRefusal('class_target_deferred'); };
+const EXAM_REQUEST_LOCATOR = 'apps/academy/dc-gang-a/src/lms/examPaperWrite.ts:qualifyExamRequest';
+const EXAM_CHANGE_LOCATOR = 'apps/academy/dc-gang-a/src/lms/examPaperWrite.ts:qualifyExamChange';
+const EXAM_ITEMS_LOCATOR = 'apps/academy/dc-gang-a/src/lms/examPaperWrite.ts:qualifyItems';
+const examRefusal = (code: string, evidenceLocator = EXAM_REQUEST_LOCATOR, causeClass?: 'invalid_input' | 'permission_block'): never => {
+  throw Object.assign(new GatedWriteRefusal(code), {
+    evidenceLocator,
+    ...(causeClass ? {causeClass} : {}),
+  });
+};
+const invalid = (evidenceLocator = EXAM_REQUEST_LOCATOR): never => examRefusal('tool_input_invalid', evidenceLocator, 'invalid_input');
+const publicScope = (causeClass?: 'invalid_input' | 'permission_block'): never => examRefusal('public_scope_forbidden', EXAM_REQUEST_LOCATOR, causeClass);
+const classDeferred = (): never => examRefusal('class_target_deferred', EXAM_REQUEST_LOCATOR, 'permission_block');
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
 const codePoints = (s: string): number => Array.from(s).length;
@@ -127,17 +136,17 @@ export function groupItemsByType<T extends {type: ExamItemType}>(items: readonly
 }
 /** 1 to 30 items in the OMR order obj, then sbj, then des; any other order is `invalid_item_order`. */
 export function qualifyItems(value: unknown, options: {exactly?: number; unique?: boolean} = {}): ExamItem[] {
-  if (!Array.isArray(value) || value.length < 1) return invalid();
-  if (value.length > MAX_ITEMS) throw new GatedWriteRefusal('too_many_items');
+  if (!Array.isArray(value) || value.length < 1) return invalid(EXAM_ITEMS_LOCATOR);
+  if (value.length > MAX_ITEMS) return examRefusal('too_many_items', EXAM_ITEMS_LOCATOR, 'invalid_input');
   const items = value.map(raw => {
-    if (!isRecord(raw) || Object.keys(raw).sort().join(',') !== 'key,type') return invalid();
-    if (typeof raw.key !== 'string' || !ITEM_KEY.test(raw.key) || Number(raw.key) > MAX_EXAM_KEY) return invalid();
-    if (typeof raw.type !== 'string' || !(ITEM_TYPES as readonly string[]).includes(raw.type)) return invalid();
+    if (!isRecord(raw) || Object.keys(raw).sort().join(',') !== 'key,type') return invalid(EXAM_ITEMS_LOCATOR);
+    if (typeof raw.key !== 'string' || !ITEM_KEY.test(raw.key) || Number(raw.key) > MAX_EXAM_KEY) return invalid(EXAM_ITEMS_LOCATOR);
+    if (typeof raw.type !== 'string' || !(ITEM_TYPES as readonly string[]).includes(raw.type)) return invalid(EXAM_ITEMS_LOCATOR);
     return {key: raw.key, type: raw.type as ExamItemType};
   });
-  for (let i = 1; i < items.length; i++) if (RANK[items[i]!.type] < RANK[items[i - 1]!.type]) throw new GatedWriteRefusal('invalid_item_order');
-  if (options.unique && new Set(items.map(i => i.key + ':' + i.type)).size !== items.length) return invalid();
-  if (options.exactly !== undefined && items.length !== options.exactly) return invalid();
+  for (let i = 1; i < items.length; i++) if (RANK[items[i]!.type] < RANK[items[i - 1]!.type]) return examRefusal('invalid_item_order', EXAM_ITEMS_LOCATOR, 'invalid_input');
+  if (options.unique && new Set(items.map(i => i.key + ':' + i.type)).size !== items.length) return invalid(EXAM_ITEMS_LOCATOR);
+  if (options.exactly !== undefined && items.length !== options.exactly) return invalid(EXAM_ITEMS_LOCATOR);
   return items;
 }
 
@@ -158,7 +167,7 @@ export function qualifyExamRequest(raw: unknown): ExamRequest {
   if (!isRecord(raw)) return invalid();
   refuseUnknownMembers(raw, REQUEST_MEMBERS);
   checkPrivate(raw);
-  if (raw.targets === undefined || !Array.isArray(raw.targets) || raw.targets.length === 0) return publicScope();
+  if (raw.targets === undefined || !Array.isArray(raw.targets) || raw.targets.length === 0) return publicScope('invalid_input');
   for (const t of raw.targets) {
     if (!isRecord(t)) return invalid();
     refuseUnknownMembers(t, TARGET_MEMBERS);
@@ -243,7 +252,7 @@ export function qualifyExamChange(raw: unknown): ExamChange {
     return rebuilt;
   } catch (error) {
     if (error instanceof GatedWriteRefusal && (error.code === 'public_scope_forbidden' || error.code === 'class_target_deferred')) throw error;
-    throw new GatedWriteRefusal('review_token_invalid');
+    return examRefusal('review_token_invalid', EXAM_CHANGE_LOCATOR, 'permission_block');
   }
 }
 
