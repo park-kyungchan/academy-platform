@@ -1,0 +1,25 @@
+{
+ "id": "t28",
+ "pattern": "book_report_key",
+ "turns": [
+  {
+   "text": "Invented prompt t28: Invented Student"
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_textbook_results_get",
+   "arguments": {
+    "studentName": "Invented Student",
+    "bookLabel": "Invented Book"
+   }
+  }
+ ],
+ "edu": [],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t28 pass \"$@\"",
+  "check"
+ ]
+}

@@ -5,7 +5,8 @@ import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
-import {proposals,userRequest,workflowContext} from './dailyrecord-workflow-fixture.ts';
+import {createDailyRecordWorkflow} from '../src/dailyrecord-workflow.ts';
+import {nativeWorkflowService,proposals,userRequest,workflowContext} from './dailyrecord-workflow-fixture.ts';
 
 /**
  * Multi-process synthetic E2E: each runtime is a separate neutral bridge
@@ -44,9 +45,12 @@ async function withRuntimes(run:(f:{base:string;connect:(runtime:'runtime-a'|'ru
     await rm(base,{recursive:true,force:true});
   }
 }
-async function review(client:Client){
+/** The owner store and the file-backed source of one test, opened in-process: intake and execution status are service methods, not surface tools. */
+const ownerService=(base:string)=>nativeWorkflowService(base,createDailyRecordWorkflow({storeDir:resolve(base,'owner-store')})).service;
+async function review(client:Client,base:string){
   const c=workflowContext(fields);
-  const intake:any=(await client.callTool({name:'academy_dailyrecord_intake',arguments:{context:c,actor:{runtime:'codex',sessionRef:'synthetic-session-a'}}})).structuredContent;
+  // academy_dailyrecord_get issues the handle on the live surface; here the owner service issues it into the same owner store.
+  const intake:any=await ownerService(base).intake({context:c,actor:{runtime:'codex',sessionRef:'synthetic-session-a'}});
   // Owner-durable handles cross processes unchanged; no bridge ticket is minted.
   expect(intake).toMatchObject({status:'ready_for_review',observationPersistence:'owner_durable'});
   expect(intake.observationHandle).toStartWith('dailyrecord-observation:');
@@ -55,11 +59,12 @@ async function review(client:Client){
 }
 
 test('two runtime processes hand off through the owner store: A reviews, B saves, both are attributed',async()=>{
-  await withRuntimes(async({connect,events,source,receipts})=>{
+  await withRuntimes(async({base,connect,events,source,receipts})=>{
     const a=await connect('runtime-a'),b=await connect('runtime-b');
     const tools=(await a.listTools()).tools.map(t=>t.name);
-    expect(tools).toEqual(expect.arrayContaining(['academy_dailyrecord_reconcile','academy_dailyrecord_execution_status','academy_dailyrecord_save']));
-    const r=await review(a);
+    expect(tools).toEqual(expect.arrayContaining(['academy_dailyrecord_review','academy_dailyrecord_save']));
+    expect(tools).not.toContain('academy_dailyrecord_reconcile');expect(tools).not.toContain('academy_dailyrecord_execution_status');
+    const r=await review(a,base);
     expect(r.reviewed).toMatchObject({status:'prepared',reviewRecord:{persisted:true,reviewedBy:{observedBy:'neutral-bridge',client:'fictional-runtime-a',herdrPaneId:'w0:runtime-a'}},
       saveAdmission:'recorded_review_and_user_instruction_required'});
     // A caller-typed attribution is discarded; the bridge records what it observes.
@@ -72,7 +77,7 @@ test('two runtime processes hand off through the owner store: A reviews, B saves
     expect((await source()).progress).toBe(fields.progress);
     expect((await events()).filter(e=>e.startsWith('write:'))).toEqual(['write:progress']);
     expect((await receipts('-result.json')).find(x=>x.tool==='academy_dailyrecord_save')).toMatchObject({academyWrites:1,parentSends:0});
-    const status:any=(await a.callTool({name:'academy_dailyrecord_execution_status',arguments:{scope:r.c.scope,requestRef:r.c.currentRequestRef}})).structuredContent;
+    const status:any=await ownerService(base).executionStatus({scope:r.c.scope,requestRef:r.c.currentRequestRef});
     expect(status).toMatchObject({status:'recorded',fields:[{field:'progress',executions:[{executionState:'settled_persisted',by:{client:'fictional-runtime-b'}}]}]});
     expect(status.audit.filter((e:any)=>e.event==='review_recorded'||e.event==='dispatch_completed').map((e:any)=>e.by.client)).toEqual(['fictional-runtime-a','fictional-runtime-b']);
   });
@@ -81,7 +86,7 @@ test('two runtime processes hand off through the owner store: A reviews, B saves
 test('concurrent runtime processes saving one request dispatch exactly once',async()=>{
   await withRuntimes(async({base,connect,events})=>{
     const a=await connect('runtime-a'),b=await connect('runtime-b');
-    const r=await review(a);
+    const r=await review(a,base);
     await writeFile(resolve(base,'inject-slow-write'),'');
     const results=(await Promise.all([a,b].map(c=>c.callTool({name:'academy_dailyrecord_save',arguments:r.save()})))).map((x:any)=>x.structuredContent);
     expect(results.map(x=>x.academyWrites).sort()).toEqual([0,1]);
@@ -93,7 +98,7 @@ test('concurrent runtime processes saving one request dispatch exactly once',asy
 test('an owner process crash mid-dispatch stays uncertain until a readback reconciliation; it is never replayed',async()=>{
   await withRuntimes(async({base,connect,events,receipts})=>{
     const a=await connect('runtime-a'),b=await connect('runtime-b');
-    const r=await review(a);
+    const r=await review(a,base);
     await writeFile(resolve(base,'inject-crash-after-write'),'');
     const crashed:any=await a.callTool({name:'academy_dailyrecord_save',arguments:r.save()});
     expect(crashed.isError).toBe(true);
@@ -103,7 +108,7 @@ test('an owner process crash mid-dispatch stays uncertain until a readback recon
     // Another runtime, another process: the consumed action blocks any second dispatch.
     expect((await b.callTool({name:'academy_dailyrecord_save',arguments:r.save()})).structuredContent)
       .toMatchObject({status:'held',reasonCode:'uncertain_dispatch_reconcile_required',academyWrites:0,fields:[{field:'progress',unresolvedExecutions:1}]});
-    expect((await b.callTool({name:'academy_dailyrecord_reconcile',arguments:{context:r.c}})).structuredContent)
+    expect((await b.callTool({name:'academy_dailyrecord_review',arguments:{context:r.c,reconcile:true}})).structuredContent)
       .toMatchObject({status:'settled',academyWrites:0,fields:[{field:'progress',executionState:'reconciled_persisted'}]});
     expect((await events()).filter(e=>e.startsWith('write:'))).toEqual(['write:progress']);
   });
@@ -112,7 +117,7 @@ test('an owner process crash mid-dispatch stays uncertain until a readback recon
 test('a post-dispatch bridge receipt failure keeps the save effect unknown',async()=>{
   await withRuntimes(async({base,connect,receipts})=>{
     const a=await connect('runtime-a');
-    const r=await review(a);
+    const r=await review(a,base);
     await writeFile(resolve(base,'inject-save-receipt-failure'),'');
     const saved:any=await a.callTool({name:'academy_dailyrecord_save',arguments:r.save()});
     expect(saved.isError).toBe(true);
@@ -126,9 +131,9 @@ test('a post-dispatch bridge receipt failure keeps the save effect unknown',asyn
 },60000);
 
 test('a save without the verbatim user instruction is held before any write',async()=>{
-  await withRuntimes(async({connect,events})=>{
+  await withRuntimes(async({base,connect,events})=>{
     const a=await connect('runtime-a');
-    const r=await review(a);
+    const r=await review(a,base);
     expect((await a.callTool({name:'academy_dailyrecord_save',arguments:{...r.save(),request:undefined}})).structuredContent)
       .toMatchObject({status:'held',reasonCode:'user_instruction_provenance_required',academyWrites:0});
     expect((await events()).some(e=>e.startsWith('write:'))).toBe(false);

@@ -74,6 +74,15 @@ const routeRoles:Readonly<Record<string,Readonly<Record<string,LmsRequestRole>>>
  [servlet+'tutor.da.TestHangServlet']:{Main:'read',Validate:'read',Save:'write'},
  [servlet+'common.TestpageSelectServlet']:{SaveMunhang:'write'},
  [servlet+'common.ObjectSelectServlet']:{getStudentList:'read'},
+ [servlet+'first.RegAppCommandServlet']:{
+  getStudentList:'read',getStudentExamResult:'read',actTestingSearchList:'read',actTestingResultDetail:'read',
+  appTestingList:'read',getUserWorkBookList:'read',actTestTypeList:'read',actExamofScoreList:'read',getCourseLastInfo:'read',
+ },
+ [servlet+'coursemanage.CourseDManageServlet']:{
+  GetTodayClassStudentList:'read',GetMyCourseList:'read',GetStudentClassStatusList:'read',GetMyCourseUnitList:'read',
+  GetMyPreStudyList:'read',GetCtPreStudyListInfo:'read',GetUnPreStudyListInfo:'read',GetPreStudyInfo:'read',
+  GetReservedStudentList:'read',getGradeInfo:'read',
+ },
  [servlet+'tutor.etest.TestPoolServlet']:{SaveTestPool:'write',SaveLectureUseLog:'write'},
  [servlet+'tutor.na.TestPageRegServlet']:{NonePaper:'write'},
  '/common/etest_pool.jsp':{'':'write'},

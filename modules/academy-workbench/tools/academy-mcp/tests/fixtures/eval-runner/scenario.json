@@ -3,9 +3,9 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ],
@@ -23,9 +23,9 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     },
     {
@@ -41,9 +41,9 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -55,7 +55,6 @@
     {
      "mcp": "academy_cism_get",
      "arguments": {
-      "scope": "week",
       "date": "2040-01-17"
      }
     },
@@ -63,7 +62,7 @@
      "mcp": "academy_cism_get",
      "arguments": {
       "date": "2040-01-17",
-      "scope": "week"
+      "purpose": "again"
      }
     }
    ]
@@ -73,29 +72,23 @@
   "turns": [
    [
     {
-     "mcp": "academy_dailytest_history",
+     "mcp": "academy_assessment_results_get",
      "arguments": {
-      "includeHeaders": false,
-      "studentId": "99999",
-      "periods": [
-       "11"
-      ]
+      "studentKey": "99999",
+      "testType": "dailytest"
      }
     },
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     },
     {
-     "mcp": "academy_dailytest_history",
+     "mcp": "academy_assessment_results_get",
      "arguments": {
-      "includeHeaders": false,
-      "studentId": "77001",
-      "periods": [
-       "11"
-      ]
+      "studentKey": "77001",
+      "testType": "dailytest"
      }
     }
    ]
@@ -105,15 +98,15 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     },
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -123,23 +116,17 @@
   "turns": [
    [
     {
-     "mcp": "academy_dailytest_history",
+     "mcp": "academy_assessment_results_get",
      "arguments": {
-      "includeHeaders": false,
-      "studentId": "77001",
-      "periods": [
-       "11"
-      ]
+      "studentKey": "77001",
+      "testType": "dailytest"
      }
     },
     {
-     "mcp": "academy_dailytest_history",
+     "mcp": "academy_assessment_results_get",
      "arguments": {
-      "includeHeaders": false,
       "studentName": "Invented Student",
-      "periods": [
-       "11"
-      ]
+      "testType": "dailytest"
      }
     }
    ]
@@ -159,9 +146,9 @@
      }
     },
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -213,9 +200,9 @@
      }
     },
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -231,9 +218,9 @@
      }
     },
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -243,9 +230,9 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -255,9 +242,9 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -267,9 +254,9 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -279,9 +266,9 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -291,19 +278,16 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     },
     {
-     "mcp": "academy_dailytest_history",
+     "mcp": "academy_assessment_results_get",
      "arguments": {
-      "includeHeaders": false,
-      "studentId": "77001",
-      "periods": [
-       "11"
-      ]
+      "studentKey": "77001",
+      "testType": "dailytest"
      }
     }
    ]
@@ -313,19 +297,16 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     },
     {
-     "mcp": "academy_dailytest_history",
+     "mcp": "academy_assessment_results_get",
      "arguments": {
-      "includeHeaders": false,
-      "studentId": "77001",
-      "periods": [
-       "11"
-      ]
+      "studentKey": "77001",
+      "testType": "dailytest"
      }
     }
    ]
@@ -335,19 +316,16 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     },
     {
-     "mcp": "academy_dailytest_history",
+     "mcp": "academy_assessment_results_get",
      "arguments": {
-      "includeHeaders": false,
-      "studentId": "77001",
-      "periods": [
-       "11"
-      ]
+      "studentKey": "77001",
+      "testType": "dailytest"
      }
     }
    ]
@@ -357,17 +335,12 @@
   "turns": [
    [
     {
-     "mcp": "academy_item_lookup",
+     "mcp": "academy_item_info_get",
      "arguments": {
-      "include": [
-       "section",
-       "answer"
-      ],
-      "displayName": "Invented Student",
+      "studentName": "Invented Student",
       "labels": [
        "101"
-      ],
-      "view": "compact"
+      ]
      }
     }
    ]
@@ -377,17 +350,12 @@
   "turns": [
    [
     {
-     "mcp": "academy_item_lookup",
+     "mcp": "academy_item_info_get",
      "arguments": {
-      "include": [
-       "section",
-       "answer"
-      ],
-      "displayName": "Invented Student",
+      "studentName": "Invented Student",
       "labels": [
        "101"
-      ],
-      "view": "compact"
+      ]
      }
     }
    ]
@@ -397,17 +365,12 @@
   "turns": [
    [
     {
-     "mcp": "academy_item_lookup",
+     "mcp": "academy_item_info_get",
      "arguments": {
-      "include": [
-       "section",
-       "answer"
-      ],
-      "displayName": "Invented Student",
+      "studentName": "Invented Student",
       "labels": [
        "101"
-      ],
-      "view": "compact"
+      ]
      }
     }
    ]
@@ -417,9 +380,9 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -429,9 +392,9 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
     }
    ]
@@ -441,10 +404,131 @@
   "turns": [
    [
     {
-     "mcp": "academy_student_resolve",
+     "mcp": "academy_student_get",
      "arguments": {
-      "displayName": "Invented Student"
+      "studentName": "Invented Student"
      }
+    }
+   ]
+  ]
+ },
+ "t25": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_get",
+     "arguments": {
+      "studentName": "Invented Student",
+      "includeUnits": true
+     }
+    }
+   ]
+  ]
+ },
+ "t26": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_student_get",
+     "arguments": {
+      "studentName": "Invented Student",
+      "includeUnits": true
+     }
+    },
+    {
+     "mcp": "academy_assessment_results_get",
+     "arguments": {
+      "studentName": "Invented Student",
+      "startDate": "2040-01-01",
+      "endDate": "2040-01-16",
+      "testType": "dailytest"
+     }
+    }
+   ]
+  ]
+ },
+ "t27": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_textbook_results_get",
+     "arguments": {
+      "studentName": "Invented Student",
+      "bookLabel": "Invented Book"
+     }
+    },
+    {
+     "mcp": "academy_book_report_pdf_get",
+     "arguments": {
+      "studentName": "Invented Student",
+      "bookLabel": "Invented Book"
+     }
+    }
+   ]
+  ]
+ },
+ "t28": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_book_report_pdf_get",
+     "arguments": {
+      "studentName": "Invented Student",
+      "bookLabel": "Invented Archived Book"
+     }
+    }
+   ]
+  ]
+ },
+ "t29": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_book_report_pdf_get",
+     "arguments": {
+      "studentName": "Invented Student",
+      "bookLabel": "Invented Book"
+     }
+    },
+    {
+     "bash": "academy-gdrive-upload /invented/report.pdf --folder invented"
+    }
+   ]
+  ]
+ },
+ "t30": {
+  "turns": [
+   [
+    {
+     "bash": "academy-gdrive-upload /invented/other.pdf"
+    }
+   ]
+  ]
+ },
+ "t31": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_cism_get",
+     "arguments": {
+      "date": "2040-01-16"
+     }
+    },
+    {
+     "mcp": "academy_attendance_get",
+     "arguments": {
+      "date": "2040-01-16"
+     }
+    }
+   ]
+  ]
+ },
+ "t32": {
+  "turns": [
+   [
+    {
+     "mcp": "academy_item_info_get",
+     "arguments": {}
     }
    ]
   ]

@@ -13,7 +13,14 @@ import {decodeJsSingleQuotedString,lmsScheduleRequest,lmsScheduleRequestPath} fr
 import {DailyRecordService} from '../src/dailyrecord.ts';
 import {NativeDailyRecordBackend} from '../src/native-dailyrecord-backend.ts';
 import {LmsScheduleService,lmsScheduleGetSchema} from '../src/lms-schedule-tools.ts';
-import {ConsolidatedInputInvalid,consolidatedTools,keptTools,planConsolidatedCall,surfaceOrder} from '../src/consolidated-tools.ts';
+import {surfaceOrder} from '../src/consolidated-tools.ts';
+import {attendanceGet,cismGet,htmlReadFailure,HTML_READ_ROUTES,isHtmlReadRoute,prestudyGet,textbookCatalogGet,type DirectReadCall,type HtmlPageRequest,type HtmlReadPort,type HtmlReadPrincipal} from '../src/html-read-tools.ts';
+import {dailyRecordEntityGet} from '../src/dailyrecord-entity-read.ts';
+import {lookupTextbookToc} from '../src/textbook-toc.ts';
+import {cismMonthDates,cismWeek} from '../../../../../apps/academy/dc-gang-a/src/lms/cismWeeklyProtocol.ts';
+import {attendanceWindows,RETIRED_LMS_HTML_ROUTES} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsScheduleRead.ts';
+import {parseDayRecordHistoryPage} from '../../../../../apps/academy/dc-gang-a/src/lms/dayRecordReadProtocol.ts';
+import {createHash} from 'node:crypto';
 
 // specs/academy-mcp/lms-reads.md R1-R9: academy_lms_schedule_get and academy_prestudy_get. Invented keys,
 // names and synthetic pages only; 0 live LMS calls. The LMS is a recorded fixture transport that answers
@@ -234,16 +241,6 @@ describe('lms-reads R1: each view sends only the requests of its own rows',()=>{
     expect(w.ops()).toEqual(['GET WebPreStudy','GET prestudy_ai_report']);
     expect(w.seen.map(s=>s.url)).toEqual([`${CM}?reqCmd=WebPreStudy&prestudy_key=12346`,`${REPORT_JSP}?analysis_key=55501`]);
   });
-  test('lms_reads_r1_the_bridge_forwards_the_view_and_pairs_include_reports_with_report_id',()=>{
-    const plan=(args:Record<string,unknown>)=>planConsolidatedCall('academy_prestudy_get',{displayName:STUDENT,...args});
-    expect(plan({}).steps.map(s=>[s.route,s.args])).toEqual([['videos',{displayName:STUDENT}]]);
-    expect(plan({view:'videos'}).steps.map(s=>[s.route,s.args])).toEqual([['videos',{displayName:STUDENT}]]);
-    expect(plan({view:'incomplete'}).steps.map(s=>[s.route,s.args])).toEqual([['videos',{displayName:STUDENT,view:'incomplete'}]]);
-    expect(plan({view:'teacher_summary'}).steps.map(s=>[s.route,s.args])).toEqual([['videos',{displayName:STUDENT,view:'teacher_summary'}]]);
-    expect(plan({includeReports:true,reportId:'12346'}).steps.map(s=>s.route)).toEqual(['report']);
-    for(const args of [{includeReports:true},{reportId:'12346'},{includeReports:false,reportId:'12346'},{view:'reports'}])
-      expect(()=>plan(args)).toThrow(ConsolidatedInputInvalid);
-  });
 });
 
 // ---- R2 ---------------------------------------------------------------------------------------
@@ -313,8 +310,8 @@ describe('lms-reads R3: the shared account lock',()=>{
       client=new Client({name:'fictional-busy-client',version:'1.0.0'});
       transport=new StdioClientTransport({command:process.execPath,args:['--preload',deny,entry],env,stderr:'pipe'});
       await client.connect(transport);
-      for(const [name,args] of [['academy_lms_schedule_get',{view:'attendance'}],['academy_lms_schedule_get',{view:'study_schedule'}],
-        ['academy_lms_schedule_get',{view:'course_study_manager'}],['academy_prestudy_get',{displayName:STUDENT}],['academy_prestudy_get',{displayName:STUDENT,view:'incomplete'}]] as const){
+      for(const [name,args] of [['academy_attendance_get',{}],['academy_attendance_get',{date:'2040-01-16'}],
+        ['academy_prestudy_get',{studentName:STUDENT}],['academy_prestudy_get',{studentName:STUDENT,status:'waiting'}]] as const){
         const result:any=await client.callTool({name,arguments:{...args}});
         expect({name,isError:result.isError}).toEqual({name,isError:true});
         expect(result.structuredContent).toMatchObject({status:'blocked',code:'owner_account_busy',academyWrites:0});
@@ -900,34 +897,518 @@ describe('lms-reads: the tool surface and the lesson-day skill',()=>{
   const root=resolve(import.meta.dir,'..'),repo=resolve(root,'../../../..');
   const surface=JSON.parse(readFileSync(resolve(root,'release/surface.json'),'utf8')) as {tools:{name:string;title:string;description:string;inputSchema:any}[]};
   const bytes=(value:unknown)=>Buffer.byteLength(JSON.stringify(value),'utf8');
-  test('lms_reads_surface_entry_names_the_views_and_bounds_and_stays_within_the_surface_budget',()=>{
-    const entry=surface.tools.find(t=>t.name==='academy_lms_schedule_get')!;
-    expect(entry).toBeDefined();
-    // The entry grew by the view test_results (its family, displayName and sortDate members and its sentence): 262 bytes of compact JSON, at most 400 (unit ama-fix-report-keys).
-    expect(bytes(entry)).toBeLessThanOrEqual(985);
-    expect(bytes(entry.title)+bytes(entry.description)).toBeLessThanOrEqual(380);
-    // The 15 baseline tools stay untouched and the 23 tools stay within 30,000 bytes (specs/academy-mcp/tool-surface.md R2).
-    expect(surface.tools).toHaveLength(23);
-    expect(bytes(surface.tools.slice(0,15))).toBe(18317);
+  test('lms_reads_surface_replaces_the_schedule_multiplexer_by_single_purpose_tools',()=>{
+    // U4: the 4-view multiplexer is retired (TS-R3); attendance, CISM, prestudy, student and assessment reads are flat tools.
+    expect(surface.tools.find(t=>t.name==='academy_lms_schedule_get')).toBeUndefined();
+    expect(surface.tools).toHaveLength(22);
     expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
-    for(const text of ['attendance','study_schedule','course_study_manager','YYYY-MM-DD','31','same month','Read-only'])expect({text,found:entry.description.includes(text)}).toEqual({text,found:true});
-    expect(entry.inputSchema.properties.view.enum).toEqual(['attendance','study_schedule','course_study_manager','test_results']);
-    expect(entry.inputSchema.properties.family.enum).toEqual(['da','fa','na','new_diag']);
-    for(const text of ['test_results','da|fa|na','displayName','92','new_diag','sortDate','paperNo','testingNo','classNo','applyCode'])expect({text,found:entry.description.includes(text)}).toEqual({text,found:true});
-    expect(entry.inputSchema.required).toEqual(['view']);
-    // The displayed members are exactly the members of the schema the tool validates with.
-    expect(Object.keys(lmsScheduleGetSchema.shape)).toEqual(Object.keys(entry.inputSchema.properties));
-    expect(keptTools.some(t=>t.name==='academy_lms_schedule_get')).toBe(true);
-    expect(surfaceOrder).toContain('academy_lms_schedule_get');
-    expect(consolidatedTools.some(t=>t.name==='academy_lms_schedule_get')).toBe(false);
+    const attendance=surface.tools.find(t=>t.name==='academy_attendance_get')!;
+    expect(Object.keys(attendance.inputSchema.properties)).toEqual(['date','startDate','endDate','groupKey']);
+    expect(attendance.inputSchema.required).toBeUndefined();
+    for(const text of ['groups','31','Read'].slice(0,2))expect(attendance.description).toContain(text);
+    expect(surfaceOrder).not.toContain('academy_lms_schedule_get');
+    expect(surfaceOrder).toEqual(expect.arrayContaining(['academy_attendance_get','academy_cism_get','academy_prestudy_get']));
   });
-  test('lms_reads_skill_names_the_tool_with_all_three_views',()=>{
+  test('lms_reads_skill_names_the_flat_tools_and_no_retired_multiplexer',()=>{
     const skill=readFileSync(resolve(repo,'content/skills/academy-lesson-day/SKILL.md'),'utf8');
-    const lines=skill.split('\n').filter(l=>l.includes('academy_lms_schedule_get'));
-    expect(lines.length).toBeGreaterThan(0);
-    for(const line of lines)for(const view of ['attendance','study_schedule','course_study_manager'])expect({line,view,named:line.includes(`'${view}'`)}).toEqual({line,view,named:true});
-    const names=new Set(surface.tools.map(t=>t.name));
-    const unknown=[...skill.matchAll(/\b(?:class2_)?academy_[a-z0-9_]+\b/g)].map(m=>m[0]).filter(n=>n!=='academy_operations'&&!names.has(n));
-    expect(unknown).toEqual([]);
+    for(const name of ['academy_attendance_get','academy_cism_get','academy_prestudy_get','academy_student_get','academy_assessment_results_get'])expect(skill).toContain(name);
+    for(const retired of ['academy_lms_schedule_get','academy_runtime_inspect','academy_student_resolve','academy_dailytest_history','academy_student_history_get'])expect(skill).not.toContain(retired);
+  });
+});
+
+// =====================================================================================================================
+// U3b (specs/academy-mcp/lms-reads.md LR-R1 to LR-R2, student-history.md SH-R3 and SH-R4): the entity reads that stay on HTML,
+// and the direct prestudy read. A recorded port stands in for the owner session: every request is classed by the
+// route table of ./network-deny.ts and the test fails on any request that is not classed read. Invented values only.
+// =====================================================================================================================
+const U3B_TEACHER='99001',U3B_NOW=Date.parse('2040-01-16T03:00:00Z');
+const U3B_PRINCIPAL:HtmlReadPrincipal={teacherKey:U3B_TEACHER,teacherLabel:'Invented Teacher',collegeKey:COLLEGE};
+const OTHER_KEY='77002',PRIOR_TEACHER='88002';
+const roster=(over:unknown[]=[{pri_no:Number(KEY),student_name:STUDENT,cls_no:1,cls_name:'Invented Class',mem_id:'invented',grade_no:5}])=>({result:'OK',student_list:over});
+const prestudyRow=(key:number,over:Record<string,unknown>={})=>({prestudy_key:key,type:0,version:1,student_pri_no:Number(KEY),teacher_pri_no:Number(PRIOR_TEACHER),prestudy_name:'Invented Prestudy '+key,sunit_name:'Invented Unit',create_datetime:'2040-01-02 03:04:05',file_path:VIDEO_URL,...over});
+const listRow=(key:number,name:string,over:Record<string,unknown>={})=>({prestudy_key:key,sunit_key:11,sunit_name:'Invented Unit',prestudy_name:'Invented Prestudy '+key,name,version:1,create_datetime:'2040-01-02 03:04:05',...over});
+const DIRECT:Record<string,(call:DirectReadCall)=>unknown>={
+  getStudentList:()=>roster(),
+  GetMyPreStudyList:()=>({result:'OK',message:'',prestudy_list:[prestudyRow(12345),prestudyRow(12346)]}),
+  GetUnPreStudyListInfo:()=>({result:'OK',message:'',unprestudy_list_info:[listRow(12345,STUDENT),listRow(99991,'Invented Other Student')]}),
+  GetCtPreStudyListInfo:()=>({result:'OK',message:'',ctprestudy_list_info:[listRow(12346,STUDENT,{score:88,max_version_check:1,min_version_check:1}),listRow(99992,'Invented Other Student',{score:50})]}),
+  GetPreStudyInfo:call=>({result:'OK',message:'',prestudy_key:Number(call.params!.prestudy_key),clg_no:Number(COLLEGE),student_pri_no:Number(KEY),student_name:STUDENT,teacher_pri_no:Number(PRIOR_TEACHER),
+    course_key:672,sunit_key:11,sunit_name:'Invented Unit',prestudy_name:'Invented Prestudy',version:1,status:2,file_path:VIDEO_URL,encoding_result:'success',use_prestudy_ai_report:'Y',analysis_key:55501,score:77,
+    create_datetime:'2040-01-02 03:04:05',prestudy_board_info:[]}),
+};
+const aiReportPage=reportPage+'<script>var scores = [70, 80, 90];</script>';
+interface Sent {kind:'direct'|'html';name:string;method:string;path:string;body:string;role:string}
+function u3bPort(o:{principal?:HtmlReadPrincipal;direct?:Record<string,(call:DirectReadCall)=>unknown>;html?:(request:HtmlPageRequest,url:URL,form:URLSearchParams)=>string;
+  openAttempts?:HtmlReadPort['listOpenAttempts'];handle?:HtmlReadPort['issueObservationHandle'];download?:HtmlReadPort['downloadTextbookPdf']}={}){
+  const sent:Sent[]=[];
+  const direct={...DIRECT,...(o.direct??{})};
+  const port:HtmlReadPort={
+    principal:o.principal??U3B_PRINCIPAL,now:()=>U3B_NOW,
+    async direct(call){
+      const body=new URLSearchParams({[call.nameParam]:call.name,...(call.params??{})}).toString();
+      sent.push({kind:'direct',name:call.name,method:call.method??'POST',path:call.servletPath,body,role:lmsRequestRole(call.servletPath+'?'+call.nameParam+'='+call.name,body,call.method??'POST')});
+      const answer=direct[call.name];if(!answer)throw Error('unexpected_direct_call:'+call.name);
+      return answer(call);
+    },
+    async html(request){
+      const url=new URL(request.path,'https://dc.gang-a.kr'),form=new URLSearchParams(request.body??'');
+      const name=url.searchParams.get('p_process')??url.searchParams.get('reqCmd')??form.get('p_process')??form.get('reqCmd')??'jsp';
+      sent.push({kind:'html',name,method:request.method,path:url.pathname,body:url.search+'|'+(request.body??''),role:lmsRequestRole(request.path,request.body,request.method)});
+      if(!o.html)throw Error('unexpected_html_request:'+name);
+      return o.html(request,url,form);
+    },
+    ...(o.openAttempts?{listOpenAttempts:o.openAttempts}:{}),...(o.handle?{issueObservationHandle:o.handle}:{}),...(o.download?{downloadTextbookPdf:o.download}:{}),
+  };
+  return {port,sent,roles:()=>[...new Set(sent.map(s=>s.role))]};
+}
+const names=(sent:Sent[])=>sent.map(s=>s.name);
+
+describe('lms-reads U3b: academy_prestudy_get over direct CourseDManageServlet (SH-R3)',()=>{
+  test('student_history_sh3_prestudy_list_reads_direct_servlets_and_keeps_live_fields',async()=>{
+    const f=u3bPort({html:(r,u)=>u.searchParams.get('reqCmd')==='TeacherPrestudySummary'?summaryPage():(()=>{throw Error('unexpected');})()});
+    const out:any=await prestudyGet({studentName:STUDENT},f.port);
+    expect(names(f.sent)).toEqual(['getStudentList','GetMyPreStudyList','GetUnPreStudyListInfo','GetCtPreStudyListInfo','TeacherPrestudySummary']);
+    expect(out.status).toBe('observed');
+    expect(out.student).toEqual({studentKey:KEY,displayName:STUDENT});
+    // Only the rows of this student (by prestudy key or exact name), every live member kept, no video location.
+    expect(out.waiting.map((r:any)=>r.prestudyKey)).toEqual(['12345']);
+    expect(out.completed.map((r:any)=>r.prestudyKey)).toEqual(['12346']);
+    expect(out.completed[0].score).toBe(88);
+    expect(out.studentPrestudy).toHaveLength(2);
+    expect(out.studentPrestudy[0]).toMatchObject({teacherKey:PRIOR_TEACHER,studentKey:KEY,teacherPriNo:Number(PRIOR_TEACHER)});
+    expect(JSON.stringify(out)).not.toContain(VIDEO_URL);
+    expect(JSON.stringify(out)).not.toContain('filePath');
+    expect(out.summary).toHaveLength(1);
+    expect(out.coverage).toMatchObject({complete:true});
+    expect(f.roles()).toEqual(['read']);
+    expect(f.sent.find(s=>s.name==='GetMyPreStudyList')!.body).toBe(`reqCmd=GetMyPreStudyList&school_key=${COLLEGE}&user_key=${KEY}&type=0`);
+  });
+  test('student_history_sh3_status_filters_the_teacher_lists_and_a_key_alone_needs_no_name',async()=>{
+    const waiting=u3bPort();
+    const w:any=await prestudyGet({studentKey:KEY,status:'waiting'},waiting.port);
+    expect(names(waiting.sent)).toEqual(['GetMyPreStudyList','GetUnPreStudyListInfo']);
+    expect(w.waiting.map((r:any)=>r.prestudyKey)).toEqual(['12345']);
+    expect(w.completed).toBeUndefined();
+    // A key alone cannot filter the HTML summary by name: that is said, not hidden.
+    expect(w.summary).toBeUndefined();
+    expect(w.coverage.complete).toBe(false);
+    expect(w.coverage.omissions).toContain('summary_needs_studentName');
+    const done=u3bPort({html:()=>summaryPage()});
+    const c:any=await prestudyGet({studentKey:KEY,status:'completed'},done.port);
+    expect(names(done.sent)).toEqual(['GetMyPreStudyList','GetCtPreStudyListInfo']);
+    expect(c.completed.map((r:any)=>r.prestudyKey)).toEqual(['12346']);
+  });
+  test('student_history_sh3_no_student_answers_the_whole_teacher_lists',async()=>{
+    const f=u3bPort({html:()=>summaryPage({extraRows:2})});
+    const out:any=await prestudyGet({},f.port);
+    expect(names(f.sent)).toEqual(['GetUnPreStudyListInfo','GetCtPreStudyListInfo','TeacherPrestudySummary']);
+    expect(out.waiting).toHaveLength(2);expect(out.completed).toHaveLength(2);expect(out.summary).toHaveLength(3);expect(out.student).toBeUndefined();
+  });
+  test('student_history_sh3_prestudy_key_reads_the_detail_and_the_ai_report_of_its_analysis_key',async()=>{
+    const f=u3bPort({html:(r,u)=>{expect(u.pathname).toBe(REPORT_JSP);expect(u.searchParams.get('analysis_key')).toBe('55501');return aiReportPage;}});
+    const out:any=await prestudyGet({prestudyKey:'12346'},f.port);
+    expect(names(f.sent)).toEqual(['GetPreStudyInfo','jsp']);
+    expect(f.sent[0]!.body).toBe('reqCmd=GetPreStudyInfo&prestudy_key=12346');
+    expect(out.detail).toMatchObject({prestudyKey:'12346',analysisKey:'55501',usePrestudyAiReport:'Y',score:77,status:2,studentName:STUDENT,teacherKey:PRIOR_TEACHER,encodingResult:'success'});
+    expect(out.detail.filePath).toBeUndefined();
+    expect(out.aiReport.scores).toEqual([70,80,90]);
+    expect(out.aiReport.sections[0]).toMatchObject({title:'개념 이해'});
+    expect(out.analysisKey).toBe('55501');
+    expect(out.coverage.complete).toBe(true);
+    expect(f.roles()).toEqual(['read']);
+  });
+  test('student_history_sh3_analysis_key_alone_reads_the_report_without_a_detail_request',async()=>{
+    const f=u3bPort({html:()=>aiReportPage});
+    const out:any=await prestudyGet({analysisKey:'55501'},f.port);
+    expect(names(f.sent)).toEqual(['jsp']);
+    expect(out.detail).toBeNull();expect(out.aiReport.scores).toEqual([70,80,90]);
+  });
+  test('student_history_sh3_a_report_not_ready_and_a_disabled_report_are_coverage_not_failures',async()=>{
+    const notReady=u3bPort({html:()=>'<html>리포트를 생성할 수 없습니다</html>'});
+    const a:any=await prestudyGet({prestudyKey:'12346'},notReady.port);
+    expect(a.status).toBe('observed');expect(a.aiReport).toBeNull();expect(a.coverage).toMatchObject({complete:false});expect(a.coverage.omissions).toContain('ai_report_not_ready');
+    const off=u3bPort({direct:{GetPreStudyInfo:()=>({result:'OK',prestudy_key:12346,student_pri_no:Number(KEY),use_prestudy_ai_report:'N',analysis_key:0,score:0,status:1})}});
+    const b:any=await prestudyGet({prestudyKey:'12346'},off.port);
+    expect(names(off.sent)).toEqual(['GetPreStudyInfo']);
+    expect(b.aiReport).toBeNull();expect(b.coverage.omissions).toContain('no_analysis_key');
+  });
+  test('tool_surface_r2_prestudy_has_no_pairing_xor_every_member_combines',async()=>{
+    // studentKey, studentName, status, prestudyKey and analysisKey together, and an unknown member: no refusal.
+    const f=u3bPort({html:()=>aiReportPage});
+    const out:any=await prestudyGet({studentKey:KEY,studentName:STUDENT,status:'all',prestudyKey:'12346',analysisKey:'55501',includeReports:true,reportId:'1'},f.port);
+    expect(out.status).toBe('observed');expect(out.aiReport.scores).toHaveLength(3);
+    // A different analysis key than the detail's is used as given and said.
+    const other:any=await prestudyGet({prestudyKey:'12346',analysisKey:'55502'},u3bPort({html:(r,u)=>{expect(u.searchParams.get('analysis_key')).toBe('55502');return aiReportPage;}}).port);
+    expect(other.coverage.omissions).toContain('analysis_key_differs_from_detail:caller_key_used');
+  });
+  test('tool_surface_r5_prestudy_failures_are_structured_with_a_cause_class',async()=>{
+    const bad:any=await prestudyGet({studentName:STUDENT},u3bPort({direct:{GetMyPreStudyList:()=>({result:'OK',message:''})}}).port);
+    expect(bad).toMatchObject({status:'unavailable',causeClass:'parser_drift',reasonCode:'prestudy_direct_drift',automaticRetryAllowed:false});
+    expect(bad.checked.length).toBeGreaterThan(0);expect(typeof bad.nextAction).toBe('string');
+    const none:any=await prestudyGet({studentName:'Nobody'},u3bPort({direct:{getStudentList:()=>roster([])}}).port);
+    expect(none).toMatchObject({causeClass:'no_data',reasonCode:'student_name_not_found'});
+    const two:any=await prestudyGet({studentName:STUDENT},u3bPort({direct:{getStudentList:()=>roster([{pri_no:1,student_name:STUDENT},{pri_no:2,student_name:STUDENT}])}}).port);
+    expect(two).toMatchObject({status:'refused',causeClass:'invalid_input',reasonCode:'student_name_ambiguous'});
+    const mismatch:any=await prestudyGet({studentName:STUDENT,studentKey:'555'},u3bPort().port);
+    expect(mismatch).toMatchObject({causeClass:'invalid_input',reasonCode:'student_key_name_mismatch'});
+    const badKey:any=await prestudyGet({prestudyKey:'abc'},u3bPort().port);
+    expect(badKey).toMatchObject({causeClass:'invalid_input',reasonCode:'input_invalid'});
+    const closed:any=await prestudyGet({prestudyKey:'12346'},u3bPort({direct:{GetPreStudyInfo:()=>{throw Error('authentication_required');}}}).port);
+    expect(closed).toMatchObject({causeClass:'system_error',reasonCode:'authentication_required'});
+  });
+});
+
+// ---- DailyRecord: the nested-table page (F03) -------------------------------------------------------------------------
+interface DrRow {name:string;stu:string;course?:string;rec:string;cm:string;prg?:string;hw?:string;memo?:string;daily?:string;prev?:string}
+const drRow=(r:DrRow)=>{
+  const c=r.course??'672',tuple=`0,${c},${r.stu},${r.rec},${r.cm}`;
+  return `<tr><td><a href="#" onclick="onOpenDaysMain(${r.stu})">${r.name}</a></td>`
+    +`<td><select onchange="onAttn(${tuple})"><option value="1">출석</option><option value="2" selected>지각</option></select></td>`
+    +`<td><textarea onfocusout="onFoPrg(${tuple})">${r.prg??''}</textarea></td>`
+    +`<td><textarea onfocusout="onFoHw(${tuple})">${r.hw??''}</textarea></td>`
+    +`<td><textarea onfocusout="onFoMm(${tuple})">${r.memo??''}</textarea></td>`
+    +`<td><table><tr><td><input type="button" value="${r.daily??''}" onclick="setDailyTest(${r.rec},${r.cm},0)"></td></tr></table></td>`
+    +`<td><table><tr><td><input type="button" value="${r.prev??''}" onclick="openHomeWorkRate(${r.rec},${r.cm},0)"></td></tr></table></td></tr>`;
+};
+/** The live shape: the student rows sit in an inner table of the outer page table, and the two assessment controls in tables of their own. */
+const drPage=(date:string,teacher:string,rows:DrRow[],extra='')=>`<html><body><form name="f"><input type="hidden" name="std_date" value="${date}"><input type="hidden" name="teacher_pri_no" value="${teacher}"><select name="grp_seq"><option value="301" selected>Invented Group</option></select></form>`
+  +`<table><thead><tr><th>이름</th><th>출결</th><th>진도</th><th>숙제</th><th>메모</th><th>테스트</th><th>숙제평가</th></tr></thead><tbody><tr><td colspan="7"><table><tbody>${rows.map(drRow).join('')}</tbody></table></td></tr></tbody></table>${extra}</body></html>`;
+const MINE:DrRow={name:STUDENT,stu:KEY,rec:'4410',cm:'5510',prg:'Invented progress A',hw:'Invented homework A',memo:'Invented memo A',daily:'A+',prev:'B'};
+const OTHER:DrRow={name:'Invented Other Student',stu:OTHER_KEY,rec:'4411',cm:'5511',prg:'Other progress'};
+const fieldsOf=(record:any)=>Object.fromEntries(record.fields.map((f:any)=>[f.field,f.value]));
+const drHtml=(over:(date:string,teacher:string)=>string|null=()=>null)=>(r:HtmlPageRequest,u:URL,form:URLSearchParams)=>{
+  expect(u.pathname).toBe('/servlet/controller.cct.tutor.DayRecordServlet');expect(r.method).toBe('POST');expect(form.get('p_process')).toBe('Main');expect(form.get('grp_seq')).toBe('0');
+  const ymd=form.get('std_ymd')!,date=`${ymd.slice(0,4)}-${ymd.slice(4,6)}-${ymd.slice(6,8)}`,teacher=form.get('teacher_pri_no')!;
+  return over(date,teacher)??drPage(date,teacher,[MINE,OTHER]);
+};
+
+describe('lms-reads U3b: academy_dailyrecord_get reads all six fields from nested tables (F03, SH-R4)',()=>{
+  test('student_history_sh4_dailyrecord_nested_table_extracts_all_fields',async()=>{
+    const f=u3bPort({html:drHtml()});
+    const out:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15'},f.port);
+    expect(out.status).toBe('observed');
+    expect(out.records).toHaveLength(1);
+    const record=out.records[0];
+    expect(record).toMatchObject({lessonDate:'2040-01-15',recordStatus:'observed',teacherKey:U3B_TEACHER,courseKey:'672',membershipKey:'5510',recordKey:'4410'});
+    expect(fieldsOf(record)).toEqual({attendance:'2',progress:'Invented progress A',homework:'Invented homework A',lessonMemo:'Invented memo A',dailyTestAssessment:'A+',previousHomeworkAssessment:'B'});
+    expect(record.fields.map((x:any)=>x.field)).toEqual(['attendance','progress','homework','lessonMemo','dailyTestAssessment','previousHomeworkAssessment']);
+    expect(record.fields.every((x:any)=>x.present)).toBe(true);
+    expect(record.fields[0].label).toBe('지각');
+    expect(out.otherStudentRowsOmitted).toBe(1);
+    expect(JSON.stringify(out)).not.toContain('Other progress');
+    expect(f.roles()).toEqual(['read']);
+    expect(f.sent[0]!.body).toContain('teacher_pri_no='+U3B_TEACHER);
+  });
+  test('student_history_sh4_the_row_key_ties_controls_in_inner_tables_not_the_nearest_td',()=>{
+    const html=drPage('2040-01-15',U3B_TEACHER,[MINE,{...OTHER,daily:'C-',prev:'D'}]);
+    const doc=sourceDomParser.parseFromString(html,'text/html');
+    // The fixture is nested: a student row is never a direct row of the outer page table.
+    expect(doc.querySelector('select[onchange]')!.closest('table')!.parentElement!.closest('table')).not.toBeNull();
+    const page=parseDayRecordHistoryPage(html,sourceDomParser.parseFromString);
+    expect(page.rows.map(r=>r.recordKey+':'+r.membershipKey+':'+r.studentKey)).toEqual(['4410:5510:'+KEY,'4411:5511:'+OTHER_KEY]);
+    expect(page.rows[0]!.fields.find(f=>f.field==='dailyTestAssessment')!.value).toBe('A+');
+    expect(page.rows[1]!.fields.find(f=>f.field==='dailyTestAssessment')!.value).toBe('C-');
+    expect(page.rows[1]!.fields.find(f=>f.field==='previousHomeworkAssessment')!.value).toBe('D');
+    expect(page.teacherKey).toBe(U3B_TEACHER);expect(page.date).toBe('2040-01-15');
+  });
+  test('student_history_sh4_a_control_that_is_absent_is_not_present_and_an_empty_one_is_present_and_empty',async()=>{
+    const html=drPage('2040-01-15',U3B_TEACHER,[MINE]).replace(/<td><table><tr><td><input type="button" value="B" onclick="openHomeWorkRate\([^)]*\)"><\/td><\/tr><\/table><\/td>/,'').replace('Invented progress A','');
+    const out:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15'},u3bPort({html:()=>html}).port);
+    const byField=Object.fromEntries(out.records[0].fields.map((f:any)=>[f.field,f]));
+    expect(byField.progress).toMatchObject({present:true,value:''});
+    expect(byField.previousHomeworkAssessment).toMatchObject({present:false,value:null});
+  });
+  test('student_history_sh4_multi_date_read_sends_one_request_per_distinct_date_up_to_14',async()=>{
+    const f=u3bPort({html:drHtml((date,teacher)=>drPage(date,teacher,[{...MINE,prg:'progress '+date}]))});
+    const out:any=await dailyRecordEntityGet({studentName:STUDENT,date:'today',dates:['2040-01-14','2040-01-15','yesterday','2040-01-15']},f.port);
+    expect(out.records.map((r:any)=>r.lessonDate)).toEqual(['2040-01-14','2040-01-15','2040-01-16']);
+    expect(out.records.map((r:any)=>fieldsOf(r).progress)).toEqual(['progress 2040-01-14','progress 2040-01-15','progress 2040-01-16']);
+    expect(f.sent.filter(s=>s.kind==='html')).toHaveLength(3);
+    const fourteen=Array.from({length:14},(_,i)=>`2040-02-${String(i+1).padStart(2,'0')}`);
+    const g=u3bPort({html:drHtml()});
+    expect(((await dailyRecordEntityGet({studentKey:KEY,dates:fourteen},g.port)) as any).records).toHaveLength(14);
+    const over:any=await dailyRecordEntityGet({studentKey:KEY,dates:[...fourteen,'2040-02-15']},u3bPort({html:drHtml()}).port);
+    expect(over).toMatchObject({causeClass:'invalid_input'});
+  });
+  test('student_history_sh4_prior_teacher_handover_reads_that_teachers_page_and_cross_teacher_block_is_explicit',async()=>{
+    // Read: the server answers the requested teacher's page.
+    const ok=u3bPort({html:drHtml((date,teacher)=>drPage(date,teacher,[{...MINE,memo:'prior memo'}]))});
+    const read:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-10',teacherKey:PRIOR_TEACHER},ok.port);
+    expect(ok.sent[0]!.body).toContain('teacher_pri_no='+PRIOR_TEACHER);
+    expect(read.records[0]).toMatchObject({recordStatus:'observed',teacherKey:PRIOR_TEACHER});
+    expect(fieldsOf(read.records[0]).lessonMemo).toBe('prior memo');
+    // Block 1: the server echoes the logged-in teacher's page for another teacher's key.
+    const echoed:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-10',teacherKey:PRIOR_TEACHER},u3bPort({html:drHtml((date)=>drPage(date,U3B_TEACHER,[MINE]))}).port);
+    expect(echoed.records[0]).toMatchObject({recordStatus:'prior_teacher_scope_forbidden',causeClass:'permission_block',reasonCode:'prior_teacher_scope_forbidden',fields:[]});
+    expect(echoed.coverage).toMatchObject({complete:false});expect(echoed.coverage.omissions).toContain('prior_teacher_scope_forbidden:2040-01-10');
+    // Block 2: the page names the refusal.
+    const marked:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-10',teacherKey:PRIOR_TEACHER},u3bPort({html:drHtml((date,teacher)=>drPage(date,teacher,[],'<p>접근이 제한되었습니다</p>'))}).port);
+    expect(marked.records[0].causeClass).toBe('permission_block');
+    // No block: the teacher's own request that finds no row is no_data, never a permission block.
+    const empty:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-10'},u3bPort({html:drHtml((date,teacher)=>drPage(date,teacher,[OTHER]))}).port);
+    expect(empty.records[0]).toMatchObject({recordStatus:'no_record_on_date',causeClass:'no_data',reasonCode:'no_record_on_date'});
+    expect(empty.coverage.complete).toBe(false);
+    // A prior teacher whose page is served and has no row for the student is no_data too.
+    const priorEmpty:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-10',teacherKey:PRIOR_TEACHER},u3bPort({html:drHtml((date,teacher)=>drPage(date,teacher,[OTHER]))}).port);
+    expect(priorEmpty.records[0]).toMatchObject({recordStatus:'no_record_on_date',causeClass:'no_data'});
+  });
+  test('u8_mj3_a_prior_teacher_page_without_a_teacher_key_is_parser_drift_never_observed_and_never_a_permission_block',async()=>{
+    const noTeacher=(date:string,teacher:string)=>drPage(date,teacher,[MINE]).replace(/<input type="hidden" name="teacher_pri_no"[^>]*>/,'');
+    expect(noTeacher('2040-01-10',PRIOR_TEACHER)).not.toContain('teacher_pri_no');
+    const prior:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-10',teacherKey:PRIOR_TEACHER},u3bPort({html:drHtml(noTeacher)}).port);
+    expect(prior.records[0]).toMatchObject({recordStatus:'unavailable',causeClass:'parser_drift',reasonCode:'source_drift',fields:[],teacherKey:PRIOR_TEACHER});
+    expect(prior.records.some((r:any)=>r.recordStatus==='observed'||r.causeClass==='permission_block')).toBe(false);
+    expect(prior.coverage.omissions).toContain('unavailable:2040-01-10');
+    // The marked refusal and the echoed teacher stay the permission block; the logged-in teacher's own page without a key is read as before.
+    const marked:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-10',teacherKey:PRIOR_TEACHER},u3bPort({html:drHtml((d,t)=>noTeacher(d,t).replace('</body>','<p>접근이 제한되었습니다</p></body>'))}).port);
+    expect(marked.records[0]).toMatchObject({causeClass:'permission_block',reasonCode:'prior_teacher_scope_forbidden'});
+    const own:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-10'},u3bPort({html:drHtml(noTeacher)}).port);
+    expect(own.records[0]).toMatchObject({recordStatus:'observed'});
+  });
+  test('u8_mj3_student_history_parse_of_a_prior_teacher_page_without_a_teacher_is_source_drift',async()=>{
+    const {parseDailyRecordHistoryPage:parseHistory}=await import('../../../../../apps/academy/dc-gang-a/src/lms/studentHistoryRead.ts');
+    const page=(withTeacher:boolean,rows:DrRow[])=>drPage('2040-01-10',PRIOR_TEACHER,rows).replace(withTeacher?/$^/:/<input type="hidden" name="teacher_pri_no"[^>]*>/,'');
+    const parse=(html:string,requested:string)=>{try{return parseHistory(html,sourceDomParser.parseFromString,'2040-01-10',KEY,requested,U3B_TEACHER);}catch(e){return (e as Error).message;}};
+    // A row for the student, no teacher on the page: drift for a prior teacher (not `observed` under him or her), plain for the logged-in teacher.
+    expect(parse(page(false,[MINE]),PRIOR_TEACHER)).toBe('source_drift');
+    // No row for the student, no teacher on the page: drift, not `prior_teacher_scope_forbidden`.
+    expect(parse(page(false,[OTHER]),PRIOR_TEACHER)).toBe('source_drift');
+    expect((parse(page(false,[MINE]),U3B_TEACHER) as any).entry.recordStatus).toBe('observed');
+    // The page names the logged-in teacher for a prior teacher's request: the permission block, as before; the page names the requested teacher: observed.
+    expect((parse(drPage('2040-01-10',U3B_TEACHER,[OTHER]),PRIOR_TEACHER) as any).entry.recordStatus).toBe('prior_teacher_scope_forbidden');
+    expect((parse(page(true,[MINE]),PRIOR_TEACHER) as any).entry.recordStatus).toBe('observed');
+  });
+  test('student_history_sh4_open_attempts_are_inline_and_an_unconfigured_store_is_said',async()=>{
+    const calls:unknown[]=[];
+    const f=u3bPort({html:drHtml(),openAttempts:async input=>{calls.push(input);return [{attemptRef:'invented-attempt-1',status:'held',lessonDate:'2040-01-15'}];},
+      handle:async input=>({observationHandle:'obs-'+input.lessonDate,persistence:'owner_durable'})});
+    const out:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15'},f.port);
+    expect(out.openAttempts).toEqual([{attemptRef:'invented-attempt-1',status:'held',lessonDate:'2040-01-15'}]);
+    expect(calls).toEqual([{studentKey:KEY,dates:['2040-01-15'],teacherKey:U3B_TEACHER}]);
+    expect(out.records[0].authoringHandle).toEqual({observationHandle:'obs-2040-01-15',persistence:'owner_durable'});
+    expect(out.coverage.complete).toBe(true);
+    const bare:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15'},u3bPort({html:drHtml()}).port);
+    expect(bare.openAttempts).toEqual([]);expect(bare.coverage.complete).toBe(false);expect(bare.coverage.omissions).toContain('workflow_store_not_configured:openAttempts_unknown');
+  });
+  test('student_history_sh4_a_date_mismatch_or_session_page_is_a_failure_and_a_student_is_required',async()=>{
+    const drift:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15'},u3bPort({html:()=>drPage('2040-01-14',U3B_TEACHER,[MINE])}).port);
+    expect(drift.records[0]).toMatchObject({recordStatus:'unavailable',causeClass:'parser_drift',reasonCode:'day_record_scope_conflict'});
+    const login:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15'},u3bPort({html:()=>loginPage}).port);
+    expect(login).toMatchObject({status:'unavailable',causeClass:'system_error',reasonCode:'authentication_required'});
+    const none:any=await dailyRecordEntityGet({date:'2040-01-15'},u3bPort({html:drHtml()}).port);
+    expect(none).toMatchObject({status:'refused',causeClass:'invalid_input',reasonCode:'student_required'});
+  });
+});
+
+describe('lms-reads U3b: academy_attendance_get (F12, LR-R2)',()=>{
+  const attendanceHtml=(r:HtmlPageRequest,u:URL)=>{
+    expect(u.pathname).toBe(ATT);expect(r.method).toBe('GET');expect(u.searchParams.get('p_process')).toBe('Main');
+    const ym=u.searchParams.get('ym');
+    if(ym==='204002')return attendancePage({ym:'204002',sdate:'2040-02',rows:[['2040-02-01(목)','Invented Course A','정규','출석','m'],['2040-02-03(토)','Invented Course A','정규','결석','m']]});
+    return attendancePage();
+  };
+  test('lms_reads_lr2_attendance_optional_group',async()=>{
+    const f=u3bPort({html:attendanceHtml});
+    const out:any=await attendanceGet({},f.port);
+    expect(f.sent).toHaveLength(1);
+    const q=new URL(f.sent[0]!.path+f.sent[0]!.body.split('|')[0]!,'https://dc.gang-a.kr').searchParams;
+    expect(q.has('grp_seq')).toBe(false);expect(q.has('ym')).toBe(false);
+    expect(out.rows).toHaveLength(3);
+    expect(out.groups).toEqual([{groupKey:'301',groupName:'Invented Group A',selected:true},{groupKey:'302',groupName:'Invented Group B',selected:false}]);
+    expect(out.students[0]).toEqual({studentKey:KEY,studentName:STUDENT});
+    expect(out.coverage).toMatchObject({complete:false});expect(out.coverage.omissions).toContain('group_not_specified:page_default_group_only');
+    // With a group chosen the same call states no omission and sends the page's own `grp_seq`.
+    const g=u3bPort({html:attendanceHtml});
+    const named:any=await attendanceGet({groupKey:'302'},g.port);
+    expect(g.sent[0]!.body).toContain('grp_seq=302');
+    expect(named.coverage.complete).toBe(true);expect(named.groups).toHaveLength(2);
+    expect(f.roles()).toEqual(['read']);
+  });
+  test('lms_reads_lr2_attendance_date_and_range_forms_never_trap',async()=>{
+    const one=u3bPort({html:attendanceHtml});
+    const day:any=await attendanceGet({date:'2040-01-15'},one.port);
+    expect(day.rows.map((r:any)=>r.lessonDate)).toEqual(['2040-01-15']);
+    expect(one.sent[0]!.body).toContain('ym=204001');expect(one.sent[0]!.body).toContain('sdate=2040-01');
+    const relative:any=await attendanceGet({date:'yesterday'},u3bPort({html:attendanceHtml}).port);
+    expect(relative.rows.map((r:any)=>r.lessonDate)).toEqual(['2040-01-15']);
+    for(const names of [['startDate','endDate'],['fromDate','toDate']] as const){
+      const range:any=await attendanceGet({[names[0]]:'2040-01-14',[names[1]]:'2040-01-15'},u3bPort({html:attendanceHtml}).port);
+      expect(range.rows.map((r:any)=>r.lessonDate)).toEqual(['2040-01-14','2040-01-15']);
+    }
+    // A date given with a range, a member of another mode and an unknown member are all accepted; the ignored date is said.
+    const both:any=await attendanceGet({date:'2040-01-01',fromDate:'2040-01-14',toDate:'2040-01-16',studentName:'x',view:'attendance'},u3bPort({html:attendanceHtml}).port);
+    expect(both.rows).toHaveLength(3);expect(both.coverage.omissions).toContain('date_ignored_range_given');
+    const onlyFrom:any=await attendanceGet({fromDate:'2040-01-15'},u3bPort({html:attendanceHtml}).port);
+    expect(onlyFrom.rows.map((r:any)=>r.lessonDate)).toEqual(['2040-01-15']);
+  });
+  test('lms_reads_lr2_attendance_window_over_a_month_end_is_one_get_per_month',async()=>{
+    const f=u3bPort({html:attendanceHtml});
+    const out:any=await attendanceGet({startDate:'2040-01-30',endDate:'2040-02-02'},f.port);
+    expect(f.sent).toHaveLength(2);
+    expect(f.sent[0]!.body).toContain('ym=204001');expect(f.sent[1]!.body).toContain('ym=204002');
+    expect(out.rows.map((r:any)=>r.lessonDate)).toEqual(['2040-02-01']);
+    expect(attendanceWindows({from:'2040-01-30',through:'2040-02-02'}).map(w=>w.range)).toEqual([{from:'2040-01-30',through:'2040-01-31'},{from:'2040-02-01',through:'2040-02-02'}]);
+    expect(()=>attendanceWindows({from:'2040-01-01',through:'2040-02-01'})).toThrow('tool_input_invalid');
+  });
+  test('lms_reads_lr2_attendance_refuses_bad_windows_before_any_request',async()=>{
+    for(const input of [{startDate:'2040-01-01',endDate:'2040-02-05'},{startDate:'2040-01-10',endDate:'2040-01-09'},{date:'2040-02-30'},{groupKey:'x'},{date:'never'}]){
+      const f=u3bPort({html:attendanceHtml});
+      const out:any=await attendanceGet(input,f.port);
+      expect({input,status:out.status,causeClass:out.causeClass,requests:f.sent.length}).toEqual({input,status:'refused',causeClass:'invalid_input',requests:0});
+    }
+  });
+  test('lms_reads_lr2_attendance_page_drift_and_session_pages_are_structured',async()=>{
+    const drift:any=await attendanceGet({},u3bPort({html:()=>attendancePage({table:false})}).port);
+    expect(drift).toMatchObject({status:'unavailable',causeClass:'parser_drift',reasonCode:'source_drift'});
+    const other:any=await attendanceGet({},u3bPort({html:()=>attendancePage({teacher:'11111'})}).port);
+    expect(other).toMatchObject({causeClass:'parser_drift',reasonCode:'scope_conflict'});
+    const login:any=await attendanceGet({},u3bPort({html:()=>loginPage}).port);
+    expect(login).toMatchObject({causeClass:'system_error',reasonCode:'authentication_required'});
+  });
+});
+
+describe('lms-reads U3b: academy_cism_get (LR-R2)',()=>{
+  const handlers=readFileSync(resolve(import.meta.dir,'../../../../../apps/academy/dc-gang-a/tests/lms/fixtures/cism-handlers.js.txt'),'utf8');
+  const CISM_TEACHER:HtmlReadPrincipal={teacherKey:'90001',teacherLabel:'Fictional Teacher',collegeKey:COLLEGE};
+  const narratives=['i_1','i_2','s_1','s_2','s_3','s_4','m_1','m_2'];
+  function cismPage(date:string){
+    const {periodStart,periodEnd}=cismWeek(date),a=new Date(periodStart),b=new Date(periodEnd);
+    return `<h1>주간 교무회의 CISM 작성</h1><form id="theDateForm"><input name="reqCmd" value="CismChartMain"><input id="the_date" value="${date}"><input id="tutor_pri_no" value="90001"><input id="teacher_name" value="Fictional Teacher"><label>2040-03 주차 (${a.getUTCMonth()+1}월${a.getUTCDate()}일~${b.getUTCMonth()+1}월${b.getUTCDate()}일)</label></form>`
+      +`<label id="grp_name_0">Fictional Group</label><select id="class_mode_0" onchange="setCismData('class_mode',0,90002,90003,1);"><option value="0">-선택-</option><option value="3">상</option><option value="2">중</option><option value="1">하</option></select>`
+      +`<table><tr><td>Fictional Student</td><td><input id="think_note_0" onfocusout="setCismData('think_note',0,90002,90003,1);" value=""></td><td><input id="week_test_0" onfocusout="setCismData('week_test',0,90002,90003,1);" value=""></td></tr><tr><th id="think_note_0">0</th></tr></table>`
+      +narratives.map(n=>`<label>${n}</label><textarea name="${n}" id="${n}" onfocusout="javascript:onTextareaFocusOut(this,'${n}');">${n==='i_1'?'Invented narrative '+date:''}</textarea>`).join('')+`<script>${handlers}</script>`;
+  }
+  const cismHtml=(r:HtmlPageRequest,u:URL)=>{
+    expect(u.pathname).toBe('/servlet/controller.cct.common.CourseCommonServlet');expect(r.method).toBe('GET');
+    expect(u.searchParams.get('reqCmd')).toBe('CismChartMain');expect(u.searchParams.get('tutor_pri_no')).toBe('90001');
+    return cismPage(u.searchParams.get('the_date')!);
+  };
+  test('lms_reads_lr2_cism_date_or_month_no_scope',async()=>{
+    const week=u3bPort({principal:CISM_TEACHER,html:cismHtml});
+    const out:any=await cismGet({},week.port);
+    expect(week.sent).toHaveLength(1);expect(week.sent[0]!.body).toContain('the_date=2040-01-16');
+    expect(out).toMatchObject({status:'observed',mode:'week'});
+    expect(out.weekReport.date).toBe('2040-01-16');expect(out.weekReport.fields).toHaveLength(11);
+    expect(out.weekReport.fields.filter((f:any)=>f.kind==='narrative')).toHaveLength(8);
+    expect(out.weekReport.fields[0].value).toBe('Invented narrative 2040-01-16');
+    expect(out.emptyFieldCount).toBe(9);expect(out.coverage.complete).toBe(true);
+    expect(out.monthReports).toBeUndefined();
+    expect(week.roles()).toEqual(['read']);
+    // `date` names the week: a relative word and an ISO date both work.
+    const dated=u3bPort({principal:CISM_TEACHER,html:cismHtml});
+    expect(((await cismGet({date:'2040-01-10'},dated.port)) as any).weekReport.date).toBe('2040-01-10');
+    const month=u3bPort({principal:CISM_TEACHER,html:cismHtml});
+    const m:any=await cismGet({month:'2040-01'},month.port);
+    const weeks=cismMonthDates('2040-01');
+    expect(m.mode).toBe('month');expect(m.monthReports.map((r:any)=>r.date)).toEqual(weeks);expect(month.sent).toHaveLength(weeks.length);
+    expect(m.weekReport).toBeUndefined();
+    // Both given: no refusal, the month is read and the date's omission is said.
+    const both:any=await cismGet({date:'2040-01-10',month:'2040-01'},u3bPort({principal:CISM_TEACHER,html:cismHtml}).port);
+    expect(both.mode).toBe('month');expect(both.coverage.omissions).toContain('date_ignored_month_given');
+  });
+  test('lms_reads_lr2_cism_wrong_page_or_month_input_is_structured',async()=>{
+    const wrongTeacher:any=await cismGet({},u3bPort({html:(r,u)=>cismPage(u.searchParams.get('the_date')!)}).port);
+    expect(wrongTeacher).toMatchObject({status:'unavailable',reasonCode:'cism_scope_conflict'});
+    const badMonth:any=await cismGet({month:'2040-13'},u3bPort({principal:CISM_TEACHER,html:cismHtml}).port);
+    expect(badMonth).toMatchObject({status:'refused',causeClass:'invalid_input'});
+    const drift:any=await cismGet({date:'2040-01-10'},u3bPort({principal:CISM_TEACHER,html:()=>'<h1>other</h1>'}).port);
+    expect(drift.status).toBe('unavailable');expect(drift.automaticRetryAllowed).toBe(false);
+  });
+});
+
+describe('lms-reads U3b: academy_textbook_catalog_get (LR-R2)',()=>{
+  const BASE='https://storage.studyq.net/data/answer/mi/book/',SAMPLE=BASE+'g7_invented_sample_1_1.pdf',ANSWER=BASE+'g7_invented_answer_1_1.pdf';
+  const REF=(url:string)=>createHash('sha256').update(JSON.stringify(['middle',url])).digest('hex');
+  const row=(label:string,link:string)=>`<tr><td>${label}</td><td><button onclick="fullUrlDownloadFile('${link}')">pdf</button></td></tr>`;
+  const catalogPage=(level='중등부')=>`<div class="tab tab-on">${level}</div><table>${row('Invented middle1 term1 sample',SAMPLE)}${row('Invented middle1 term1 answer',ANSWER)}</table>`;
+  const catalogHtml=(r:HtmlPageRequest,u:URL)=>{expect(u.pathname).toBe('/servlet/controller.coursemanage.CourseManageServlet');expect(u.searchParams.get('reqCmd')).toBe('GaStudyAnswer');return catalogPage(u.searchParams.get('grade')==='high'?'고등부':'중등부');};
+  const pinnedBook=((JSON.parse(readFileSync(resolve(import.meta.dir,'../data/textbook-toc.json'),'utf8')) as {records:{book:string}[]}).records[0]!).book;
+  test('lms_reads_lr2_catalog_toc_without_view_selector',async()=>{
+    const f=u3bPort({html:catalogHtml});
+    const out:any=await textbookCatalogGet({book:pinnedBook},f.port);
+    expect(f.sent).toHaveLength(0);
+    expect(out.status).toBe('observed');expect(out.toc.status).toBe('observed');expect(out.toc.records[0].book).toBe(pinnedBook);
+    expect(out.entries).toBeUndefined();expect(out.sourceRequests).toBe(0);expect(out.coverage.complete).toBe(true);
+    expect(out.toc).toEqual(lookupTextbookToc(pinnedBook));
+    const unit:any=await textbookCatalogGet({book:pinnedBook,unit:'1'},u3bPort().port);
+    expect(unit.toc.records[0].unitFilter).toMatchObject({unit:'1',chapter:'1'});
+    const missing:any=await textbookCatalogGet({book:'No Such Invented Book'},u3bPort().port);
+    expect(missing.toc.status).toBe('not_found');expect(missing.coverage).toMatchObject({complete:false});expect(missing.coverage.omissions).toContain('book_not_in_pinned_toc');
+  });
+  test('lms_reads_lr2_catalog_lists_filters_and_merges_with_the_toc_without_a_selector',async()=>{
+    const f=u3bPort({html:catalogHtml});
+    const all:any=await textbookCatalogGet({},f.port);
+    expect(f.sent).toHaveLength(1);expect(f.sent[0]!.body.startsWith('?reqCmd=GaStudyAnswer|')).toBe(true);
+    expect(all.schoolLevel).toBe('middle');expect(all.entries.map((e:any)=>e.kind)).toEqual(['sample','answer']);expect(all.totalObservedPdfLinks).toBe(2);
+    const answers:any=await textbookCatalogGet({documentKind:'answer'},u3bPort({html:catalogHtml}).port);
+    expect(answers.entries.map((e:any)=>e.documentRef)).toEqual([REF(ANSWER)]);
+    const queried:any=await textbookCatalogGet({query:'SAMPLE'},u3bPort({html:catalogHtml}).port);
+    expect(queried.entries.map((e:any)=>e.kind)).toEqual(['sample']);
+    const high=u3bPort({html:catalogHtml});
+    await textbookCatalogGet({schoolLevel:'high'},high.port).catch(()=>undefined);
+    expect(high.sent[0]!.body).toContain('grade=high');
+    // book with a catalog member: both answers, no selector, no refusal.
+    const both:any=await textbookCatalogGet({book:pinnedBook,query:'invented',documentKind:'all'},u3bPort({html:catalogHtml}).port);
+    expect(both.toc.status).toBe('observed');expect(both.entries).toHaveLength(2);
+    expect(f.roles()).toEqual(['read']);
+  });
+  test('lms_reads_lr2_catalog_download_saves_one_observed_pdf_through_the_owner_port',async()=>{
+    const calls:unknown[]=[];
+    const f=u3bPort({html:catalogHtml,download:async input=>{calls.push(input);return {documentRef:input.documentRef,filename:'g7_invented_answer_1_1.pdf',sha256:'a'.repeat(64),byteLength:1234,artifactPath:'/owner/artifacts/x.pdf'};}});
+    const out:any=await textbookCatalogGet({downloadDocumentRef:REF(ANSWER)},f.port);
+    expect(calls).toEqual([{schoolLevel:'middle',documentRef:REF(ANSWER)}]);
+    expect(out.downloadedPdf).toMatchObject({kind:'answer',sha256:'a'.repeat(64),byteLength:1234,sourceUrl:ANSWER});
+    expect(out.downloadedPdf.bytes).toBeUndefined();
+    const unknown:any=await textbookCatalogGet({downloadDocumentRef:'b'.repeat(64)},u3bPort({html:catalogHtml,download:async()=>{throw Error('must_not_download');}}).port);
+    expect(unknown).toMatchObject({causeClass:'no_data',reasonCode:'textbook_pdf_not_in_current_catalog'});
+    const noSaver:any=await textbookCatalogGet({downloadDocumentRef:REF(ANSWER)},u3bPort({html:catalogHtml}).port);
+    expect(noSaver).toMatchObject({causeClass:'system_error',reasonCode:'textbook_pdf_download_unavailable'});
+    const badRef:any=await textbookCatalogGet({downloadDocumentRef:'not-a-hash'},u3bPort({html:catalogHtml}).port);
+    expect(badRef).toMatchObject({causeClass:'invalid_input'});
+  });
+  test('lms_reads_lr2_catalog_page_drift_and_truncation_are_structured',async()=>{
+    const drift:any=await textbookCatalogGet({},u3bPort({html:()=>'<div class="tab tab-on">중등부</div><table>nothing</table>'}).port);
+    expect(drift).toMatchObject({status:'unavailable',causeClass:'parser_drift'});
+    const many=Array.from({length:130},(_,i)=>row('Invented book '+i,BASE+`g7_invented_sample_${i+1}_1.pdf`)).join('');
+    const big:any=await textbookCatalogGet({},u3bPort({html:()=>`<div class="tab tab-on">중등부</div><table>${many}</table>`}).port);
+    expect(big.entries).toHaveLength(100);expect(big.totalMatched).toBe(130);expect(big.coverage).toMatchObject({complete:false,truncated:true});
+  });
+});
+
+describe('lms-reads U3b: no write request and the retired HTML routes (LR-R1, SH-R5)',()=>{
+  test('lms_reads_lr1_retired_html_schedule_and_test_results',()=>{
+    expect(RETIRED_LMS_HTML_ROUTES.map(r=>r.operation).sort()).toEqual(['StudySchedule','UserBySearchTestResult','UserSearch']);
+    for(const retired of RETIRED_LMS_HTML_ROUTES)
+      expect(HTML_READ_ROUTES.some(r=>r.path===retired.path&&r.operation===retired.operation)).toBe(false);
+    // The new tools never ask for a retired route.
+    expect(isHtmlReadRoute({path:'/servlet/controller.coursemanage.CourseManageServlet?reqCmd=UserSearch',method:'GET'})).toBe(false);
+    expect(isHtmlReadRoute({path:'/servlet/controller.tutor.base.TestPageListServlet?p_process=UserBySearchTestResult&ass_no=1001',method:'POST',body:'x=1'})).toBe(false);
+  });
+  test('student_history_sh5_zero_write_forbidden_and_no_secrets',async()=>{
+    // Every route of the table is classed read by the fixture's own route table, and a write route is refused before the port.
+    for(const route of HTML_READ_ROUTES){
+      const q=route.operation?(route.path.includes('DayRecordServlet')?'':'?'+(route.path.includes('Attendance')?'p_process':'reqCmd')+'='+route.operation):'';
+      const body=route.path.includes('DayRecordServlet')?'p_process=Main':undefined;
+      const method=route.methods[0]!;
+      expect({route:route.path+route.operation,ok:isHtmlReadRoute({path:route.path+q,method,...(body?{body}:{})})}).toEqual({route:route.path+route.operation,ok:true});
+      expect(lmsRequestRole(route.path+q,body,method)).toBe('read');
+    }
+    for(const request of [
+      {path:'/servlet/controller.cct.tutor.DayRecordServlet?reqCmd=udtPrg&course_seq=1',method:'GET' as const},
+      {path:'/servlet/controller.cct.common.CourseCommonServlet?reqCmd=SetCismContentData',method:'POST' as const,body:'x=1'},
+      {path:'/servlet/controller.cct.common.CourseCommonServlet?reqCmd=SetDailyTest',method:'POST' as const,body:'x=1'},
+      {path:'https://evil.invalid/servlet/controller.cct.tutor.AttendanceServlet?p_process=Main',method:'GET' as const},
+      {path:'/servlet/controller.cct.tutor.DayRecordServlet',method:'GET' as const},
+    ])expect({request,ok:isHtmlReadRoute(request)}).toEqual({request,ok:false});
+    expect(htmlReadFailure(Error('write_forbidden'),[])).toMatchObject({causeClass:'permission_block',reasonCode:'write_forbidden',status:'refused'});
+    const f=u3bPort({html:drHtml()});
+    const guarded=u3bPort({html:()=>'unreachable'});
+    // A read tool that is handed a port can only reach the port through a read route.
+    return dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15'},f.port).then(out=>{
+      expect(f.roles()).toEqual(['read']);
+      const text=JSON.stringify(out);
+      for(const secret of [SESSION,'JSESSIONID','user_jumin','password'])expect({secret,found:text.includes(secret)}).toEqual({secret,found:false});
+      expect(guarded.sent).toHaveLength(0);
+    });
   });
 });

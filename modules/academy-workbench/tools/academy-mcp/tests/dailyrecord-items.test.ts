@@ -1,7 +1,4 @@
 import {expect,test} from 'bun:test';
-import {resolve} from 'node:path';
-import {Client} from '@modelcontextprotocol/client';
-import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import {JOURNAL_HTTP_SOURCE_CONTRACT} from '../../../../../apps/academy/dc-gang-a/src/lms/lessonJournalHttp';
 import {DailyRecordService,dailyRecordIntakeSchema,dailyRecordReviewSchema,dailyRecordSaveSchema,dailyRecordReconcileSchema,cismSectionSchema} from '../src/dailyrecord.ts';
 import {ASSESSMENT_CODE_LABELS,ASSESSMENT_CODE_TABLES,dailyRecordFields} from '../src/dailyrecord-context.ts';
@@ -43,19 +40,6 @@ test('intake refuses a member given both ways, a scope given twice or in part, a
   expect(refused({scope:{...scope},approved:true}).length).toBeGreaterThan(0);
   expect(refused({scope:{...scope}})).toEqual([]);
 });
-
-test('the registered intake schema lets the flat call through over stdio and refuses a conflict by its code',async()=>{
-  const client=new Client({name:'synthetic-dailyrecord-items',version:'0.1.0'});
-  const transport=new StdioClientTransport({command:process.execPath,args:['--preload',resolve(import.meta.dir,'network-deny.ts'),resolve(import.meta.dir,'../src/dailyrecord-server.ts')],env:{PATH:process.env.PATH??'/usr/bin:/bin'},stderr:'pipe'});
-  await client.connect(transport);
-  try{
-    const flat=await client.callTool({name:'academy_dailyrecord_intake',arguments:flatIntake()});
-    expect(flat.isError).not.toBe(true);
-    expect(flat.structuredContent).toMatchObject({sourceAvailability:'unavailable',userContext:{scope,currentRequestRef:'flat-request-1'}});
-    const conflict=await client.callTool({name:'academy_dailyrecord_intake',arguments:{...flatIntake(),context:{scope:{...scope}}}});
-    expect(conflict.structuredContent).toMatchObject({status:'blocked',code:'tool_input_invalid',issues:[{kind:'custom',code:'context_member_conflict'}]});
-  }finally{await client.close();await transport.close();}
-},20000);
 
 async function review(proposals:{field:string;value:string}[],memoAnswer:unknown){
   const s=service(),intake=await s.intake({context:fixtureContext()});

@@ -266,19 +266,33 @@ function validPrintList(value: unknown, studentKey: string | null): Record<strin
   });
 }
 
+/** True when the write answer is `{result: 'OK', print_list: []}`: the LMS answered and created no paper (measured on a 100-point attempt without a wrong item). */
+export function isNothingCreatedAnswer(body: Record<string, unknown>): boolean {
+  return body.result === 'OK' && Array.isArray(body.print_list) && body.print_list.length === 0;
+}
+/** The members of a `print_list` paper that name its paper key (measured: `p_no`; `paper_no` is also accepted). */
+const PAPER_KEY_MEMBERS = ['p_no', 'paper_no'] as const;
+const KEY_NAME = /^[A-Za-z0-9_]{1,40}$/;
 /**
  * The answer of the write: `{result: 'OK', print_list}` with a non-empty list whose papers each hold exam items (the answer paper
  * of a multi-testing write holds them per entry of its `user_list`). Gives the hash of
- * the whole body, the hash of the print list and the sorted paper keys (`p_no` or `paper_no`, when the papers carry one). Anything
- * else throws `clinic_response_unverified`: the write is then neither confirmed nor denied.
+ * the whole body, the hash of the print list, the sorted paper keys (`p_no` or `paper_no`, when the papers carry one) and
+ * `printListKeys`, the member names (never values) of the papers, so a live answer without a paper key still shows which member
+ * could carry it. An answer `{result: 'OK', print_list: []}` throws `clinic_nothing_created`: the LMS created nothing, the write
+ * is denied. Anything else throws `clinic_response_unverified`: the write is then neither confirmed nor denied.
  */
-export function parseWriteResponse(text: string, studentKey: string): {responseSha256: string; printListSha256: string; paperKeys: string[]; paperCount: number} {
+export function parseWriteResponse(text: string, studentKey: string): {responseSha256: string; printListSha256: string; paperKeys: string[]; paperCount: number; printListKeys: string[]} {
   const body = parseJson(text);
+  if (isNothingCreatedAnswer(body)) throw Error('clinic_nothing_created');
   if (body.result !== 'OK') throw Error('clinic_response_unverified');
   const papers = validPrintList(body.print_list, studentKey);
-  const keys = new Set<string>();
-  for (const paper of papers) for (const member of ['p_no', 'paper_no']) { const k = keyOf(paper[member]); if (k) keys.add(k); }
-  return {responseSha256: sha256Hex(text), printListSha256: sha256Hex(canonicalJson(body.print_list)), paperKeys: [...keys].sort((a, b) => Number(a) - Number(b)), paperCount: papers.length};
+  const keys = new Set<string>(), names = new Set<string>();
+  for (const paper of papers) {
+    for (const member of PAPER_KEY_MEMBERS) { const k = keyOf(paper[member]); if (k) keys.add(k); }
+    for (const name of Object.keys(paper)) if (KEY_NAME.test(name) && names.size < 40) names.add(name);
+  }
+  return {responseSha256: sha256Hex(text), printListSha256: sha256Hex(canonicalJson(body.print_list)), paperKeys: [...keys].sort((a, b) => Number(a) - Number(b)), paperCount: papers.length,
+    printListKeys: [...names].sort()};
 }
 
 /** The testing numbers of the rows of `getWrongAnswerNoteResult` for one exact course and student; every row must carry the student key as `pri_no` and a `cls_no` of 0 (the live LMS) or the course key; the course is verified by the request scope (`wrongNoteFields`: one course, one book, one student). */
@@ -336,4 +350,29 @@ export function parseClinicReadback(text: string, studentKey: string): void {
   const body = parseJson(text);
   if (body.result !== 'OK') throw Error('clinic_response_unverified');
   validPrintList(body.print_list, studentKey);
+}
+
+/**
+ * The scoring of the source attempt in the score view (`getStudyResultSingleTestingSingleUser`): the ordinals scored `X` (wrong)
+ * and `O` (correct) of the student's own paper, and the items with any other value. `null` when the view holds no scored paper
+ * (so the review cannot decide and does not refuse). Read-only; never throws.
+ */
+export function clinicSourceScoring(text: string, studentKey: string): {wrongCount: number; correctCount: number; unscoredCount: number} | null {
+  try {
+    const body = parseJson(text);
+    if (body.result !== 'OK' || !Array.isArray(body.print_list)) return null;
+    let wrong = 0, correct = 0, unscored = 0, seen = 0;
+    for (const raw of body.print_list) {
+      const paper = asRecord(raw);
+      if (!paper || !Array.isArray(paper.exam_list)) continue;
+      if (paper.pri_no !== undefined && keyOf(paper.pri_no) !== studentKey) continue;
+      for (const item of paper.exam_list) {
+        const exam = asRecord(item);
+        if (!exam) continue;
+        seen++;
+        if (exam.scoring_result === 'X') wrong++; else if (exam.scoring_result === 'O') correct++; else unscored++;
+      }
+    }
+    return seen > 0 ? {wrongCount: wrong, correctCount: correct, unscoredCount: unscored} : null;
+  } catch { return null; }
 }

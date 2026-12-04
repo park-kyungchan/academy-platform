@@ -1,7 +1,6 @@
 import {expect,test} from 'bun:test';
 import {DailyRecordService,prestudyReportGetSchema,type DailyRecordReadBackend,type PrestudyReportObservation} from '../src/dailyrecord.ts';
 import {NativeDailyRecordBackend} from '../src/native-dailyrecord-backend.ts';
-import {dailyRecordMemory} from './dailyrecord-memory.ts';
 
 const input={displayName:'Invented Student',prestudyKey:'12345',purpose:'Review invented report',currentRequestRef:'synthetic-report-precision'};
 const observation=():PrestudyReportObservation=>({student:{studentId:'77001',displayName:input.displayName},prestudyKey:'12345',
@@ -126,20 +125,4 @@ test('source failures keep their finite cause and never return a fabricated view
   const result=await new DailyRecordService(backend).prestudyReportGet({...input,sectionTitles:['개념 이해']});
   expect(result).toMatchObject({status:'unavailable',reasonCode:'prestudy_report_not_ready',failure:{category:'partial_coverage',automaticRetryAllowed:false}});
   expect('view' in result).toBe(false);expect(calls).toBe(1);
-});
-
-test('selected and partial views survive the actual MCP SDK wire in both compatible representations',async()=>{
-  const backend:DailyRecordReadBackend={readDailyRecord:async()=>({status:'unavailable',reasonCode:'not_used'}),
-    readPrestudyReportByName:async()=>observation()};
-  const connection=await dailyRecordMemory(backend);
-  try{
-    for(const sectionTitles of [['개념 이해'],['개념 이해','Unavailable section']]){
-      const result=await connection.client.callTool({name:'academy_prestudy_report_get',arguments:{...input,sectionTitles}});
-      expect(result.isError).not.toBe(true);
-      expect(result.structuredContent).toMatchObject({status:sectionTitles.length===1?'observed':'partial',sections:[observation().sections[0]],
-        sourceRecord:observation().sourceRecord,view:{completeRequestedView:sectionTitles.length===1,completeSourceReport:false}});
-      const text=(result.content as {type:string;text:string}[]).find(c=>c.type==='text')!;
-      expect(JSON.parse(text.text)).toEqual(result.structuredContent);
-    }
-  }finally{await connection.close();}
 });

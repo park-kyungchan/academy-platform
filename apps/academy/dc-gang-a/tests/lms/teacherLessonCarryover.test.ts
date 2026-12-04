@@ -140,7 +140,9 @@ async function officialCaller(records:CurrentRecord[],mutateTeacherCopy=false){
     registerDailyRecordTools({registerTool:(name:string,_definition:unknown,handler:(input:unknown)=>Promise<any>)=>tools.set(name,handler)} as any,service);
     const context={schemaVersion:'academy.dailyrecord-user-context/1',purpose:'Invented synthetic intake',currentRequestRef:'invented-request',scope,
       selectedFields:[...journalHttpFields],memoAnswer:{kind:'no_addition',requestRef:'invented-request'},facts:[]};
-    const intakeTool=tools.get('academy_dailyrecord_intake')!,reviewTool=tools.get('academy_dailyrecord_review')!;
+    // `academy_dailyrecord_intake` is retired from registerDailyRecordTools (folded into entity surface); exercise DailyRecordService.intake/review directly.
+    const intakeTool=async(input:unknown)=>({structuredContent:JSON.parse(JSON.stringify(await service.intake(input)))});
+    const reviewTool=async(input:unknown)=>({structuredContent:JSON.parse(JSON.stringify(await service.review(input)))});
     const baseline=(await intakeTool({context})).structuredContent;
     const readsBefore=sourceReads,callsBefore=f.calls.length,history=[...registrations(),...records];
     // These exact history objects produce the teacher view above. They cannot be official user facts,

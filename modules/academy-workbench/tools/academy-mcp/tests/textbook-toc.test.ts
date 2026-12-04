@@ -6,8 +6,10 @@ import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
+import {lookupTextbookToc} from '../src/textbook-toc.ts';
+import {textbookCatalogGet} from '../src/html-read-tools.ts';
 
-// TASK-TOC-1. The TOC of every catalog sample book as pinned data, served by academy_textbook_toc_get
+// TASK-TOC-1. The TOC of every catalog sample book as pinned data, served by academy_textbook_catalog_get (book, unit)
 // with no LMS request, no network, no PDF download and no image read.
 const deny=resolve(import.meta.dir,'network-deny.ts'),endpoint=resolve(import.meta.dir,'../src/dailyrecord-server.ts');
 const dataPath=resolve(import.meta.dir,'../data/textbook-toc.json'),script=resolve(import.meta.dir,'../scripts/build-textbook-toc.ts');
@@ -21,13 +23,13 @@ async function connect(command:string[],env:Record<string,string>={PATH:process.
   await client.connect(transport);
   return {client,close:async()=>{await client.close();await transport.close();}};
 }
-const call=async(client:Client,args:Record<string,unknown>)=>(await client.callTool({name:'academy_textbook_toc_get',arguments:args})).structuredContent as any;
+// The pinned-TOC lookup is a pure module function; the flat tool academy_textbook_catalog_get serves it (check 5).
+const call=(args:{book:string;unit?:string})=>lookupTextbookToc(args.book,args.unit) as any;
 
 test('check 1: a canonical name, an LMS bound-book label, a name without volume and a unit filter, over the committed data',async()=>{
-  const {client,close}=await connect([process.execPath,'--preload',deny,endpoint]);
-  try{
-    const byName=await call(client,{book:'가우스 5-1-2'});
-    expect(byName).toMatchObject({status:'observed',sourceMode:'pinned_toc_data',sourceRequests:0,pdfDownloads:0,imageReads:0});
+  {
+    const byName=await call({book:'가우스 5-1-2'});
+    expect(byName).toMatchObject({status:'observed'});
     expect(byName.records).toHaveLength(1);
     const [book]=byName.records;
     expect(book).toMatchObject({book:'가우스 5-1-2',filename:'g5_develop_sample_1_2.pdf',schoolLevel:'elementary'});
@@ -35,34 +37,33 @@ test('check 1: a canonical name, an LMS bound-book label, a name without volume 
     expect(book.units).toContainEqual({chapter:'6',chapterTitle:'다각형의 둘레와 넓이',code:null,title:'대단원 총괄평가',pages:'178'});
     expect(book.toc).toMatch(/5\. 마름모와 사다리꼴의 넓이\s+158/);
     expect(book.toc).toMatch(/§ 대단원 총괄평가\s+178/);
-    const byLabel=await call(client,{book:lmsLabel});
+    const byLabel=await call({book:lmsLabel});
     expect(byLabel.status).toBe('observed');
     expect(byLabel.records).toEqual(byName.records);
-    const bothVolumes=await call(client,{book:'가우스 5-1'});
+    const bothVolumes=await call({book:'가우스 5-1'});
     expect(bothVolumes.records.map((r:any)=>r.book)).toEqual(['가우스 5-1-1','가우스 5-1-2']);
-    const chapter=await call(client,{book:'가우스 5-1-2',unit:'6'});
+    const chapter=await call({book:'가우스 5-1-2',unit:'6'});
     const units=chapter.records[0].units;
     expect(units.map((u:any)=>u.code)).toEqual(['6-1','6-2','6-3','6-4','6-5',null]);
     expect(chapter.records[0].toc).toContain('158');
     expect(chapter.records[0].toc).not.toContain('진분수의 덧셈');
-    expect((await call(client,{book:'가우스 5-1-2',unit:'6-5'})).records[0].units).toEqual(units);
-    expect((await call(client,{book:'g5_develop_sample_1_2.pdf'})).records).toEqual(byName.records);
-  }finally{await close();}
-},30000);
+    expect((await call({book:'가우스 5-1-2',unit:'6-5'})).records[0].units).toEqual(units);
+    expect((await call({book:'g5_develop_sample_1_2.pdf'})).records).toEqual(byName.records);
+  }
+});
 
 test('check 2: a name that no record has answers not_found with canonical suggestions of the same brand or grade',async()=>{
-  const {client,close}=await connect([process.execPath,'--preload',deny,endpoint]);
-  try{
-    const missing=await call(client,{book:'가우스 5-3-9'});
-    expect(missing).toMatchObject({status:'not_found',sourceRequests:0,pdfDownloads:0,imageReads:0});
+  {
+    const missing=await call({book:'가우스 5-3-9'});
+    expect(missing).toMatchObject({status:'not_found'});
     expect(missing.suggestions.length).toBeGreaterThan(0);
     expect(missing.suggestions.length).toBeLessThanOrEqual(20);
     expect(missing.suggestions).toContain('가우스 5-1-2');
-    const unknown=await call(client,{book:'없는 교재'});
+    const unknown=await call({book:'없는 교재'});
     expect(unknown.status).toBe('not_found');
     expect(Array.isArray(unknown.suggestions)).toBe(true);
-  }finally{await close();}
-},30000);
+  }
+});
 
 test('check 3: every catalog sample has a record with TOC text or outline units, no body page and a unique book name',()=>{
   const data=JSON.parse(readFileSync(dataPath,'utf8'));
@@ -109,17 +110,18 @@ test('check 4: the build script gives the same bytes on two runs over the same r
   }finally{await rm(dir,{recursive:true,force:true});}
 },30000);
 
-test('check 5: tools/list of the endpoint and of the bridge includes the tool, and the bridge routes a call to it',async()=>{
+test('check 5: the catalog tool answers a book from pinned data without any LMS request; endpoint and bridge list and route it',async()=>{
+  const refuse=()=>{throw Error('lms_request_made');};
+  const answer:any=await textbookCatalogGet({book:lmsLabel},{principal:{teacherKey:'99001'},direct:refuse,html:refuse} as never);
+  expect(answer).toMatchObject({status:'observed',sourceRequests:0,toc:{status:'observed'}});
+  expect(answer.toc.records[0].book).toBe('가우스 5-1-2');
   const direct=await connect([process.execPath,'--preload',deny,endpoint]);
   try{
     const tools=(await direct.client.listTools()).tools;
-    const toc=tools.find(t=>t.name==='academy_textbook_toc_get')!;
-    expect(toc.annotations?.readOnlyHint).toBe(true);
-    expect(toc.annotations?.openWorldHint).toBe(false);
-    expect(toc.description).toMatch(/no PDF download/i);
-    for(const name of ['academy_textbook_units_get','academy_textbook_pdf'])
-      expect(tools.find(t=>t.name===name)!.description).toContain('academy_textbook_toc_get first');
-    expect(tools.find(t=>t.name==='academy_textbook_units_get')!.description).not.toMatch(/Hindsight/);
+    const catalog=tools.find(t=>t.name==='academy_textbook_catalog_get')!;
+    expect(catalog.annotations?.readOnlyHint).toBe(true);
+    expect(catalog.description).toMatch(/no LMS request/i);
+    for(const retired of ['academy_textbook_toc_get','academy_textbook_units_get','academy_textbook_pdf','academy_textbook_catalog'])expect(tools.find(t=>t.name===retired)).toBeUndefined();
   }finally{await direct.close();}
   const base=await mkdtemp(resolve(tmpdir(),'toc-bridge-'));
   try{
@@ -129,15 +131,14 @@ test('check 5: tools/list of the endpoint and of the bridge includes the tool, a
     const discovery=Bun.spawn([process.execPath,'--preload',deny,bridgeEntry,'--discover'],{env,stdout:'pipe',stderr:'pipe'});
     expect(await discovery.exited).toBe(0);
     const registry=JSON.parse(await readFile(resolve(base,'registry.json'),'utf8'));
-    expect(registry.find((r:any)=>r.tool.name==='academy_textbook_toc_get')).toMatchObject({endpoint:'dailyrecord',upstreamName:'academy_textbook_toc_get'});
+    expect(registry.find((r:any)=>r.tool.name==='academy_textbook_catalog_get')).toMatchObject({endpoint:'dailyrecord',upstreamName:'academy_textbook_catalog_get'});
     const bridge=await connect([process.execPath,'--preload',deny,bridgeEntry],env);
     try{
       const listed=(await bridge.client.listTools()).tools;
-      expect(listed.map(t=>t.name)).toContain('academy_textbook_toc_get');
-      expect(listed.find(t=>t.name==='academy_textbook_toc_get')!.description).not.toMatch(/Hindsight/);
-      const routed=await call(bridge.client,{book:lmsLabel});
-      expect(routed).toMatchObject({status:'observed',sourceRequests:0,pdfDownloads:0,imageReads:0});
-      expect(routed.records[0].book).toBe('가우스 5-1-2');
+      expect(listed.map(t=>t.name)).toContain('academy_textbook_catalog_get');
+      // No LMS backend is configured in this launch: the routed call answers the structured unavailable refusal.
+      const routed=(await bridge.client.callTool({name:'academy_textbook_catalog_get',arguments:{book:lmsLabel}})).structuredContent as any;
+      expect(routed).toMatchObject({status:'unavailable',reasonCode:'lms_backend_not_configured'});
     }finally{await bridge.close();}
   }finally{await rm(base,{recursive:true,force:true});}
 },60000);
@@ -145,9 +146,8 @@ test('check 5: tools/list of the endpoint and of the bridge includes the tool, a
 // TASK-TOC-1R. Every book whose PDF prints a TOC among pages 1-16 keeps it as text; a plan grid (`1회차 15`:
 // a count per session, not a page) is not TOC text; natural grade and term names find the book.
 test('repair check 1: books that kept outline items only answer with their TOC text, pages and chapter assessments',async()=>{
-  const {client,close}=await connect([process.execPath,'--preload',deny,endpoint]);
-  try{
-    const one=async(book:string)=>{const answer=await call(client,{book});expect(answer.status).toBe('observed');
+  {
+    const one=async(book:string)=>{const answer=await call({book});expect(answer.status).toBe('observed');
       expect(answer.records).toHaveLength(1);expect(answer.records[0].noTextToc).toBe(false);return answer.records[0];};
     const algebra=await one('가우스 대수 2권');
     expect(algebra.toc).toMatch(/5-1 일반각과 호도법\s+8/);
@@ -161,8 +161,8 @@ test('repair check 1: books that kept outline items only answer with their TOC t
     const euler=await one('오일러 4-2');
     expect(euler.toc).toMatch(/6\. 다각형\s+122/);
     expect(euler.toc).not.toContain('회차');
-  }finally{await close();}
-},30000);
+  }
+});
 
 test('repair check 2: every record has TOC text, or noTextToc and no TOC text',()=>{
   const data=JSON.parse(readFileSync(dataPath,'utf8'));
@@ -184,9 +184,8 @@ test('repair check 3: a plan grid by 회차 is not TOC text, so 다빈치 중3-2
 });
 
 test('repair check 4: natural grade and term names find exactly the book',async()=>{
-  const {client,close}=await connect([process.execPath,'--preload',deny,endpoint]);
-  try{
-    const books=async(book:string)=>{const answer=await call(client,{book});expect(answer.status).toBe('observed');return answer.records.map((r:any)=>r.book);};
+  {
+    const books=async(book:string)=>{const answer=await call({book});expect(answer.status).toBe('observed');return answer.records.map((r:any)=>r.book);};
     expect(await books('가우스 5학년 1학기 2권')).toEqual(['가우스 5-1-2']);
     expect(await books('초5-1 가우스 2권')).toEqual(['가우스 5-1-2']);
     expect(await books('초등 5학년 1학기 가우스 2권')).toEqual(['가우스 5-1-2']);
@@ -194,13 +193,12 @@ test('repair check 4: natural grade and term names find exactly the book',async(
     expect(await books('중1-1 가우스 2권')).toEqual(['가우스 중1-1-2']);
     expect(await books('가우스 중학교 1학년 1학기 2권')).toEqual(['가우스 중1-1-2']);
     expect(await books('가우스 중1 1학기')).toEqual(['가우스 중1-1-1','가우스 중1-1-2']);
-  }finally{await close();}
-},30000);
+  }
+});
 
 test('grade without term: 중1 가우스 and 가우스 5학년 2권 find every term of that grade; a near miss suggests that grade first',async()=>{
-  const {client,close}=await connect([process.execPath,'--preload',deny,endpoint]);
-  try{
-    const books=async(book:string)=>{const answer=await call(client,{book});expect(answer.status).toBe('observed');return answer.records.map((r:any)=>r.book).sort();};
+  {
+    const books=async(book:string)=>{const answer=await call({book});expect(answer.status).toBe('observed');return answer.records.map((r:any)=>r.book).sort();};
     expect(await books('중1 가우스')).toEqual(['가우스 중1-1-1','가우스 중1-1-2','가우스 중1-2-3','가우스 중1-2-4']);
     expect(await books('가우스 중학교 1학년')).toEqual(['가우스 중1-1-1','가우스 중1-1-2','가우스 중1-2-3','가우스 중1-2-4']);
     expect(await books('가우스 5학년 2권')).toEqual(['가우스 5-1-2','가우스 5-2-2']);
@@ -208,12 +206,12 @@ test('grade without term: 중1 가우스 and 가우스 5학년 2권 find every t
     expect(await books('중1 다빈치')).toEqual(['다빈치 중1-1','다빈치 중1-2']);
     // A term still narrows, and a unit-like number is not a grade.
     expect(await books('가우스 중1 1학기')).toEqual(['가우스 중1-1-1','가우스 중1-1-2']);
-    const all=await call(client,{book:'중1'});
+    const all=await call({book:'중1'});
     expect(all.matchCount).toBe(12);expect(all.otherBooks.length).toBe(8);
-    const miss=await call(client,{book:'가우스플러스 중1'});
+    const miss=await call({book:'가우스플러스 중1'});
     expect(miss.status).toBe('not_found');expect(miss.suggestions[0]).toStartWith('가우스 중1');
-  }finally{await close();}
-},30000);
+  }
+});
 
 test('repair check 5: the build over raw pages 1-16 keeps the TOC page, drops the plan grid and body pages, and repeats its bytes',async()=>{
   const dir=await mkdtemp(resolve(tmpdir(),'toc-build-1r-'));

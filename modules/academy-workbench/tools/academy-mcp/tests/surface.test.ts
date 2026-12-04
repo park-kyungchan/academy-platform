@@ -7,26 +7,27 @@ import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import {loadRuntimeRelease} from '../src/runtime-release.ts';
 import {publicReadFailure} from '../src/read-failure.ts';
+import {runtimeIdentityTool} from '../src/surface-listing.ts';
+import {academyRoutingDescription} from '../src/routing-context.ts';
 
 // Fictional release bases for the optional `surface` pin (academy.mcp-surface/1).
 // Nothing here reads an installed path, an LMS or a network.
 const entry=resolve(import.meta.dir,'../src/neutral-server.ts'),deny=resolve(import.meta.dir,'network-deny.ts');
-const golden=resolve(import.meta.dir,'golden/surface-absent-tools-list.json');
 const hash=(bytes:string|Buffer)=>createHash('sha256').update(bytes).digest('hex');
 type Pin={path:string;sha256:string};
 
 /** A hand-written registry: stable descriptions, every list-time rewrite of the bridge
- * (owner-admitted dates hint, routing context, saved and class2 scopes, an unrouted tool). */
+ * (owner-admitted dates hint, routing context, an unrouted tool). One endpoint, `dailyrecord`, serves every tool. */
 const fictionalRegistry=[
- {endpoint:'dailyrecord',upstreamName:'academy_student_resolve',tool:{name:'academy_student_resolve',title:'Registry resolve title',
-  description:'Fictional resolver. One serialized native read batch. DailyRecord owner-admitted dates: 2000-01-01 through 2000-01-02.',
-  inputSchema:{type:'object',properties:{displayName:{type:'string'}},required:['displayName'],additionalProperties:false},
+ {endpoint:'dailyrecord',upstreamName:'academy_student_get',tool:{name:'academy_student_get',title:'Registry student title',
+  description:'Fictional student read. One serialized native read batch. DailyRecord owner-admitted dates: 2000-01-01 through 2000-01-02.',
+  inputSchema:{type:'object',properties:{studentName:{type:'string'}},required:['studentName'],additionalProperties:false},
   outputSchema:{type:'object',properties:{status:{type:'string'}}},annotations:{readOnlyHint:true,openWorldHint:true}}},
  {endpoint:'dailyrecord',upstreamName:'academy_fixture_status',tool:{name:'academy_fixture_status',description:'Fictional status.',
   inputSchema:{type:'object',properties:{},additionalProperties:false}}},
- {endpoint:'saved',upstreamName:'academy_capabilities',tool:{name:'academy_capabilities',description:'Fictional saved capabilities. Preserved evidence only.',
+ {endpoint:'dailyrecord',upstreamName:'academy_prestudy_get',tool:{name:'academy_prestudy_get',description:'Fictional prestudy read. Preserved evidence only.',
   inputSchema:{type:'object',properties:{q:{type:'string'}}}}},
- {endpoint:'paper2',upstreamName:'academy_paper_headers',tool:{name:'class2_academy_paper_headers',description:'Fictional paper headers.',
+ {endpoint:'dailyrecord',upstreamName:'academy_cism_get',tool:{name:'academy_cism_get',description:'Fictional CISM read.',
   inputSchema:{type:'object',properties:{keys:{type:'array',items:{type:'string'}}}}}},
  {endpoint:'dailyrecord',upstreamName:'fictional_unrouted',tool:{name:'fictional_unrouted_tool',description:'Fictional tool without routing context.',
   inputSchema:{type:'object'},annotations:{destructiveHint:false}}},
@@ -45,7 +46,7 @@ async function fixtureBase(options:{allowedThrough?:string|null}={}){
   :{schemaVersion:'academy.owner-admission/1',decider:'user',decidedAt:'2040-01-16',sourceNamespace:'academy.lms.dayrecord',teacherId:'99001',allowedFrom:'2040-01-15',allowedThrough:options.allowedThrough??'2040-01-17',failClosedDefault:'2026-10-23'});
  const routing=await pin('routing.json',{admissionPath:admission.path,admissionSha256:admission.sha256});
  const upstream={command:process.execPath,args:['--preload',deny,resolve(import.meta.dir,'neutral-upstream-fixture.ts'),events]};
- const endpoints=await pin('endpoints.json',{dailyrecord:upstream,saved:upstream,paper2:upstream});
+ const endpoints=await pin('endpoints.json',{dailyrecord:upstream});
  const registry=await pin('registry.json',fictionalRegistry);
  const env={PATH:process.env.PATH??'/usr/bin:/bin',ACADEMY_MCP_INSTALL_DIR:base};
  let generation=0;
@@ -87,12 +88,12 @@ const surfaceDoc=(tools:unknown[],extra:Record<string,unknown>={})=>({schemaVers
 
 test('surface tools/list: surface names in order, verbatim descriptions, placeholder replaced, surface schema where given, registry members kept',async()=>{
  const f=await fixtureBase();
- const narrowed={type:'object' as const,properties:{displayName:{type:'string',minLength:2}},required:['displayName'],additionalProperties:false};
+ const narrowed={type:'object' as const,properties:{studentName:{type:'string',minLength:2}},required:['studentName'],additionalProperties:false};
  const surface=await f.pin('surface.json',surfaceDoc([
   {name:'fictional_unrouted_tool',description:'Unrouted first. Dates {{admittedDates}}; again {{admittedDates}}.'},
-  {name:'academy_student_resolve',title:'Surface resolve title',description:'Resolve one exact student name.',inputSchema:narrowed},
+  {name:'academy_student_get',title:'Surface student title',description:'Read one exact student name.',inputSchema:narrowed},
   {name:'academy_runtime_identity',description:'Release identity only.'},
-  {name:'class2_academy_paper_headers',description:'Paper2 headers, verbatim. DailyRecord owner-admitted dates: 1999-01-01 through 1999-01-02.'},
+  {name:'academy_cism_get',description:'CISM headers, verbatim. DailyRecord owner-admitted dates: 1999-01-01 through 1999-01-02.'},
  ]));
  await f.publish();
  const {client,close}=await connect(f.env);
@@ -101,13 +102,13 @@ test('surface tools/list: surface names in order, verbatim descriptions, placeho
   expect(absent).toHaveProperty('surfaceSha256',null);
   await f.publish({surface});
   const tools=(await client.listTools()).tools;
-  expect(tools.map(t=>t.name)).toEqual(['fictional_unrouted_tool','academy_student_resolve','academy_runtime_identity','class2_academy_paper_headers']);
+  expect(tools.map(t=>t.name)).toEqual(['fictional_unrouted_tool','academy_student_get','academy_runtime_identity','academy_cism_get']);
   expect(tools[0]).toEqual({name:'fictional_unrouted_tool',description:'Unrouted first. Dates any date; again any date.',
    inputSchema:{type:'object'},annotations:{destructiveHint:false}});
-  expect(tools[1]).toEqual({name:'academy_student_resolve',title:'Surface resolve title',description:'Resolve one exact student name.',inputSchema:narrowed,
+  expect(tools[1]).toEqual({name:'academy_student_get',title:'Surface student title',description:'Read one exact student name.',inputSchema:narrowed,
    outputSchema:{type:'object',properties:{status:{type:'string'}}},annotations:{readOnlyHint:true,openWorldHint:true}});
   expect(tools[2]).toMatchObject({name:'academy_runtime_identity',description:'Release identity only.',inputSchema:{type:'object',properties:{},additionalProperties:false}});
-  expect(tools[3]).toEqual({name:'class2_academy_paper_headers',description:'Paper2 headers, verbatim. DailyRecord owner-admitted dates: 1999-01-01 through 1999-01-02.',
+  expect(tools[3]).toEqual({name:'academy_cism_get',description:'CISM headers, verbatim. DailyRecord owner-admitted dates: 1999-01-01 through 1999-01-02.',
    inputSchema:{type:'object',properties:{keys:{type:'array',items:{type:'string'}}}}});
   const identity=await client.callTool({name:'academy_runtime_identity',arguments:{}});
   expect(identity.structuredContent).toMatchObject({surfaceSha256:surface.sha256});
@@ -249,12 +250,14 @@ async function rawToolsList(env:Record<string,string>){
  return output.split('\n').find(line=>line.startsWith('{')&&JSON.parse(line).id===2)!+'\n';
 }
 
-test('without a surface, tools/list is byte-identical to the origin/main answer for the same fixture release',async()=>{
+test('without a surface, tools/list is the bridge identity tool then each registry tool with its routing description, in registry order',async()=>{
  const f=await fixtureBase();
  try{
   await f.publish();
-  const raw=await rawToolsList(f.env);
-  if(process.env.ACADEMY_SURFACE_WRITE_GOLDEN==='1')await writeFile(golden,raw,{flag:'wx'});
-  expect(raw).toBe(await readFile(golden,'utf8'));
+  const answer=JSON.parse(await rawToolsList(f.env)) as {result:{tools:unknown[]}};
+  const expected=[runtimeIdentityTool(),...fictionalRegistry.map(r=>({...r.tool,description:academyRoutingDescription(r.tool.name,
+   r.tool.description?.replace(/ ?DailyRecord owner-admitted dates: [^.]+\./,'')??'',r.endpoint)}))];
+  expect(answer.result.tools).toEqual(JSON.parse(JSON.stringify(expected)));
+  expect((answer.result.tools as {name:string}[]).map(t=>t.name)).toEqual(['academy_runtime_identity','academy_student_get','academy_fixture_status','academy_prestudy_get','academy_cism_get','fictional_unrouted_tool']);
  }finally{await rm(f.base,{recursive:true,force:true});}
 },30000);

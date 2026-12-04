@@ -166,27 +166,32 @@ and records `testBuild: true`.
 
 ## 3. The composition entries
 
-The bridge composes the eight consolidated tools of `specs/academy-mcp/tool-surface.md` (`academy_runtime_inspect`,
-`academy_dailyrecord_get`, `academy_dailytest_history`, `academy_paper_inspect`, `academy_item_lookup`,
-`academy_textbook_catalog_get`, `academy_prestudy_get`, `academy_cism_get`); each routes its `view`, `scope`, `include`
-or `includeHeaders` to endpoint tools that stay in the registry as hidden routes. Their registry entries come from the
-checkout's source (`src/consolidated-tools.ts`), without starting an endpoint.
+Since TS-R3 the public `academy_operations` surface is 22 flat tools, each served directly by the `dailyrecord`
+endpoint under its own name (`academy_runtime_identity` is the bridge's own). The bridge has no compositions:
+`compositionEntries()` in `src/consolidated-tools.ts` returns `[]`, and the step below is kept so that the install command
+does not change.
 
 ```sh
 E=$(mktemp -d)
 bun "$M/install/composition_entries.ts" > "$E/entries.json"
 ```
 
-It prints nothing on the terminal; `entries.json` holds a JSON array of eight entries.
+It prints nothing on the terminal; `entries.json` holds `[]`; `--compositions` accepts it and needs no names.
 
 ## 4. The registry and the release's surface
 
 `registry_surface_install.py` refreshes every registry entry of the dailyrecord endpoint from the tools the new
-endpoint lists (`--refresh`; it keeps the consolidated compositions), replaces the composition entries the registry
-holds and adds the others (`--compositions`; an entry whose endpoint is not in `endpoints.json` is refused with
-`composition_endpoint_unknown@<name>`), pins the release's surface `release/surface.json` (the 15 tools, built by
+endpoint lists (`--refresh`), replaces or adds the entries of `--compositions` (none today; an entry whose endpoint is not in `endpoints.json` is refused with
+`composition_endpoint_unknown@<name>`), pins the release's surface `release/surface.json` (the 22 tools, built by
 `bun scripts/build-surface.ts`), writes `--commit` as `sourceCommit` of the generation's `provenance.json`, and activates it.
 `-` adds no tool.
+
+Pruning: the new generation's files drop the retired public tools, the retired hidden route tools, and every registry
+entry of the retired endpoints `paper1`, `paper2` and `saved` (including `class2_` and `saved_` names); `endpoints.json`
+and the pointer's `endpointIdentities` lose those endpoints, and a surface that names a retired tool is refused
+(`surface_names_retired_tool@<names>`). `loop_install.py` prunes the copied registry and endpoints the same way; both carry the 38 names of `retiredToolNames` (`src/consolidated-tools.ts`, which `src/runtime-release.ts` uses too). On a v2 pointer (`academy.mcp-release/2`) the installer copies `server.mjs` into the new generation, pins `releases/<gen>/server.mjs` in `bridge` (matching `src/stable-launcher.ts` and `src/runtime-release.ts`), and keeps non-retired `endpointIdentities` (a v2 pointer without them is refused `pointer_v2_bridge_missing` before anything is staged; a bridge outside the active generation or with a changed hash is refused `pointer_path_outside_base@bridge` or `bridge_hash_mismatch`); a v1 pointer stays v1. Only
+the new generation is written, so `loop_install.py --restore <kept pointer>` brings the previous generation back byte
+for byte. `scripts/test-academy-mcp-install.sh` covers it: it runs the prune functions of both installers on a registry and an `endpoints.json`, and the install and restore of a v1 and a v2 pointer.
 
 ```sh
 python3 -I "$M/install/registry_surface_install.py" "$G" "$M/release/surface.json" dailyrecord - \
@@ -235,9 +240,9 @@ restored <the generation active before step 1>
 tools <N> bytes <B> names_sha <12 hex>
 ```
 
-The restore checks that every file the kept pointer pins lies under `<base>/releases/` and has its SHA-256, then
+The restore checks that every file the kept pointer pins lies under `<base>/releases/` and has its SHA-256 (a v2 pointer's `bridge` too), then
 renames the kept bytes over `release.json` and reads `tools/list` back. Any kept pointer restores the state before its
-step; the one of step 1 restores the state before the release. No generation is deleted.
+step; the one of step 1 restores the state before the release. `memory-bindings.json` is part of that state: `endpoint_install.py` writes `<base>/memory-bindings.json` only with `--activate` (a staging run keeps it as `releases/<generation>/memory-bindings.json`), after checking that an existing file does not differ from the copied `--memory-bindings` option (`memory_bindings_conflict@<path>`, nothing written), and keeps the prior state next to the kept pointer (`memory-bindings.before-<generation>.<base name>.json`, or `.absent`); `loop_install.py --restore <kept pointer>` writes those bytes back or removes the file. No generation is deleted.
 
 ## What the release changes for a caller
 

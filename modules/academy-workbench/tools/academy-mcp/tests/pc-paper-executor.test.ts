@@ -5,11 +5,12 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {PcExecutorError,decodeCp949,processStartTime,type PcExecutorOptions} from '../src/pc-executor.ts';
+import {PcExecutorError,decodeCp949,pcDiagnosticOf,pcOutputDiagnostic,processStartTime,type PcExecutorOptions} from '../src/pc-executor.ts';
+import {readFailureResult} from '../src/read-failure.ts';
 import {PRINT_ITEM_MEMBERS,pcPaperExecutor,pcPaperScripts,pdfInfoText,printItemForPc,studyqInstallRoot,type PcPaperExecutor,type PcPrintInput} from '../src/pc-paper-executor.ts';
 import {PaperPrintPdfService,paperPrintPdfGetSchema,withoutRetiredStudyqRunnerArguments,type PaperPrintBackend} from '../src/paper-print-pdf.ts';
 import {ClinicPaperService} from '../src/clinic-write-tools.ts';
-import {keptTools} from '../src/consolidated-tools.ts';
+import {surfaceTools} from '../src/consolidated-tools.ts';
 import {writeForbiddenTransport} from './network-deny.ts';
 import {STUDENT,TESTING,PAPER,answerItemPrintList,answerPaper,fixtureLms,fixturePort,pageHashes} from './gated-write-fixture-lms.ts';
 import {paperPrintItem,paperPrintSourceForm,resultPrintListForm} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead.ts';
@@ -71,8 +72,8 @@ else if(step==='manager'){
 }else if(step==='collect'){
   process.stdout.write(fs.existsSync(result)?fs.readFileSync(result).toString('base64')+'\r\n':'-\r\n');
 }else if(step==='cleanup'){
-  const named=/\$f=Join-Path \$x '([^']*)'/.exec(script);
-  for(const file of [named?path.join(ex,named[1]):null,result,setInfo,pdfInfo])if(file&&fs.existsSync(file))fs.unlinkSync(file);
+  const named=[...script.matchAll(/\$f=Join-Path \$x '([^']*)'/g)].map(x=>path.join(ex,x[1]));
+  for(const file of [...named,result,setInfo,pdfInfo])if(file&&fs.existsSync(file))fs.unlinkSync(file);
 }else process.exit(9);
 `;
 /** The fake scp: copies between the current directory and `<state>/pc` by the path under the StudyQ folder. */
@@ -215,24 +216,51 @@ describe('the paper executor on the PC',()=>{
 
   test('pc_paper_executor_refuses_bad_results_and_deletes_only_a_qualified_new_pdf',async()=>{
     const named=(over:Record<string,unknown>)=>({result:'ok',pdf_list:[{pdf_type:'score',pdf_file:'20261128000000001.pdf',pri_no:0,page_cnt:4,...over}]});
-    const cases:[Scenario,Record<string,string>,string,string[]][]=[
-      [{result:{...named({}),result:'fail'}},{},'pc_output_invalid',[]],
-      [{result:null},{},'pc_output_invalid',['examset/20261128000000001.pdf']],
-      [{result:'not json'},{},'pc_output_invalid',['examset/20261128000000001.pdf']],
-      [{result:named({page_cnt:0})},{},'pc_output_invalid',[]],
+    // [scenario, PC files before, code, files left on the PC, pcCleanup]. U8 MJ-9: every qualified new PDF a result names is deleted, the several of a failed run too; an entry
+    // that cannot be identified (an unqualified name, one that was already in examset\) is never deleted and makes the cleanup `incomplete`, never `done`.
+    const cases:[Scenario,Record<string,string>,string,string[],'done'|'incomplete'][]=[
+      [{result:{...named({}),result:'fail'}},{},'pc_output_invalid',[],'done'],
+      [{result:null},{},'pc_output_invalid',['examset/20261128000000001.pdf'],'done'],
+      [{result:'not json'},{},'pc_output_invalid',['examset/20261128000000001.pdf'],'done'],
+      [{result:named({page_cnt:0})},{},'pc_output_invalid',[],'done'],
       [{result:{result:'ok',pdf_list:[named({}).pdf_list[0],named({pdf_file:'20261128000000002.pdf'}).pdf_list[0]]},
-        made:[{name:'20261128000000001.pdf',content:HARU},{name:'20261128000000002.pdf',content:HARU}]},{},'pc_output_invalid',['examset/20261128000000001.pdf','examset/20261128000000002.pdf']],
-      [{result:named({pdf_file:'..\\x.pdf'})},{},'pc_output_invalid',['examset/20261128000000001.pdf']],
-      [{result:named({pdf_file:'20200101000000000.pdf'}),made:[]},{'examset/20200101000000000.pdf':HARU},'pc_output_invalid',['examset/20200101000000000.pdf']],
-      [{made:[{name:'20261128000000001.pdf',content:'%PDF-1.3\n<< /Producer (Other) >>'}]},{},'pc_output_invalid',[]],
-      [{made:[{name:'20261128000000001.pdf',content:'not a pdf'}]},{},'pc_output_invalid',[]],
+        made:[{name:'20261128000000001.pdf',content:HARU},{name:'20261128000000002.pdf',content:HARU}]},{},'pc_output_invalid',[],'done'],
+      [{result:named({pdf_file:'..\\x.pdf'})},{},'pc_output_invalid',['examset/20261128000000001.pdf'],'incomplete'],
+      [{result:named({pdf_file:'20200101000000000.pdf'}),made:[]},{'examset/20200101000000000.pdf':HARU},'pc_output_invalid',['examset/20200101000000000.pdf'],'incomplete'],
+      [{made:[{name:'20261128000000001.pdf',content:'%PDF-1.3\n<< /Producer (Other) >>'}]},{},'pc_output_invalid',[],'done'],
+      [{made:[{name:'20261128000000001.pdf',content:'not a pdf'}]},{},'pc_output_invalid',[],'done'],
     ];
-    for(const [scenario,pcFiles,want,left] of cases){
+    for(const [scenario,pcFiles,want,left,cleanup] of cases){
       const f=await fixture(scenario,pcFiles);
-      expect({scenario,out:await code(print(f))}).toEqual({scenario,out:{code:want,pcCleanup:'done'}});
+      expect({scenario,out:await code(print(f))}).toEqual({scenario,out:{code:want,pcCleanup:cleanup}});
       expect({scenario,files:await f.files()}).toEqual({scenario,files:[...left,...NATIVE_CACHE].sort()});
       expect(existsSync(resolve(f.out,'p.pdf'))).toBe(false);
     }
+  });
+
+  test('u8_mj9_a_failed_run_with_several_new_pdfs_deletes_all_of_them_and_an_unidentified_entry_or_a_failed_deletion_is_incomplete',async()=>{
+    const entry=(file:string)=>({pdf_type:'score',pdf_file:file,pri_no:0,page_cnt:2});
+    const two=(extra:Record<string,unknown>[]=[])=>({result:'ok',pdf_list:[entry('20261128000000001.pdf'),entry('20261128000000002.pdf'),...extra]});
+    const made=[{name:'20261128000000001.pdf',content:HARU},{name:'20261128000000002.pdf',content:HARU}];
+    // pdf_list.length > 1: namedPdf() is null, the run fails as pc_output_invalid with pc_pdf_not_named; both new PDFs are deleted and the cleanup is done.
+    const f=await fixture({result:two(),made});
+    const failure=await print(f).catch(e=>e) as PcExecutorError;
+    expect({code:failure.message,cleanup:failure.pcCleanup,detail:failure.diagnostic?.detailCode}).toEqual({code:'pc_output_invalid',cleanup:'done',detail:'pc_pdf_not_named'});
+    expect(await f.files()).toEqual([...NATIVE_CACHE].sort());
+    const deleted=(await f.log()).filter(e=>e.step==='cleanup');
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0].script).toContain("Join-Path $x '20261128000000001.pdf'");expect(deleted[0].script).toContain("Join-Path $x '20261128000000002.pdf'");
+    // A PDF that was already in examset\ is never deleted, and an entry that does not qualify cannot be identified: the others go, the cleanup is incomplete.
+    const g=await fixture({result:two([entry('20200101000000000.pdf'),entry('..\\evil.pdf')]),made},{'examset/20200101000000000.pdf':HARU});
+    expect(await code(print(g))).toEqual({code:'pc_output_invalid',pcCleanup:'incomplete'});
+    expect(await g.files()).toEqual(['examset/20200101000000000.pdf',...NATIVE_CACHE].sort());
+    // A deletion that fails is incomplete (the fake PC exits 1 on the cleanup step).
+    const h=await fixture({result:two(),made,sshFail:{cleanup:{code:1,stderr:'Remove-Item : denied'}}});
+    expect(await code(print(h))).toEqual({code:'pc_output_invalid',pcCleanup:'incomplete'});
+    // The script of the cleanup refuses a name that does not qualify and takes none, one or several.
+    expect(pcPaperScripts.cleanup(null)).not.toContain('$f=Join-Path $x');
+    expect(()=>pcPaperScripts.cleanup(['20261128000000001.pdf','x'])).toThrow('pc_executor_failed');
+    expect(pcPaperScripts.cleanup('20261128000000003.pdf')).toContain("Join-Path $x '20261128000000003.pdf'");
   });
 
   test('pc_paper_executor_maker_timeout_deletes_only_the_pdf_the_result_names',async()=>{
@@ -402,9 +430,11 @@ describe('the print items and academy_paper_print_pdf_get',()=>{
     expect(bad({source:'paper',paperNo:'6724110'})).toBe(true);
     expect(bad({source:'paper',paperNo:'6724110',printCase:'student_paper',outputPath:'a.pdf'})).toBe(true);
     expect(bad({source:'result',testingNo:TESTING,studentKey:STUDENT})).toBe(true);
-    for(const value of [{source:'paper'},{source:'paper',paperNo:'6724110',testingNo:TESTING},{source:'result',testingNo:TESTING},
-      {source:'result',testingNo:TESTING,studentKey:STUDENT,paperNo:'1'},{source:'paper',paperNo:'1000000000'},{source:'paper',paperNo:'1',printCase:'custom_paper'},
-      {paperNo:'1'},{mode:'exam',paperNo:'1'},{source:'paper',paperNo:'1',paperKeys:['1']},{source:'paper',paperNo:'1',selType:'obj'},
+    // U5 (PC-R1): the mode is inferred from the members; `source` is optional and ignored, a member of the other mode is ignored.
+    expect(paperPrintPdfGetSchema.parse({paperNo:'6724110'})).toMatchObject({source:'paper'});
+    expect(paperPrintPdfGetSchema.parse({testingNo:TESTING,studentKey:STUDENT,paperNo:'1'})).toMatchObject({source:'result'});
+    for(const value of [{source:'paper'},{paperNo:'6724110',testingNo:TESTING},{source:'result',testingNo:TESTING},{paperNo:'1000000000'},{paperNo:'1',printCase:'custom_paper'},
+      {mode:'exam',paperNo:'1'},{source:'paper',paperNo:'1',paperKeys:['1']},{source:'paper',paperNo:'1',selType:'obj'},
       {source:'paper',paperNo:'1',includeAnswers:true},{source:'paper',paperNo:'1',includeExplain:true}])expect({value,ok:bad(value)}).toEqual({value,ok:false});
   });
 
@@ -414,10 +444,10 @@ describe('the print items and academy_paper_print_pdf_get',()=>{
   });
 
   test('pc_paper_tool_surface_is_not_larger_than_before',()=>{
-    const tool=keptTools.find(t=>t.name==='academy_paper_print_pdf_get')!;
-    expect(Buffer.byteLength(JSON.stringify(tool),'utf8')).toBeLessThanOrEqual(795);
-    expect(Object.keys((tool.inputSchema as any).properties)).toEqual(['source','paperNo','printCase','testingNo','studentKey','outputPath']);
-    const save=keptTools.find(t=>t.name==='academy_clinic_paper_save')!;
+    const tool=surfaceTools.find(t=>t.name==='academy_paper_print_pdf_get')!;
+    expect(Buffer.byteLength(JSON.stringify(tool),'utf8')).toBeLessThanOrEqual(900);
+    expect(Object.keys((tool.inputSchema as any).properties)).toEqual(['paperNo','printCase','testingNo','studentKey','studentName','outputPath']);
+    const save=surfaceTools.find(t=>t.name==='academy_clinic_paper_save')!;
     expect((save.inputSchema as any).properties.printPdf).toEqual({type:'boolean'});
   });
 
@@ -619,5 +649,61 @@ describe('the privacy check I6',()=>{
     const text=readFileSync(resolve(repo,'check'),'utf8');
     expect(text).toContain('i6_scan specs modules/academy-workbench/tools/academy-mcp/src apps/academy/dc-gang-a/src');
     expect(text).not.toMatch(/studyq-linux|PYMUPDF/);
+  });
+});
+
+// ---- U7b C: every pc_output_invalid names the check that failed, and the module that ran it ---------------------
+describe('U7b C: pc_output_invalid carries a detail code, structural metadata and the locator of the paper executor',()=>{
+  const named=(over:Record<string,unknown>={},resultWord='ok')=>({result:resultWord,pdf_list:[{pdf_type:'similar',pdf_file:'20261128000000001.pdf',pri_no:0,page_cnt:4,...over}]});
+  const caught=async(promise:Promise<unknown>)=>{try{await promise;return null;}catch(error){return error as PcExecutorError;}};
+  const cases:[string,Scenario,Record<string,string>,string,Record<string,unknown>][]=[
+    ['result not ok',{result:named({},'fail')},{},'pc_result_not_ok',{resultStatus:'fail',pdfListCount:1,pdfTypes:['similar']}],
+    ['no result file',{result:null},{},'pc_result_not_ok',{resultStatus:'absent',pdfListCount:null,pdfTypes:[]}],
+    ['two pdf entries (exam and answer)',{result:{result:'ok',pdf_list:[named().pdf_list[0],named({pdf_type:'answer',pdf_file:'20261128000000002.pdf'}).pdf_list[0]]},
+      made:[{name:'20261128000000001.pdf',content:HARU},{name:'20261128000000002.pdf',content:HARU}]},{},'pc_pdf_not_named',{resultStatus:'ok',pdfListCount:2,pdfTypes:['similar','answer']}],
+    ['no pdf entry',{result:{result:'ok',pdf_list:[]}},{},'pc_pdf_not_named',{resultStatus:'ok',pdfListCount:0,pdfTypes:[]}],
+    ['a name of another form',{result:named({pdf_file:'x.pdf'})},{},'pc_pdf_not_named',{resultStatus:'ok',pdfListCount:1,pdfTypes:['similar']}],
+    ['a name listed before the run',{result:named({pdf_file:'20200101000000000.pdf'}),made:[]},{'examset/20200101000000000.pdf':HARU},'pc_pdf_not_named',{resultStatus:'ok',pdfListCount:1,pdfTypes:['similar']}],
+    ['page count 0',{result:named({page_cnt:0})},{},'pc_page_count_invalid',{resultStatus:'ok',pdfListCount:1,pdfTypes:['similar']}],
+    ['page count text',{result:named({page_cnt:'4'})},{},'pc_page_count_invalid',{resultStatus:'ok',pdfListCount:1,pdfTypes:['similar']}],
+    ['another producer',{made:[{name:'20261128000000001.pdf',content:'%PDF-1.3\n<< /Producer (Other) >>'}]},{},'pc_pdf_header_or_producer_invalid',{resultStatus:'ok',pdfListCount:1,pdfTypes:['score']}],
+    ['not a pdf',{made:[{name:'20261128000000001.pdf',content:'not a pdf'}]},{},'pc_pdf_header_or_producer_invalid',{resultStatus:'ok',pdfListCount:1,pdfTypes:['score']}],
+  ];
+  test('u7b_c_each_failing_check_names_its_detail_code_and_only_structural_metadata',async()=>{
+    for(const [label,scenario,pcFiles,detailCode,meta] of cases){
+      const f=await fixture(scenario,pcFiles);
+      const error=await caught(print(f));
+      expect({label,message:error?.message}).toEqual({label,message:'pc_output_invalid'});
+      expect({label,diagnostic:error!.diagnostic as unknown}).toEqual({label,diagnostic:{detailCode,...meta} as unknown});
+      expect({label,locator:error!.evidenceLocator}).toEqual({label,locator:'src/pc-paper-executor.ts:render'});
+      // The answer of a tool: the failure of the read-failure catalog names the paper executor, not the report executor.
+      const answer:any={...readFailureResult(error,'paper_print_unqualified_no_automatic_retry'),...pcDiagnosticOf(error)};
+      expect({label,reasonCode:answer.reasonCode,locator:answer.failure.evidenceLocator,category:answer.failure.category}).toEqual({label,reasonCode:'pc_output_invalid',locator:'src/pc-paper-executor.ts:render',category:'contract_drift'});
+      expect(answer.pcDiagnostic).toEqual(error!.diagnostic);
+    }
+  });
+  test('u7b_c_the_size_check_has_its_own_detail_code_and_a_diagnostic_never_holds_a_name_or_a_value',()=>{
+    const drift=pcOutputDiagnostic('pc_pdf_size_exceeded',{result:'ok',pdf_list:[{pdf_type:'test',pdf_file:'20261128000000001.pdf',pri_no:770011,page_cnt:4},'x',null,{pdf_type:'Invented Student 가'}]});
+    expect(drift).toEqual({detailCode:'pc_pdf_size_exceeded',resultStatus:'ok',pdfListCount:4,pdfTypes:['test','non_object','non_object','string']});
+    const text=JSON.stringify(pcOutputDiagnostic('pc_result_not_ok',{result:'Invented Student 가 with spaces and a very long word '.repeat(4),pdf_list:[]}));
+    expect(text).not.toContain('Invented');expect(JSON.parse(text).resultStatus).toBe('string');
+    expect(JSON.stringify(drift)).not.toMatch(/2026112800|770011/);
+  });
+  test('u7b_c_a_failed_clinic_print_names_the_check_the_locator_and_the_member_names_of_the_save',async()=>{
+    const h=await clinicHarness(async()=>{throw new PcExecutorError('pc_output_invalid','done',pcOutputDiagnostic('pc_pdf_not_named',{result:'ok',pdf_list:[]}),'src/pc-paper-executor.ts:render');});
+    try{
+      h.lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:[{examset_key:99,pri_no:Number(STUDENT),exam_list:[{exam_no:1}]}]});
+      const out:any=await h.service.save(h.approve({printPdf:true}));
+      expect(out).toMatchObject({status:'saved',paperKeys:[],printListKeys:['exam_list','examset_key','pri_no'],
+        pdf:{status:'unavailable',reasonCode:'pc_output_invalid',pdfs:[],pcDiagnostic:{detailCode:'pc_pdf_not_named',resultStatus:'ok',pdfListCount:0,pdfTypes:[]},
+          failure:{category:'contract_drift',evidenceLocator:'src/pc-paper-executor.ts:render'}}});
+      expect(JSON.stringify(out)).not.toContain('99,');
+    }finally{await h.cleanup();}
+  });
+  test('u7b_c_the_service_answer_keeps_the_diagnostic_of_the_failing_item',async()=>{
+    const error=new PcExecutorError('pc_output_invalid','done',pcOutputDiagnostic('pc_page_count_invalid',{result:'ok',pdf_list:[{pdf_type:'similar'}]}),'src/pc-paper-executor.ts:render');
+    const f=await serviceFixture('diag',{},{1:error});
+    const out:any=await f.service.printClinicList([scoreItem()],PAPER);
+    expect(out).toMatchObject({status:'unavailable',reasonCode:'pc_output_invalid',pcCleanup:'done',pcDiagnostic:{detailCode:'pc_page_count_invalid',pdfTypes:['similar']},failure:{evidenceLocator:'src/pc-paper-executor.ts:render'}});
   });
 });

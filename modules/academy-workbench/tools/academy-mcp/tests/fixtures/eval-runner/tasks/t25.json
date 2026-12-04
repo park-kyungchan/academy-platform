@@ -1,0 +1,25 @@
+{
+ "id": "t25",
+ "pattern": "handover_history",
+ "turns": [
+  {
+   "text": "Invented prompt t25: Invented Student"
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_student_get",
+   "arguments": {
+    "studentName": "Invented Student",
+    "includeUnits": true
+   }
+  }
+ ],
+ "edu": [],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t25 pass \"$@\"",
+  "check"
+ ]
+}

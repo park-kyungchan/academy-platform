@@ -2,9 +2,11 @@ import {test,expect} from 'bun:test';
 import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
+import {z} from 'zod';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import {publicReadFailure,publicFailureFromData,AcademyReadFailure} from '../src/read-failure.ts';
+import {inputIssues} from '../src/tool-audit.ts';
 import {UpstreamToolFailure} from '../src/upstream-failure.ts';
 test('safe failure causes preserve HTTP stage without arbitrary upstream values',()=>{
  const cause=Object.assign(Error('source_http_failed'),{httpStatus:503,sourceOperation:'login_document',body:'PRIVATE_BODY'});
@@ -28,7 +30,7 @@ test('audited SDK validates before execution, preserves safe failures and uncert
   await client.connect(transport);
   const tools=(await client.listTools()).tools;expect(tools[0].inputSchema.required).toContain('value');
   const invalid=await client.callTool({name:'fictional_read',arguments:{value:'PRIVATE_VALUE',PRIVATE_KEY:'PRIVATE_VALUE'}});
-  expect(invalid.structuredContent).toMatchObject({status:'blocked',code:'tool_input_invalid',academyWrites:0});
+  expect(invalid.structuredContent).toMatchObject({status:'blocked',code:'tool_input_invalid',academyWrites:0,failure:{causeClass:'invalid_input',checked:['input_schema']}});
   expect((invalid.structuredContent as any).issues.some((i:{path:unknown[]})=>i.path.join('.')==='value')).toBe(true);
   expect(await Bun.file(events).exists()).toBe(false);expect(JSON.stringify(invalid)).not.toContain('PRIVATE');
   for(const [mode,code] of [['known','prestudy_search_form_drift'],['private','tool_handler_failed'],['auth','source_authentication_failed'],['valid',undefined]]){
@@ -49,4 +51,9 @@ test('release inventory cannot advertise CISM or any other absent upstream tool'
  const registry=[{endpoint:'dailyrecord',upstreamName:'academy_dailyrecord_review'},{endpoint:'dailyrecord',upstreamName:'academy_cism_weekly_get'}];
  expect(()=>verifyEndpointInventory('dailyrecord',registry,[{name:'academy_dailyrecord_review'}])).toThrow(EndpointInventoryMismatch);
  expect(verifyEndpointInventory('dailyrecord',registry,[{name:'academy_dailyrecord_review'},{name:'academy_cism_weekly_get'}])).toMatchObject({expectedTools:2,listedTools:2});
+});
+test('tool_surface_r5_numeric_array_index_preserved keeps integer array indices in validation paths',()=>{
+ const schema=z.object({dates:z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)),items:z.array(z.object({key:z.string()}))});
+ const issues=inputIssues(schema,{dates:['bad-date'],items:[{key:'ok'},{key:123}]});
+ expect(issues.map(i=>i.path)).toEqual([['dates',0],['items',1,'key']]);
 });

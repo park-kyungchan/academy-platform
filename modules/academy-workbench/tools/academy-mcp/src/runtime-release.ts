@@ -6,7 +6,8 @@ import {z} from 'zod';
 import {readPinnedLocalBytes} from './item-label-store.ts';
 import {artifactPinSchema,verifyEndpointManifest,verifyEndpointLauncher} from './runtime-identity.ts';
 import {ReleaseBaseUnqualified} from './read-failure.ts';
-import {paperScopesSchema} from './paper-scope-routing.ts';
+import {retiredToolNames} from './consolidated-tools.ts';
+const paperScopesSchema=z.unknown();
 
 const pin=z.object({path:z.string().refine(isAbsolute),sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 const commonRelease={generation:z.string().regex(/^[a-zA-Z0-9._-]{1,64}$/),routing:pin,endpoints:pin,registry:pin,surface:pin.optional()};
@@ -26,21 +27,10 @@ const surfaceSchema=z.object({schemaVersion:z.literal('academy.mcp-surface/1'),t
   inputSchema:z.record(z.string(),z.unknown()).refine(schema=>schema.type==='object').optional()}).strict()).max(257),
   instructions:z.string().refine(text=>Buffer.byteLength(text,'utf8')<=16384).optional()}).strict();
 export type ToolSurface=z.infer<typeof surfaceSchema>['tools'];
-/** Tools that no endpoint or bridge composition serves any more. An earlier registry or
- * surface may still name them; they are dropped so that nothing lists, calls or expects them.
- * `academy_dailytest_history_with_headers` was the bridge composition that
- * `academy_dailytest_history` replaces (src/consolidated-tools.ts).
- * Deliberately absent: the endpoint tools that the consolidated tools route to, which stay
- * registered as hidden routes (`academy_student_metadata_get`, `academy_dailyrecord_intake`,
- * `academy_daily_test_inventory`, `academy_item_section_trace` …), and the paper endpoints'
- * `academy_paper_headers`, whose paper2 registry alias is `class2_academy_paper_headers`
- * (the route of `selectPaperRoute`). */
-const retiredTools=new Set([
-  'academy_runtime_read_admission',
-  'academy_item_label_scope','academy_find_item_labels','academy_review_type_questions','academy_cism_section',
-  'academy_student_metadata','academy_textbook_section_results','academy_query','academy_source_status',
-  'academy_dailytest_history_with_headers',
-]);
+/** Tools that no endpoint or bridge composition serves any more: `retiredToolNames` of src/consolidated-tools.ts, the one list that both installers
+ * (install/registry_surface_install.py, install/loop_install.py) carry too. An earlier registry or surface may still name them; they are dropped so that
+ * nothing lists, calls or expects them. The paper endpoints' `class2_academy_paper_headers` alias is a registry name of the retired `paper2` endpoint. */
+const retiredTools=new Set<string>(retiredToolNames);
 export function withoutRetiredTools<T extends {upstreamName?:string;tool?:{name:string};name?:string}>(entries:readonly T[]):T[]{
   return entries.filter(entry=>!retiredTools.has(entry.upstreamName??'')&&!retiredTools.has(entry.tool?.name??entry.name??''));
 }

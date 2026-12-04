@@ -1,0 +1,99 @@
+import {describe,expect,test} from 'bun:test';
+import {resolve} from 'node:path';
+import {NativeDailyRecordBackend,runInSessionMode,type OwnerSessionBinding} from '../src/native-dailyrecord-backend.ts';
+
+// specs/academy-mcp/direct-reads.md DR-R5 at the backend: reads and reviews reuse the owner session cache (one bounded re-auth when a
+// cached session is stale); a `*_save` call always logs in fresh, never reads the cache and never retries. Invented values only.
+class StaleSessionError extends Error {}
+const principal={teacherKey:'99001',collegeKey:'88001'};
+const admission={teacherId:'99001',teacherLabel:'Invented Teacher',date:'2040-01-04',students:[{studentId:'9101',displayName:'Invented Student'}],sourceBundleSha256:'b'.repeat(64)};
+function world(options:{cached?:boolean;staleOnce?:boolean;alwaysStale?:boolean}={}){
+ const log:string[]=[];
+ let stored=options.cached?{jsessionId:'CACHED'}:null,hydrated=false,failures=options.staleOnce?1:0;
+ const cache:OwnerSessionBinding['cache']={read:()=>{log.push('cache.read');return stored;},write:(_p,id)=>{log.push('cache.write:'+id);stored={jsessionId:id};},touch:()=>{log.push('cache.touch');},clear:()=>{log.push('cache.clear');stored=null;}};
+ const client={
+  authenticate:async()=>{log.push('authenticate');hydrated=true;},
+  hydrateSession:(c:{jsessionId:string})=>{log.push('hydrate:'+c.jsessionId);hydrated=true;},
+  exportSessionCookie:()=>({jsessionId:'FRESH',path:'/'}),
+  close:()=>{log.push('close');hydrated=false;},
+  applyCismField:async()=>{log.push('applyCismField');throw new StaleSessionError('direct_stale_session');},
+  writeExamGet:async()=>{log.push('writeExamGet');throw new StaleSessionError('direct_stale_session');},
+  postTestpageSelectEx:async()=>{log.push('postTestpageSelectEx');throw new StaleSessionError('direct_stale_session');},
+  callDirectServlet:async()=>{
+   log.push('call');
+   if(options.alwaysStale||(failures>0&&log.includes('hydrate:CACHED'))){failures--;throw new StaleSessionError('direct_stale_session');}
+   if(!hydrated)throw new Error('not_authenticated');
+   return {result:'OK'};
+  },
+ };
+ const backend=new NativeDailyRecordBackend(client as never,admission,()=>({username:'invented',password:'invented'}),null,null,null,null,null,{cache,principal});
+ // Every tool call of the server runs in a session mode (`runInSessionMode`); the replay after a re-login is for `read` only (U8 MJ-1).
+ const call=(mode:'read'|'write'='read')=>runInSessionMode(mode,()=>backend.entityPorts().entity.reader.callDirectServlet({servletPath:'/servlet/controller.first.RegAppCommandServlet',nameParam:'reqCmd',name:'getStudentList'}));
+ return {log,call,backend,client};
+}
+describe('owner session reuse in the native backend (DR-R5)',()=>{
+ test('direct_reads_dr5_warm_session_skips_login',async()=>{
+  const w=world({cached:true});
+  expect(await w.call()).toEqual({result:'OK'});
+  expect(w.log).toEqual(['cache.read','hydrate:CACHED','cache.touch','call']);
+ });
+ test('direct_reads_dr5_cold_cache_logs_in_once_and_stores_the_session',async()=>{
+  const w=world();
+  await w.call();await w.call();
+  expect(w.log.filter(x=>x==='authenticate')).toHaveLength(1);
+  expect(w.log).toContain('cache.write:FRESH');
+ });
+ test('direct_reads_dr5_stale_cached_session_reauths_once_and_retries_the_read_once',async()=>{
+  const w=world({cached:true,staleOnce:true});
+  expect(await w.call()).toEqual({result:'OK'});
+  expect(w.log.filter(x=>x==='authenticate')).toHaveLength(1);
+  expect(w.log.filter(x=>x==='call')).toHaveLength(2);
+  expect(w.log.indexOf('cache.clear')).toBeLessThan(w.log.indexOf('authenticate'));
+  expect(w.log).toContain('cache.write:FRESH');
+ });
+ test('direct_reads_dr5_a_second_stale_answer_fails_closed_with_one_reauth_only',async()=>{
+  const w=world({cached:true,alwaysStale:true});
+  await expect(w.call()).rejects.toThrow();
+  expect(w.log.filter(x=>x==='authenticate')).toHaveLength(1);
+  expect(w.log.filter(x=>x==='call')).toHaveLength(2);
+ });
+ test('u8_mj1_a_write_method_and_a_call_outside_read_mode_are_never_replayed_after_the_relogin',async()=>{
+  // The proxy of the source port: the stale answer of a write method, or of any call that is not in `read` mode, is the answer; no second request, no re-login.
+  for(const [label,run] of [
+    ['writeExamGet in read mode',(w:ReturnType<typeof world>)=>runInSessionMode('read',()=>(w.backend as never as {client:Record<string,()=>Promise<unknown>>}).client.writeExamGet!())],
+    ['applyCismField in read mode',(w:ReturnType<typeof world>)=>runInSessionMode('read',()=>(w.backend as never as {client:Record<string,()=>Promise<unknown>>}).client.applyCismField!())],
+  ] as const){
+    const w=world({cached:true});
+    await w.call();   // hydrates the cached session
+    const before=w.log.length;
+    await expect(run(w)).rejects.toThrow();
+    expect({label,calls:w.log.slice(before).filter(x=>x==='writeExamGet'||x==='applyCismField').length,authenticates:w.log.slice(before).filter(x=>x==='authenticate').length}).toEqual({label,calls:1,authenticates:0});
+  }
+  // A read call outside any mode (not in a tool call) is not replayed either.
+  const w=world({cached:true,staleOnce:true});
+  const reader=w.backend.entityPorts().entity.reader;
+  await expect(reader.callDirectServlet({servletPath:'/servlet/controller.first.RegAppCommandServlet',nameParam:'reqCmd',name:'getStudentList'})).rejects.toThrow();
+  expect(w.log.filter(x=>x==='call')).toHaveLength(1);expect(w.log.filter(x=>x==='authenticate')).toHaveLength(0);
+ });
+ test('direct_reads_dr5_writes_always_fresh_auth_never_cache_never_retry',async()=>{
+  const w=world({cached:true,alwaysStale:true});
+  await expect(w.call('write')).rejects.toThrow();
+  expect(w.log).not.toContain('cache.read');
+  expect(w.log.some(x=>x.startsWith('hydrate'))).toBe(false);
+  expect(w.log.filter(x=>x==='authenticate')).toHaveLength(1);
+  expect(w.log.filter(x=>x==='call')).toHaveLength(1);
+ });
+});
+
+// U5 (PC-R2 and DR-R5): the pinned client bundle of the owner endpoint (`nativeDailyRecordConfiguration` imports `AcademyHttpClient` and
+// `OwnerSessionCache` from it, and takes the one `from "jsdom"` of it) is built from academyHttpClient.ts with jsdom external.
+describe('the pinned client bundle',()=>{
+  test('native_session_cache_bundle_build_exports_owner_session_cache_and_one_jsdom_import',async()=>{
+    const built=await Bun.build({entrypoints:[resolve(import.meta.dir,'../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts')],target:'bun',external:['jsdom']});
+    expect(built.success).toBe(true);
+    const source=await built.outputs[0]!.text();
+    expect(source.split('from "jsdom"').length).toBe(2);
+    const exported=/export\s*\{([^}]*)\}/.exec(source)?.[1]??'';
+    for(const name of ['AcademyHttpClient','OwnerSessionCache'])expect(exported).toMatch(new RegExp('(^|[\\s,])(\\w+ as )?'+name+'([\\s,]|$)'));
+  });
+});

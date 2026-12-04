@@ -7,13 +7,24 @@ import {publicReadFailure,publicFailureFromData} from './read-failure.ts';
 import {toolResult,withToolMeta} from './tool-result.ts';
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)??'null').digest('hex');
 const statuses=new Set(['observed','resolved','configured','ready_for_review','prepared','reviewed','saved','persisted','partially_persisted','held','unavailable','failed','blocked','interview_required','settled','partial','page','refused','available','plan_only','unverified','consistent_caller_reported','ready']);
+function issuePathPart(p:PropertyKey,keys:ReadonlySet<string>):string|number{
+ if(typeof p==='number'&&Number.isInteger(p)&&p>=0&&p<=100000)return p;
+ if(typeof p==='string'){
+  if(keys.has(p))return p;
+  if(/^(?:0|[1-9][0-9]{0,5})$/.test(p)){
+   const index=Number(p);
+   if(index>=0&&index<=100000)return index;
+  }
+ }
+ return 'unknown_key';
+}
 /** Paths contain only declared schema keys and bounded numeric indices, never caller property names. A custom issue also names its refusal `code` when the schema's own message is one (a snake_case code, never caller text). */
 export function inputIssues(schema:z.ZodType,input:unknown){
  const parsed=schema.safeParse(input);if(parsed.success)return [];
  const keys=new Set<string>();
  const visit=(value:any)=>{if(!value||typeof value!=='object')return;for(const [k,v] of Object.entries(value)){if(k==='properties'&&v&&typeof v==='object')Object.keys(v).forEach(k=>keys.add(k));visit(v);}};
  visit(z.toJSONSchema(schema,{io:'input',unrepresentable:'any'}));
- return parsed.error.issues.slice(0,16).map(i=>({kind:i.code,...(i.code==='custom'&&/^[a-z][a-z0-9_]{0,95}$/.test(i.message)?{code:i.message}:{}),path:i.path.slice(0,12).map(p=>typeof p==='number'&&p>=0&&p<=100000?p:typeof p==='string'&&keys.has(p)?p:'unknown_key')}));
+ return parsed.error.issues.slice(0,16).map(i=>({kind:i.code,...(i.code==='custom'&&/^[a-z][a-z0-9_]{0,95}$/.test(i.message)?{code:i.message}:{}),path:i.path.slice(0,12).map(p=>issuePathPart(p,keys))}));
 }
 /** Install before registering tools. Public SDK hooks only; no private dispatch-table access.
  * Preflight returns safe input diagnostics before SDK converts validation to opaque text.
@@ -50,8 +61,8 @@ export function installToolAudit(server:McpServer,options:{root?:string;endpoint
    try{
     persist('accepted',{observedAt:new Date().toISOString()});
     const issues=schema&&typeof schema.safeParse==='function'?inputIssues(schema,request.params.arguments??{}):[];
-    if(!schema)result=toolResult({status:'blocked',code:'tool_not_registered',failure:{category:'endpoint_absence',code:'tool_not_registered',evidenceLocator:'src/tool-audit.ts:dispatch'},academyWrites:0,parentSends:0,automaticRetryAllowed:false});
-    else if(issues.length)result=toolResult({status:'blocked',code:'tool_input_invalid',failure:{category:'input_validation',code:'tool_input_invalid',evidenceLocator:'src/tool-audit.ts:inputIssues'},issues,academyWrites:0,parentSends:0,automaticRetryAllowed:false});
+    if(!schema)result=toolResult({status:'blocked',code:'tool_not_registered',failure:{category:'endpoint_absence',causeClass:'system_error',code:'tool_not_registered',evidenceLocator:'src/tool-audit.ts:dispatch',checked:['registered_tool_schemas'],nextAction:'Use a registered tool from tools/list.',automaticRetryAllowed:false},academyWrites:0,parentSends:0,automaticRetryAllowed:false});
+    else if(issues.length)result=toolResult({status:'blocked',code:'tool_input_invalid',failure:{category:'input_validation',causeClass:'invalid_input',code:'tool_input_invalid',evidenceLocator:'src/tool-audit.ts:inputIssues',checked:['input_schema'],nextAction:'Fix the invalid input fields listed in issues and retry.',automaticRetryAllowed:false},issues,academyWrites:0,parentSends:0,automaticRetryAllowed:false});
     else{
      phase='handler';invoked=true;result=await handler(request,ctx);
      if(result?.isError&&!options.preserveResult){

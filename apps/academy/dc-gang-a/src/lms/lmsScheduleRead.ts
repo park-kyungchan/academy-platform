@@ -595,3 +595,34 @@ export function parseLmsSchedule(input: LmsScheduleInput, html: string, parse: P
   if (input.view === 'attendance') return parseAttendance(html, parse, teacherKey, {month: requestedMonth(input), ...(input.date || input.period ? {range: input.period ?? {from: input.date!, through: input.date!}} : {})});
   return input.view === 'study_schedule' ? parseStudySchedule(html, parse, teacherKey, !hasAllStudyScheduleFilters(input)) : parseCourseStudyManager(html, parse, teacherKey);
 }
+
+// ---- U3b: flat attendance windows (F12) --------------------------------------------------------------------------
+/** The set of `AttendanceServlet` `Main` requests that cover one flat attendance input: no `groupKey` trap, a window over a month end is read as
+ * one GET per month (a window is at most 31 days, so at most two) and each page is cut back to the window by its parser. */
+export interface AttendanceWindow {month: string | null; range?: {from: string; through: string}; request: LmsScheduleRequest}
+export function attendanceWindows(input: {from?: string; through?: string; groupKey?: string; studentKey?: string}): AttendanceWindow[] {
+  const {from, through, groupKey, studentKey} = input;
+  const base = {view: 'attendance' as const, ...(groupKey !== undefined ? {groupKey} : {}), ...(studentKey !== undefined ? {studentKey} : {})};
+  if (groupKey !== undefined && !LMS_DIRECT_KEY.test(groupKey)) throw Error('tool_input_invalid');
+  if (studentKey !== undefined && !LMS_DIRECT_KEY.test(studentKey)) throw Error('tool_input_invalid');
+  if (from === undefined && through === undefined) return [{month: null, request: lmsScheduleRequest(base)}];
+  if (from === undefined || through === undefined || !isCalendarDate(from) || !isCalendarDate(through)) throw Error('tool_input_invalid');
+  const span = dayNumber(through) - dayNumber(from) + 1;
+  if (span < 1 || span > MAX_LMS_PERIOD_DAYS) throw Error('tool_input_invalid');
+  const out: AttendanceWindow[] = [];
+  if (from.slice(0, 7) === through.slice(0, 7)) {
+    out.push({month: from.slice(0, 7), range: {from, through}, request: lmsScheduleRequest({...base, period: {from, through}})});
+  } else {
+    const endOfFirst = new Date(Date.UTC(Number(from.slice(0, 4)), Number(from.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    const startOfSecond = new Date(Date.UTC(Number(through.slice(0, 4)), Number(through.slice(5, 7)) - 1, 1)).toISOString().slice(0, 10);
+    out.push({month: from.slice(0, 7), range: {from, through: endOfFirst}, request: lmsScheduleRequest({...base, period: {from, through: endOfFirst}})});
+    out.push({month: through.slice(0, 7), range: {from: startOfSecond, through}, request: lmsScheduleRequest({...base, period: {from: startOfSecond, through}})});
+  }
+  return out;
+}
+/** The HTML routes of the old multiplexer that the rebuilt entity tools retire (LR-R1): their reads moved to direct servlets. */
+export const RETIRED_LMS_HTML_ROUTES = Object.freeze([
+  {path: COURSE_MANAGE_PATH, operation: 'UserSearch', replacedBy: 'academy_student_get'},
+  {path: COURSE_MANAGE_PATH, operation: 'StudySchedule', replacedBy: 'academy_student_get'},
+  {path: TEST_PAGE_LIST_PATH, operation: 'UserBySearchTestResult', replacedBy: 'academy_assessment_results_get'},
+] as const);

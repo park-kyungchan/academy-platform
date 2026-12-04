@@ -1,29 +1,49 @@
 {
   "schemaVersion": "academy.runtime-exposure/1",
-  "note": "Canonical academy MCP tool exposure. One declaration for all runtimes (P2). Reads open first. academy_dailyrecord_save is a gated write: with the owner workflow (default for native launches, 2026-10-30) it requires a prior recorded review and the verbatim user instruction and records who saved; without it, a launch-pinned save admission (user instruction 2026-10-28) applies, and stays fail-closed without an owner write backend. academy_dailyrecord_reconcile and academy_dailyrecord_execution_status never write to the academy; they record owner-store audit metadata only. CISM weekly review records local owner metadata; academy_cism_weekly_save is an additional exact-reviewed source writer for supported empty-field fills or explicitly requested narrative completions, with durable dispatch, serialized execution and exact source readback. PDF generation and parent sending remain separate effects.",
+  "note": "Canonical exposure of the 22 tools of release/surface.json (the published surface of the bridge); the manifest names exactly those tools. One declaration for all runtimes (P2). Reads open first. The four *_save tools are gated writes: each takes a reviewToken of its *_review tool and the verbatim user approval, records its attempt in the owner ledger and is settled by a read-only readback. academy_dailyrecord_save with the owner workflow requires a prior recorded review and records who saved; without it a launch-pinned save admission applies and stays fail-closed without an owner write backend. academy_cism_weekly_save fills supported empty fields or explicitly requested narrative completions with durable dispatch and exact source readback. PDF generation and parent sending remain separate effects. Tools of the earlier surfaces (academy_student_history_get, academy_query and the others the bridge no longer publishes) are not declared here.",
   "tools": [
     {
-      "name": "academy_capabilities",
+      "name": "academy_runtime_identity",
       "class": "read",
       "exposure": "open"
     },
     {
-      "name": "academy_dailyrecord_execution_status",
+      "name": "academy_student_get",
+      "class": "read",
+      "exposure": "open"
+    },
+    {
+      "name": "academy_textbook_results_get",
+      "class": "read",
+      "exposure": "open"
+    },
+    {
+      "name": "academy_assessment_results_get",
+      "class": "read",
+      "exposure": "open"
+    },
+    {
+      "name": "academy_paper_get",
+      "class": "read",
+      "exposure": "open"
+    },
+    {
+      "name": "academy_item_info_get",
+      "class": "read",
+      "exposure": "open"
+    },
+    {
+      "name": "academy_textbook_catalog_get",
+      "class": "read",
+      "exposure": "open"
+    },
+    {
+      "name": "academy_prestudy_get",
       "class": "read",
       "exposure": "open"
     },
     {
       "name": "academy_dailyrecord_get",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_dailyrecord_intake",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_dailyrecord_reconcile",
       "class": "read",
       "exposure": "open"
     },
@@ -38,132 +58,7 @@
       "exposure": "gated_save_admission"
     },
     {
-      "name": "academy_endpoint_identity",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_find_item_labels",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_item_answer_lookup",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_item_label_scope",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_item_section_trace",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_pool_question_content",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_pool_source_contract",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_prepare_paper_plan",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_prestudy_get",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_prestudy_report_get",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_query",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_review_candidate_set",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_review_type_questions",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_student_metadata_get",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_student_resolve",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_teacher_query",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_teacher_report",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_textbook_catalog",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_textbook_pdf",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_textbook_section_results_get",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_textbook_toc_get",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_textbook_units_get",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_verify_paper_output",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_verify_paper_preparation",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_cism_weekly_get",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_cism_month",
+      "name": "academy_cism_get",
       "class": "read",
       "exposure": "open"
     },
@@ -178,7 +73,12 @@
       "exposure": "gated_save_admission"
     },
     {
-      "name": "academy_clinic_paper_status_get",
+      "name": "academy_attendance_get",
+      "class": "read",
+      "exposure": "open"
+    },
+    {
+      "name": "academy_book_report_pdf_get",
       "class": "read",
       "exposure": "open"
     },
@@ -189,11 +89,6 @@
     },
     {
       "name": "academy_paper_print_pdf_get",
-      "class": "read",
-      "exposure": "open"
-    },
-    {
-      "name": "academy_lms_schedule_get",
       "class": "read",
       "exposure": "open"
     },
@@ -216,11 +111,6 @@
       "name": "academy_exam_paper_save",
       "class": "write",
       "exposure": "gated_save_admission"
-    },
-    {
-      "name": "academy_student_history_get",
-      "class": "read",
-      "exposure": "open"
     }
   ],
   "closedUntilAttribution": [],

@@ -1,13 +1,13 @@
 {
- "schemaVersion": "academy.direct-reads-allowlist/1",
+ "schemaVersion": "academy.direct-reads-allowlist/2",
  "entries": [
   {
-   "servlet": "coursemanage.CourseDManageServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.coursemanage.CourseDManageServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "GetTodayClassStudentList",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "user_id"
    ],
@@ -20,15 +20,19 @@
    ],
    "studentKeyField": "student_pri_no",
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/TeacherMainActivity.java:838 getCommandTodayClassStudentList (833-843)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "coursemanage.CourseDManageServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.coursemanage.CourseDManageServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "GetStudentClassStatusList",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "student_pri_no"
    ],
@@ -41,15 +45,19 @@
    ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/course/TodayClassStudentActivity.java:168 (163-172)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "first.RegAppCommandServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.first.RegAppCommandServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "getStudentList",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "search_type"
    ],
@@ -62,15 +70,19 @@
    ],
    "studentKeyField": "user_key",
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/ExamResultActivity.java:382 getCommandStudentList (376-390)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "first.RegAppCommandServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.first.RegAppCommandServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "getStudentExamResult",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "student_pri_no",
     "ass_no_list",
@@ -88,17 +100,20 @@
    ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/ExamResultActivity.java:398 getCommandExamResult (392-409)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "first.RegAppCommandServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.first.RegAppCommandServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "actTestingSearchList",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
-    "pri_no",
     "ass_no",
     "test_type",
     "grade_no",
@@ -106,24 +121,28 @@
     "end_date",
     "test_name"
    ],
-   "studentKeyParams": [
+   "studentKeyParams": [],
+   "teacherKeyParams": [
     "pri_no"
    ],
-   "teacherKeyParams": [],
    "collegeKeyParams": [
     "clg_no"
    ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/TestResultActivity.java:541 getCommandTestTypeList (536-551)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "first.RegAppCommandServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.first.RegAppCommandServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "actTestingResultDetail",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "p_no",
     "testing_no",
@@ -135,15 +154,19 @@
    "collegeKeyParams": [],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/TestResultActivity.java:562 getCommandTestResultDetailList (553-568); exam/StudentTestResultActivity.java:629 (620-635)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "first.RegAppCommandServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.first.RegAppCommandServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "appTestingList",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "pri_no",
     "p_no",
@@ -156,15 +179,19 @@
    "collegeKeyParams": [],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/TestListFragment.java:225 getCommandTestList (220-228); exam/TestResultListFragment.java:242 getCommandTestResultList (234-246); MainActivity.java:1821 getCommandTestInfo (1815-1835)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "coursemanage.CourseDManageServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.coursemanage.CourseDManageServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "GetMyPreStudyList",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "user_key",
     "type"
@@ -178,15 +205,19 @@
    ],
    "studentKeyField": "student_pri_no",
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/prestudy/PreStudyListFragment.java:210 (205-215); prestudy/AllStudyListFragment.java:212 (207-217); prestudy/FreeStudyListFragment.java:212 (207-217)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "coursemanage.CourseDManageServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.coursemanage.CourseDManageServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "GetCtPreStudyListInfo",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "condition"
    ],
@@ -197,15 +228,19 @@
    "collegeKeyParams": [],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/prestudy/CtPreStudyListFragment.java:310 (305-314)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "coursemanage.CourseDManageServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.coursemanage.CourseDManageServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "GetUnPreStudyListInfo",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "condition"
    ],
@@ -216,15 +251,19 @@
    "collegeKeyParams": [],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/prestudy/UnPreStudyListFragment.java:278 (273-282)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "coursemanage.CourseDManageServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.coursemanage.CourseDManageServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "GetPreStudyInfo",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "prestudy_key"
    ],
@@ -233,15 +272,19 @@
    "collegeKeyParams": [],
    "studentKeyField": "student_pri_no",
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/prestudy/PreStudyActivity.java:586 getCommandPreStudyInfo (581-589)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "first.RegAppCommandServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.first.RegAppCommandServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "getUserWorkBookList",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "pri_no"
    ],
@@ -254,15 +297,19 @@
    ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/workbook/WorkBookActivity.java:286 getCommandMyWorkBookList (280-293)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "coursemanage.CourseDManageServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.coursemanage.CourseDManageServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "GetMyCourseList",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "student_pri_no"
    ],
@@ -275,15 +322,19 @@
    ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/GuestActivity.java:496 getCommandMyStudyCourseList (491-499); course/MyStudyCourseSelectViewActivity.java:387 (382-391)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   },
   {
-   "servlet": "coursemanage.CourseDManageServlet",
-   "via": "MobileRedirectServlet",
+   "servlet": "/servlet/controller.coursemanage.CourseDManageServlet",
+   "via": null,
    "nameParam": "reqCmd",
    "name": "GetMyCourseUnitList",
    "method": "POST",
-   "contentType": "application/json",
+   "contentType": "text/x-json",
    "params": [
     "student_pri_no",
     "course_key",
@@ -298,7 +349,231 @@
    ],
    "studentKeyField": null,
    "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/MainActivity.java:1692 getCommandMyStudyCourseUnitList (1687-1698)",
-   "confirmed": null
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
+  },
+  {
+   "servlet": "/servlet/controller.first.RegAppCommandServlet",
+   "via": null,
+   "nameParam": "reqCmd",
+   "name": "actTestTypeList",
+   "method": "POST",
+   "contentType": "text/x-json",
+   "params": [
+    "ass_no"
+   ],
+   "studentKeyParams": [],
+   "teacherKeyParams": [],
+   "collegeKeyParams": [],
+   "studentKeyField": null,
+   "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/TestSearchDialog.java:324 completeTestTypeList (319-327)",
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
+  },
+  {
+   "servlet": "/servlet/controller.first.RegAppCommandServlet",
+   "via": null,
+   "nameParam": "reqCmd",
+   "name": "actExamofScoreList",
+   "method": "POST",
+   "contentType": "text/x-json",
+   "params": [
+    "p_no"
+   ],
+   "studentKeyParams": [],
+   "teacherKeyParams": [],
+   "collegeKeyParams": [],
+   "studentKeyField": null,
+   "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/StudentTestResultActivity.java:642 getCommandExamofScoreList (637-645)",
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
+  },
+  {
+   "servlet": "/servlet/controller.first.RegAppCommandServlet",
+   "via": null,
+   "nameParam": "reqCmd",
+   "name": "getCourseLastInfo",
+   "method": "POST",
+   "contentType": "text/x-json",
+   "params": [
+    "student_pri_no",
+    "course_key",
+    "user_course_key"
+   ],
+   "studentKeyParams": [
+    "student_pri_no"
+   ],
+   "teacherKeyParams": [],
+   "collegeKeyParams": [],
+   "studentKeyField": null,
+   "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/MainActivity.java:1665 getCommandCourseLastInfo (1660-1670)",
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
+  },
+  {
+   "servlet": "/servlet/controller.coursemanage.CourseDManageServlet",
+   "via": null,
+   "nameParam": "reqCmd",
+   "name": "GetReservedStudentList",
+   "method": "POST",
+   "contentType": "text/x-json",
+   "params": [],
+   "studentKeyParams": [],
+   "teacherKeyParams": [
+    "tutor_pri_no"
+   ],
+   "collegeKeyParams": [],
+   "studentKeyField": "student_pri_no",
+   "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/TeacherMainActivity.java:827 getCommandReservedStudentList (822-830)",
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
+  },
+  {
+   "servlet": "/servlet/controller.coursemanage.CourseDManageServlet",
+   "via": null,
+   "nameParam": "reqCmd",
+   "name": "getGradeInfo",
+   "method": "POST",
+   "contentType": "text/x-json",
+   "params": [
+    "stype"
+   ],
+   "studentKeyParams": [],
+   "teacherKeyParams": [],
+   "collegeKeyParams": [],
+   "studentKeyField": null,
+   "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/TestSearchDialog.java:334 getCommandCompleteGradeInfo (329-337)",
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
+  },
+  {
+   "servlet": "/servlet/controller.common.TestpageSelectExServlet",
+   "via": null,
+   "nameParam": "p_process",
+   "name": "getWrongAnswerNoteResult",
+   "method": "POST",
+   "contentType": "text/x-json",
+   "params": [
+    "answerNoteResult"
+   ],
+   "studentKeyParams": [],
+   "teacherKeyParams": [],
+   "collegeKeyParams": [],
+   "studentKeyField": "pri_no",
+   "caller": "site page getTextBookMain, script web-js/getTextBookMain-handlers.js:71-111",
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
+  },
+  {
+   "servlet": "/servlet/controller.common.TestpageSelectExServlet",
+   "via": null,
+   "nameParam": "p_process",
+   "name": "getTestExamList",
+   "method": "POST",
+   "contentType": "text/x-json",
+   "params": [
+    "p_no",
+    "p_option_type"
+   ],
+   "studentKeyParams": [],
+   "teacherKeyParams": [],
+   "collegeKeyParams": [],
+   "studentKeyField": null,
+   "caller": "site script web-js/module.js:1383-1432; src/lms/paperPrintRead.ts:4-84",
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
+  },
+  {
+   "servlet": "/servlet/controller.common.TestpageSelectExServlet",
+   "via": null,
+   "nameParam": "p_process",
+   "name": "getTestOption",
+   "method": "GET",
+   "contentType": "text/x-json",
+   "params": [
+    "stage_id",
+    "ass_type"
+   ],
+   "studentKeyParams": [],
+   "teacherKeyParams": [],
+   "collegeKeyParams": [],
+   "studentKeyField": null,
+   "caller": "site page testpage_select_hwp.jsp; src/lms/nativePaperReadProtocol.ts:82-104",
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
+  },
+  {
+   "servlet": "/servlet/controller.coursemanage.TextBookManageServlet",
+   "via": null,
+   "nameParam": "reqCmd",
+   "name": "getCourseBookReport",
+   "method": "POST",
+   "contentType": "text/html",
+   "params": [
+    "course_key",
+    "book_no",
+    "student_pri_no"
+   ],
+   "studentKeyParams": [
+    "student_pri_no"
+   ],
+   "teacherKeyParams": [],
+   "collegeKeyParams": [],
+   "studentKeyField": null,
+   "caller": "site page getTextBookMain; src/lms/courseBookReport.ts:4-58",
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/html"
+   }
+  },
+  {
+   "servlet": "/servlet/controller.common.ObjectSelectServlet",
+   "via": null,
+   "nameParam": "reqCmd",
+   "name": "getStudentList",
+   "method": "POST",
+   "contentType": "text/x-json",
+   "params": [
+    "studentName"
+   ],
+   "studentKeyParams": [],
+   "teacherKeyParams": [],
+   "collegeKeyParams": [],
+   "studentKeyField": "pri_no",
+   "caller": "site exam paper lookup; src/lms/examPaperWrite.ts:263-279",
+   "confirmed": {
+    "reportAt": "2026-12-04T02:41:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   }
  ]
 }

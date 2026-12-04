@@ -132,7 +132,7 @@ test.skipIf(!nobodyRuns)('post-dispatch receipt failure is sanitized and require
   try{
     await client.connect(transport);
     let error:unknown;
-    try{await client.callTool({name:'academy_student_metadata_get',arguments:{displayName:'Fictional Two',lessonDate:'2026-10-21',purpose:'Fictional metadata',currentRequestRef:'synthetic-post-dispatch',queries:[{kind:'daily_metadata'}]}});}catch(e){error=e;}
+    try{await client.callTool({name:'academy_student_get',arguments:{studentName:'Fictional Two'}});}catch(e){error=e;}
     expect((error as Error).message).toContain('receipt_write_unavailable_reconcile');
     expect((error as Error).message).not.toContain(f.base);
     const data=(error as Error & {data:{occurrence:string;automaticRetryAllowed:boolean}}).data;

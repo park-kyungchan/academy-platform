@@ -102,3 +102,124 @@ export async function readDayRecordSource(request:DayRecordReadRequest,environme
   }
   return output.sort((a,b)=>a.studentName<b.studentName?-1:a.studentName>b.studentName?1:0);
 }
+
+// ---- U3b: handler-climbing history parser (F03) -----------------------------------------------------------------------
+// The live DayRecord page nests report, daily-test and homework-rate controls in inner tables of the student's outer row.
+// A parser that scans `tr` for `textarea[name^=prg]` finds nothing there. This parser starts from the inline handlers
+// (`onAttn`, `onFoPrg`, `onFoHw`, `onFoMm`, `setDailyTest`, `openHomeWorkRate`) and ties each control to the row key
+// `(record_seq, cm_seq)` the handler itself carries, whatever table depth the control sits at.
+
+export const DAY_RECORD_HISTORY_FIELDS = ['attendance', 'progress', 'homework', 'lessonMemo', 'dailyTestAssessment', 'previousHomeworkAssessment'] as const;
+export type DayRecordHistoryField = typeof DAY_RECORD_HISTORY_FIELDS[number];
+const HISTORY_HANDLER_FIELD: Readonly<Record<string, DayRecordHistoryField>> = {
+  onAttn: 'attendance', onFoPrg: 'progress', onFoHw: 'homework', onFoMm: 'lessonMemo',
+  setDailyTest: 'dailyTestAssessment', openHomeWorkRate: 'previousHomeworkAssessment',
+};
+const KEY_RE = /^[1-9][0-9]{0,15}$/;
+const HISTORY_CALL = /\b(onAttn|onFoPrg|onFoHw|onFoMm|setDailyTest|openHomeWorkRate)\s*\(([^()]*)\)/g;
+const MAX_HISTORY_PAGE_BYTES = 2 * 1024 * 1024;
+const MAX_HISTORY_CONTROLS = 5000;
+
+export interface DayRecordHistoryFieldValue {field: DayRecordHistoryField; present: boolean; value: string | null; label?: string | null}
+export interface DayRecordHistoryRow {
+  studentKey: string | null; courseKey: string | null; recordKey: string; membershipKey: string;
+  fields: DayRecordHistoryFieldValue[];
+}
+export interface DayRecordHistoryPage {
+  teacherKey: string | null; date: string | null; rows: DayRecordHistoryRow[]; forbiddenMarker: boolean;
+}
+export class DayRecordHistoryDrift extends Error {
+  constructor(readonly code: 'source_drift' | 'source_rejected' | 'authentication_required') { super(code); this.name = 'DayRecordHistoryDrift'; }
+}
+
+const textOf = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+function controlText(el: Element): string {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'select') {
+    const selected = el.querySelector('option[selected]') ?? [...el.querySelectorAll('option')].find(o => (o as HTMLOptionElement).selected) ?? null;
+    const value = (el as HTMLSelectElement).value;
+    return textOf(selected?.getAttribute('value') ?? (value || selected?.textContent) ?? '');
+  }
+  if (tag === 'textarea') return ((el as HTMLTextAreaElement).value ?? el.textContent ?? '').replace(/\r/g, '').trim();
+  if (tag === 'input') return ((el as HTMLInputElement).value ?? el.getAttribute('value') ?? '').replace(/\r/g, '').trim();
+  return textOf(el.textContent);
+}
+/** The assessment shown by a daily-test or homework-rate button: its own value or text, else the text of its own inner cell
+ * and any hidden `daily_test*` / `*homework_rate*` input of that cell. */
+function assessmentText(el: Element): string {
+  const own = controlText(el);
+  if (own) return own;
+  const cell = el.closest('td');
+  const hidden = cell ? [...cell.querySelectorAll('input[type="hidden"],select')].find(n => /daily_?test|homework_?rate/i.test(n.getAttribute('name') ?? n.getAttribute('id') ?? '')) : undefined;
+  const hiddenValue = hidden ? controlText(hidden) : '';
+  if (hiddenValue) return hiddenValue;
+  const clone = cell?.cloneNode(true) as Element | undefined;
+  clone?.querySelectorAll('script,style,input,select,textarea,button').forEach(n => n.remove());
+  return textOf(clone?.textContent);
+}
+
+/** Every DayRecord row of the page, keyed by the `(record_seq, cm_seq)` of its handlers. */
+export function parseDayRecordHistoryPage(html: string, parse: (html: string, mime: DOMParserSupportedType) => Document): DayRecordHistoryPage {
+  if (Buffer.byteLength(html, 'utf8') > MAX_HISTORY_PAGE_BYTES) throw new DayRecordHistoryDrift('source_rejected');
+  if (/normal_session_error\.jsp|popup_session_error\.jsp|webUserPass|세션이 만료|<input\b[^>]*type\s*=\s*["']?password/i.test(html)) throw new DayRecordHistoryDrift('authentication_required');
+  const doc = parse(html, 'text/html');
+  const value = (selector: string) => doc.querySelector<HTMLInputElement>(selector)?.value ?? null;
+  const rows = new Map<string, DayRecordHistoryRow>();
+  const rowFor = (record: string, membership: string) => {
+    const key = record + ':' + membership;
+    let row = rows.get(key);
+    if (!row) {
+      row = {studentKey: null, courseKey: null, recordKey: record, membershipKey: membership,
+        fields: DAY_RECORD_HISTORY_FIELDS.map(field => ({field, present: false, value: null}))};
+      rows.set(key, row);
+    }
+    return row;
+  };
+  const controls = [...doc.querySelectorAll('[onchange],[onfocusout],[onclick]')];
+  if (controls.length > MAX_HISTORY_CONTROLS) throw new DayRecordHistoryDrift('source_rejected');
+  for (const el of controls) {
+    for (const attribute of ['onchange', 'onfocusout', 'onclick']) {
+      const source = el.getAttribute(attribute);
+      if (!source) continue;
+      for (const call of source.matchAll(HISTORY_CALL)) {
+        const handler = call[1]!, field = HISTORY_HANDLER_FIELD[handler]!;
+        const args = call[2]!.split(',').map(a => a.trim().replace(/^['"]|['"]$/g, ''));
+        const nested = handler === 'setDailyTest' || handler === 'openHomeWorkRate';
+        // onAttn/onFoPrg/onFoHw/onFoMm(i, course_seq, stu_pri_no, record_seq, cm_seq); setDailyTest/openHomeWorkRate(record_seq, cm_seq, count).
+        if (args.length !== (nested ? 3 : 5)) throw new DayRecordHistoryDrift('source_drift');
+        const [record, membership] = nested ? [args[0]!, args[1]!] : [args[3]!, args[4]!];
+        if (!KEY_RE.test(record) || !KEY_RE.test(membership)) throw new DayRecordHistoryDrift('source_drift');
+        const row = rowFor(record, membership);
+        if (!nested) {
+          if (!KEY_RE.test(args[2]!) || !KEY_RE.test(args[1]!)) throw new DayRecordHistoryDrift('source_drift');
+          if (row.studentKey !== null && row.studentKey !== args[2]) throw new DayRecordHistoryDrift('source_drift');
+          row.studentKey = args[2]!; row.courseKey = args[1]!;
+        }
+        const slot = row.fields.find(f => f.field === field)!;
+        if (slot.present) continue;
+        slot.present = true;
+        slot.value = nested ? assessmentText(el) : controlText(el);
+        if (handler === 'onAttn' && el.tagName === 'SELECT') {
+          const options = [...el.querySelectorAll('option')];
+          const picked = options.find(o => o.hasAttribute('selected')) ?? options.find(o => (o as HTMLOptionElement).selected);
+          slot.label = textOf(picked?.textContent) || null;
+        }
+      }
+    }
+  }
+  const text = doc.body?.textContent ?? '';
+  return {
+    teacherKey: value('input[name="teacher_pri_no"]') ?? value('form[name="userForm"] input[name="pri_no"]'),
+    date: value('input[name="std_date"]'),
+    rows: [...rows.values()],
+    forbiddenMarker: /권한이 없|접근이 제한|unauthorized|forbidden/i.test(text),
+  };
+}
+
+/** The request body of the read-only `DayRecordServlet` `Main` page for one date (all groups) and, optionally, another teacher's key. */
+export function dayRecordMainBody(date: string, teacherKey?: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || (teacherKey !== undefined && !KEY_RE.test(teacherKey))) throw Error('tool_input_invalid');
+  const form = new URLSearchParams({p_process: 'Main', std_ymd: date.replaceAll('-', ''), grp_seq: '0'});
+  if (teacherKey !== undefined) form.set('teacher_pri_no', teacherKey);
+  return form.toString();
+}

@@ -72,6 +72,14 @@ function forUnit(record:TocRecord,unit:string){
   return {...record,toc:toc||null,units,outline,unitFilter:{unit,chapter,applied:'units'}};
 }
 
+/** The pinned-TOC answer of one book (and, optionally, one chapter), for callers that merge it with other reads. */
+export function lookupTextbookToc(book:string,unit?:string){
+  const {found,suggestions}=match(book);
+  if(!found.length)return {status:'not_found' as const,book,suggestions};
+  const selected=found.slice(0,4).map(r=>unit?forUnit(r,unit):r);
+  return {status:'observed' as const,matchCount:found.length,records:selected,...(found.length>4?{otherBooks:found.slice(4).map(r=>r.book)}:{})};
+}
+
 const effects={sourceMode:'pinned_toc_data',sourceRequests:0,pdfDownloads:0,imageReads:0,academyWrites:0};
 export function registerTextbookTocTool(server:McpServer){
   server.registerTool('academy_textbook_toc_get',{

@@ -5,9 +5,9 @@ description: "Use when writing, aligning or saving an Academy DailyRecord (수�
 
 # Academy DailyRecord authoring
 
-A DailyRecord (`수업일지`, `일지`) is the record of one student's lesson that the parent reads. This skill says what to write in each field and what the author does between the tool calls. The tool descriptions of `academy_dailyrecord_get` (its views `'record'` and `'intake'`), `academy_dailyrecord_review` and `academy_dailyrecord_save` give the arguments and the call order: follow them, do not copy them here.
+A DailyRecord (`수업일지`, `일지`) is the record of one student's lesson that the parent reads. This skill says what to write in each field and what the author does between the tool calls. The tool descriptions of `academy_dailyrecord_get`, `academy_dailyrecord_review` and `academy_dailyrecord_save` give the arguments and the call order: follow them, do not copy them here.
 
-This skill keeps calling `academy_dailyrecord_get` directly, never `edu lesson`, which only the skill `academy-lesson-day` uses for a lesson's DailyRecord read: its read before `academy_dailyrecord_review` (view `'record'` or `'intake'`, for the `observationHandle`), its readback after a save and the views `'status'` and `'reconcile'` stay on `academy_dailyrecord_get`.
+This skill calls `academy_dailyrecord_get` directly, as `academy-lesson-day` does for a lesson's DailyRecord read (`edu lesson` is blocked by `owner_shared_account_path_refused`): its read before `academy_dailyrecord_review` (for the `observationHandle`) and its readback after a save stay on `academy_dailyrecord_get`; the answer's `openAttempts[]` and the `reconcile` call of `academy_dailyrecord_review` settle an uncertain save.
 
 Two kinds of work use the same rules:
 - **Writing** a new record from the teacher's statements for one lesson.
@@ -34,7 +34,7 @@ The full rules, with examples, are in [references/writing-rules.md](references/w
 - **Lines.** Every line starts with `- `; lines are separated by one line-feed character (U+000A); no blank line, fence, indent, number or table. A text field never holds the two characters backslash and `n` in place of a line feed (ERR-20261116-002): in a JSON value the line feed is written as the escape `\n`, which the tool reads as one character, never as `\\n`. Check the readback for a literal backslash.
 - **One item per line, with its book.** `- <book>, <unit code> <unit title> <activity> <status>`. A progress line ends with its status or score; a homework line ends with the task; a memo line is a whole sentence ending in `니다.`.
 - **Mapping.** Done in the lesson → `progress`. Assigned for next time → `homework`. Plans, carry-overs, reasons, requests and how-to sentences → `lessonMemo`.
-- **Names.** Canonical book names, vocabulary and units as the reference lists them. Unit codes and titles are kept literally. A progress line names a unit that `academy_textbook_catalog_get` with view `'toc'` lists for its book.
+- **Names.** Canonical book names, vocabulary and units as the reference lists them. Unit codes and titles are kept literally. A progress line names a unit that `academy_textbook_catalog_get` with `book` lists for its book.
 - **Length.** At most 400 units per text field, where every character above U+007F (every Korean character) counts 2: about 200 Korean characters. Longer text is refused with `invalid_explicit_field_value`.
 
 ## 3. Facts that must not change
@@ -55,15 +55,15 @@ If a rule cannot be met without changing a fact, do not save that record: list i
 
 ## 4. Order of the work
 
-1. **Read.** `academy_dailyrecord_get` (view `'record'`) for the student and lesson date. Keep the old text of every field: it is the original that must be restorable. The old text comes from this read, never from the memory's brief or an `edu lesson` answer, which may be older.
+1. **Read.** `academy_dailyrecord_get` for the student and lesson `date`. Keep the old text of every field: it is the original that must be restorable. The old text comes from this read, never from the memory's brief or an `edu lesson` answer, which may be older.
 2. **Draft.** Write the new text of the fields that change, by the rules. Check the facts of section 3 yourself.
 3. **Show the teacher.** Show old and new text per field, and every record you skipped with its reason. Drafting, review, saving and sending to a parent are separate steps.
-4. **Review.** `academy_dailyrecord_review`, directly after a fresh `academy_dailyrecord_get` (view `'record'` or `'intake'`); otherwise the review holds `stale_source`. The review takes only `context`, `observationHandle`, `cismObservationHandle` and `proposals`. Never get past a blocker by changing a fact or by moving text to a field the rules do not allow.
+4. **Review.** `academy_dailyrecord_review`, directly after a fresh `academy_dailyrecord_get`; otherwise the review holds `stale_source`. The review takes only `context`, `observationHandle`, `cismObservationHandle` and `proposals`. Never get past a blocker by changing a fact or by moving text to a field the rules do not allow.
 5. **Save** only when the teacher asks to save in this session and no hold in the day's `STATE.md` forbids it: `academy_dailyrecord_save`, one student and date at a time. The save holds `request_instruction_conflict` unless the instruction it is given, in either form the tool takes (a string or `{text}`), is the text recorded for that `requestRef`.
 6. **Read back.** `academy_dailyrecord_get` again. Compare each saved field with the reviewed text and the code fields with step 1. Report the result per field. A code's label is the answer's `assessmentCodeLabels` entry, not a label from memory.
 7. **Write the memory.** After a save that the readback confirms, run `edu-academy-memory observed <slug> dailyrecord <lesson_date> --at <observedAt of the readback, UTC to the second> --summary <what the saved record says> --tool academy_dailyrecord_get`, as the skill `academy-lesson-day` says. This observation is newer than the date's `edu lesson` capture: the next `edu lesson` read of that date carries `--refresh`, as `academy-lesson-day` says.
 
-An uncertain save (connection lost, unknown whether it landed) is never repeated blindly: `academy_dailyrecord_get` with view `'status'` and then view `'reconcile'` settle it, and the teacher hears the outcome.
+An uncertain save (connection lost, unknown whether it landed) is never repeated blindly: `academy_dailyrecord_get` (its `openAttempts[]`) and then `academy_dailyrecord_review` with `reconcile: true`, `context` and, where it asks, `resolution` settle it as `persisted`, `not_persisted` or `conflict`, and the teacher hears the outcome. A refusal or partial answer of any of these tools carries `causeClass`, `reasonCode`, `checked`, `nextAction` and, when partial, `coverage`: report them and never repeat the call unchanged.
 
 ## 5. Report to the teacher
 

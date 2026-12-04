@@ -9,8 +9,13 @@ import {
   parseAssessmentHistory,parsePrestudyHistory,parseDailyRecordHistoryPage,
   type StudentHistoryInput,type StudentHistoryRead,type DailyRecordHistoryEntry,
 } from './studentHistoryRead';
-import {randomInt,createHash} from 'node:crypto';
-import {examRouteClass,examRouteOf} from './lmsRouteRegistry';
+import {closeSync,constants,fstatSync,fsyncSync,lstatSync,mkdirSync,openSync,readFileSync,realpathSync,renameSync,unlinkSync,writeSync} from 'node:fs';
+import {dirname,isAbsolute,join,resolve} from 'node:path';
+import {randomInt,randomUUID,createHash} from 'node:crypto';
+import {assertReadModeRequest,READ_PAGE_ROUTES} from './readModeGuard';
+// The consumer of a separately built copy of this client sets the mode of the running tool call on that copy's own store (MJ-1).
+export {runInRequestMode,requestMode} from './readModeGuard';
+import {directServletReadEffect,examRouteClass,examRouteOf,MOBILE_REDIRECT_PATH as REGISTRY_MOBILE_REDIRECT_PATH,OBJECT_SELECT_PATH} from './lmsRouteRegistry';
 import {createAcademyReadPlan,executeAcademyRead,readLiteralKey,readLiteralName,sourceResponseKey,parseTextbookScopeBinding,type AcademyReadResult,type ScopedAcademyReadPlan} from './academyReadProtocol';
 import {readInputRecord} from '../contracts/readInputRecord';
 import {currentDayRecordColumns} from './dayRecordColumnContract';
@@ -38,6 +43,11 @@ import {reusablePoolExpectation,reusableTestPoolRequest,qualifyReusablePoolTab,q
 import {emptyTestPoolScope,testPoolScope,testPoolReadRequest,parseTestPoolCategories,qualifyTestPoolTypeTemplate,parseTestPoolTypeLabels,extractTestPoolLabelPayload,qualifyTestPoolQuestionTemplate,parseTestPoolQuestions,type TestPoolScope} from './testPoolReadProtocol';
 
 export const ACADEMY_ORIGIN='https://dc.gang-a.kr' as const;
+export const DEFAULT_OWNER_SESSION_PATH='/opt/data/profiles/dc-gang-a-dev/artifacts/session/lms-session.json' as const;
+export const DEFAULT_OWNER_SESSION_TTL_MS=20*60*1000;
+export const OWNER_SESSION_SCHEMA='academy.owner-session/1' as const;
+export type ExpectedResponseFormat='json'|'enveloped_json'|'html'|'any';
+export type OwnerSessionMode='read'|'review'|'write';
 export interface AcademyPrincipal {teacherLabel:string;teacherKey:string;collegeKey:string}
 export interface AcademyCredential {username:string;password:string}
 export type SourceTransport=(url:string,init:RequestInit)=>Promise<Response>;
@@ -49,6 +59,251 @@ export type DailyTestHistorySelector=typeof DAILY_TEST_HISTORY_SELECTORS[number]
 /** Failure metadata deliberately excludes URL parameters, bodies, headers and session values. */
 export class AcademyHttpFailure extends Error {
   constructor(readonly httpStatus:number,readonly sourceOperation:string){super('source_http_failed');this.name='AcademyHttpFailure';}
+}
+/** Stale-session / unauthenticated error whose message stays `authentication_required` for fail-closed callers. */
+export class StaleSessionError extends Error {
+  constructor(readonly reason:string='authentication_required'){super('authentication_required');this.name='StaleSessionError';}
+}
+
+/** Detects login forms, session-error pages, and inline JS login redirects (e.g. ObjectSelectServlet 162 B redirect). */
+export function isStaleSessionText(text:string):boolean{
+  if(isLoginOrSessionPage(text))return true;
+  if(/c_login\.jsp|SERVER_RET_SESSION_INVALID|SERVER_RET_SESSION_INACTIVE/i.test(text))return true;
+  if(/(?:top\.)?location(?:\.href)?\s*=\s*['"][^'"]*(?:login|session_error)/i.test(text))return true;
+  if(text.length<=512&&/<script\b/i.test(text)&&/\b(?:top\.)?location(?:\.href)?\s*=/i.test(text))return true;
+  return false;
+}
+
+/** Detects stale/unauthenticated LMS responses across HTTP 401/403, login redirects, 0 B HTML, text/html on JSON routes, and JS redirects. */
+export function isStaleSessionResponse(
+  response:{status:number;headers:Headers},
+  bodyText:string,
+  options:{expectedFormat?:ExpectedResponseFormat;cookieRequired?:boolean}={},
+):boolean{
+  if(response.status===401||response.status===403)return true;
+  if(response.status>=300&&response.status<400){
+    const location=response.headers.get('location')??'';
+    if(/c_login\.jsp|LoginServlet|normal_session_error\.jsp|popup_session_error\.jsp/i.test(location))return true;
+  }
+  const contentType=(response.headers.get('content-type')??'').split(';')[0]!.trim().toLowerCase();
+  const expected=options.expectedFormat??'any';
+  if(expected==='json'&&contentType==='text/html')return true;
+  if(bodyText.length===0&&(options.cookieRequired===true||contentType==='text/html'))return true;
+  return isStaleSessionText(bodyText);
+}
+
+/** Computes the opaque principal hash stored in lms-session.json (no username, password, or student PII). */
+export function principalHashOf(principal:Pick<AcademyPrincipal,'teacherKey'|'collegeKey'>):string{
+  return createHash('sha256').update(`${principal.teacherKey}:${principal.collegeKey}`,'utf8').digest('hex');
+}
+
+export interface OwnerSessionRecord {
+  schemaVersion:typeof OWNER_SESSION_SCHEMA;
+  origin:typeof ACADEMY_ORIGIN;
+  principalHash:string;
+  jsessionId:string;
+  issuedAt:string;
+  lastUsedAt:string;
+  ttlMs:number;
+}
+
+/**
+ * Owner-private 0600 session cookie cache under a 0700 directory (`O_NOFOLLOW`, `lstat`/`fstat` uid & nlink=1 checks).
+ * Used ONLY for read and `*_review` paths; writes (`*_save`) and `direct_probe` bypass it completely.
+ */
+export class OwnerSessionCache {
+  readonly sessionPath:string;
+  readonly ttlMs:number;
+  readonly #now:()=>number;
+  readonly #expectedUid:number;
+  constructor(options:{sessionPath?:string;ttlMs?:number;now?:()=>number;expectedUid?:number}={}){
+    const rawPath=options.sessionPath??DEFAULT_OWNER_SESSION_PATH;
+    if(!rawPath||!isAbsolute(rawPath)||resolve(rawPath)!==rawPath||rawPath.includes('\0'))throw Error('owner_session_path_invalid');
+    const ttl=options.ttlMs??DEFAULT_OWNER_SESSION_TTL_MS;
+    if(!Number.isFinite(ttl)||ttl<=0)throw Error('owner_session_ttl_invalid');
+    this.sessionPath=rawPath;
+    this.ttlMs=ttl;
+    this.#now=options.now??Date.now;
+    this.#expectedUid=options.expectedUid??process.getuid?.()??0;
+  }
+  #validateDir(create:boolean):string|null{
+    const dir=dirname(this.sessionPath);
+    if(create)mkdirSync(dir,{recursive:true,mode:0o700});
+    let st;
+    try{st=lstatSync(dir);}catch(error){
+      if(!create&&(error as NodeJS.ErrnoException).code==='ENOENT')return null;
+      throw Error('owner_session_dir_unqualified');
+    }
+    if(st.isSymbolicLink()||!st.isDirectory()||(st.mode&0o777)!==0o700||st.uid!==this.#expectedUid||realpathSync(dir)!==dir){
+      if(create)throw Error('owner_session_dir_unqualified');
+      return null;
+    }
+    return dir;
+  }
+  #safeUnlink(dirValidated:boolean):void{
+    if(!dirValidated)return;
+    try{unlinkSync(this.sessionPath);}catch{/* already absent or unreachable */}
+  }
+  read(principal:Pick<AcademyPrincipal,'teacherKey'|'collegeKey'>):OwnerSessionRecord|null{
+    const dir=this.#validateDir(false);
+    if(!dir)return null;
+    let lst;
+    try{lst=lstatSync(this.sessionPath);}catch{return null;}
+    if(lst.isSymbolicLink()||!lst.isFile()||(lst.mode&0o777)!==0o600||lst.uid!==this.#expectedUid||lst.nlink!==1){
+      this.#safeUnlink(true);
+      return null;
+    }
+    let fd:number;
+    try{fd=openSync(this.sessionPath,constants.O_RDONLY|constants.O_NOFOLLOW);}catch{
+      this.#safeUnlink(true);
+      return null;
+    }
+    let text:string;
+    try{
+      const fst=fstatSync(fd);
+      if(!fst.isFile()||(fst.mode&0o777)!==0o600||fst.uid!==this.#expectedUid||fst.nlink!==1||fst.ino!==lst.ino||fst.dev!==lst.dev||fst.size>8192){
+        closeSync(fd);
+        this.#safeUnlink(true);
+        return null;
+      }
+      text=readFileSync(fd,'utf8');
+    }catch{
+      try{closeSync(fd);}catch{}
+      this.#safeUnlink(true);
+      return null;
+    }
+    closeSync(fd);
+    let parsed:unknown;
+    try{parsed=JSON.parse(text);}catch{this.#safeUnlink(true);return null;}
+    if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){this.#safeUnlink(true);return null;}
+    const rec=parsed as Partial<OwnerSessionRecord>;
+    const expectedHash=principalHashOf(principal);
+    if(
+      rec.schemaVersion!==OWNER_SESSION_SCHEMA
+      ||rec.origin!==ACADEMY_ORIGIN
+      ||rec.principalHash!==expectedHash
+      ||typeof rec.jsessionId!=='string'||!rec.jsessionId||/[\r\n;]/.test(rec.jsessionId)
+      ||typeof rec.issuedAt!=='string'||!Number.isFinite(Date.parse(rec.issuedAt))
+      ||typeof rec.lastUsedAt!=='string'||!Number.isFinite(Date.parse(rec.lastUsedAt))
+      ||typeof rec.ttlMs!=='number'||!Number.isFinite(rec.ttlMs)||rec.ttlMs<=0
+    ){
+      this.#safeUnlink(true);
+      return null;
+    }
+    const age=this.#now()-Date.parse(rec.lastUsedAt);
+    const effectiveTtl=Math.min(rec.ttlMs,this.ttlMs);
+    if(age<0||age>=effectiveTtl){
+      this.#safeUnlink(true);
+      return null;
+    }
+    return rec as OwnerSessionRecord;
+  }
+  write(principal:Pick<AcademyPrincipal,'teacherKey'|'collegeKey'>,jsessionId:string,issuedAt?:string):OwnerSessionRecord{
+    if(!jsessionId||/[\r\n;]/.test(jsessionId))throw Error('session_cookie_contract_rejected');
+    const dir=this.#validateDir(true)!;
+    const nowIso=new Date(this.#now()).toISOString();
+    const record:OwnerSessionRecord={
+      schemaVersion:OWNER_SESSION_SCHEMA,
+      origin:ACADEMY_ORIGIN,
+      principalHash:principalHashOf(principal),
+      jsessionId,
+      issuedAt:issuedAt&&Number.isFinite(Date.parse(issuedAt))?issuedAt:nowIso,
+      lastUsedAt:nowIso,
+      ttlMs:this.ttlMs,
+    };
+    const tmpPath=join(dir,`.lms-session.tmp.${process.pid}.${randomUUID()}`);
+    const fd=openSync(tmpPath,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
+    try{
+      const st=fstatSync(fd);
+      if(!st.isFile()||st.nlink!==1||(st.mode&0o777)!==0o600||st.uid!==this.#expectedUid){
+        throw Error('owner_session_file_unqualified');
+      }
+      writeSync(fd,JSON.stringify(record)+'\n',0,'utf8');
+      fsyncSync(fd);
+    }catch(error){
+      try{closeSync(fd);}catch{}
+      try{unlinkSync(tmpPath);}catch{}
+      throw error;
+    }
+    closeSync(fd);
+    renameSync(tmpPath,this.sessionPath);
+    const dirFd=openSync(dir,constants.O_RDONLY|constants.O_NOFOLLOW);
+    try{fsyncSync(dirFd);}finally{closeSync(dirFd);}
+    return record;
+  }
+  touch(principal:Pick<AcademyPrincipal,'teacherKey'|'collegeKey'>,existing:OwnerSessionRecord):OwnerSessionRecord{
+    return this.write(principal,existing.jsessionId,existing.issuedAt);
+  }
+  clear():void{
+    const dir=this.#validateDir(false);
+    if(!dir)return;
+    this.#safeUnlink(true);
+  }
+}
+
+export interface OwnerSessionRunOptions<T> {
+  mode:OwnerSessionMode;
+  principal:AcademyPrincipal;
+  credential:()=>AcademyCredential;
+  transport?:SourceTransport;
+  sessionCache?:OwnerSessionCache|null;
+  noSessionCache?:boolean;
+  closeOnFinish?:boolean;
+  run:(client:AcademyHttpClient)=>Promise<T>;
+}
+
+const isAuthFailure=(error:unknown):boolean=>
+  error instanceof StaleSessionError||(error instanceof Error&&error.message==='authentication_required');
+
+/**
+ * Executes a read, review, or write operation under the strict owner session contract (DR-R5):
+ * - `write` (`*_save`) NEVER reads cached cookies, ALWAYS executes fresh `authenticate()`, and NEVER retries.
+ * - `read`/`review` with cache enabled hydrates without setting `#loginAttempted`, retries once on stale cache.
+ */
+export async function executeWithOwnerSession<T>(options:OwnerSessionRunOptions<T>):Promise<T>{
+  const client=new AcademyHttpClient(options.principal,options.transport);
+  const closeOnFinish=options.closeOnFinish??true;
+  try{
+    if(options.mode==='write'||options.noSessionCache===true||!options.sessionCache){
+      await client.authenticate(options.credential());
+      return await options.run(client);
+    }
+    const cache=options.sessionCache;
+    const cached=cache.read(options.principal);
+    if(cached){
+      client.hydrateSession({jsessionId:cached.jsessionId,path:'/'},options.principal);
+      try{
+        const result=await options.run(client);
+        try{cache.touch(options.principal,cached);}catch{/* sliding refresh failure never discards valid read */}
+        return result;
+      }catch(error){
+        if(!isAuthFailure(error))throw error;
+        client.close();
+        cache.clear();
+        try{
+          await client.authenticate(options.credential());
+          const fresh=client.exportSessionCookie();
+          if(fresh)cache.write(options.principal,fresh.jsessionId);
+          return await options.run(client);
+        }catch(retryError){
+          client.close();
+          if(isAuthFailure(retryError)){cache.clear();throw Error('authentication_required');}
+          throw retryError;
+        }
+      }
+    }
+    await client.authenticate(options.credential());
+    const fresh=client.exportSessionCookie();
+    if(fresh)cache.write(options.principal,fresh.jsessionId);
+    try{
+      return await options.run(client);
+    }catch(error){
+      if(isAuthFailure(error)){client.close();cache.clear();throw Error('authentication_required');}
+      throw error;
+    }
+  }finally{
+    if(closeOnFinish)client.close();
+  }
 }
 /** Inert standards DOM: no resources, scripts or event handlers execute. */
 export const sourceDomParser={
@@ -78,6 +333,43 @@ export class AcademyHttpClient {
     this.#transport=transport;
   }
   get authenticated(){return this.#authenticated;}
+  get loginAttempted(){return this.#loginAttempted;}
+  get principal():Readonly<AcademyPrincipal>{return {...this.#principal};}
+  /** Hydrates an owner-cached session cookie without marking `#loginAttempted = true`, enabling 1 bounded re-auth on stale cache. */
+  hydrateSession(
+    cookies:ReadonlyMap<string,{value:string;path:string}>|{jsessionId:string;path?:string},
+    principal?:Pick<AcademyPrincipal,'teacherKey'|'collegeKey'>,
+  ):void{
+    if(principal&&(principal.teacherKey!==this.#principal.teacherKey||principal.collegeKey!==this.#principal.collegeKey)){
+      throw Error('session_principal_conflict');
+    }
+    const next=new Map<string,{value:string;path:string}>();
+    if(cookies instanceof Map){
+      for(const [name,entry] of cookies.entries()){
+        if(name!=='JSESSIONID'||!entry?.value||/[\r\n;]/.test(entry.value)||!entry.path?.startsWith('/')){
+          throw Error('session_cookie_contract_rejected');
+        }
+        next.set(name,{value:entry.value,path:entry.path});
+      }
+    }else{
+      const jsessionId=(cookies as {jsessionId?:unknown}).jsessionId;
+      const pathValue=(cookies as {path?:unknown}).path??'/';
+      if(typeof jsessionId!=='string'||!jsessionId||/[\r\n;]/.test(jsessionId)||typeof pathValue!=='string'||!pathValue.startsWith('/')){
+        throw Error('session_cookie_contract_rejected');
+      }
+      next.set('JSESSIONID',{value:jsessionId,path:pathValue});
+    }
+    if(!next.has('JSESSIONID'))throw Error('session_cookie_contract_rejected');
+    this.#cookies.clear();
+    for(const [name,entry] of next)this.#cookies.set(name,entry);
+    this.#authenticated=true;
+  }
+  /** Exports the current JSESSIONID cookie for owner-private persistence (`lms-session.json`). */
+  exportSessionCookie():{jsessionId:string;path:string}|null{
+    if(!this.#authenticated)return null;
+    const entry=this.#cookies.get('JSESSIONID');
+    return entry?{jsessionId:entry.value,path:entry.path}:null;
+  }
   async readCismReport(input:{teacherLabel:string;date:string}):Promise<CismReport>{
     if(Object.keys(input).sort().join(',')!=='date,teacherLabel'||input.teacherLabel!==this.#principal.teacherLabel)throw Error('cism_scope_conflict');
     cismWeek(input.date);if(!this.#authenticated)throw Error('authentication_required');
@@ -331,9 +623,113 @@ export class AcademyHttpClient {
     if(!input||Object.keys(input).sort().join(',')!=='studentKey,studentName,teacherLabel'||input.teacherLabel!==this.#principal.teacherLabel)throw Error('textbook_binding_principal_rejected');
     readLiteralName(input.studentName);readLiteralKey(input.studentKey);
     if(!this.#authenticated)throw Error('authentication_required');
-    const response=await this.#request(TEXTBOOK_PROGRESS_PATH,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8','X-Requested-With':'XMLHttpRequest'},body:new URLSearchParams({student_name:input.studentName}).toString()},false,'getTextBookProgress');
+    let response:Response;
+    try{response=await this.#request(TEXTBOOK_PROGRESS_PATH,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8','X-Requested-With':'XMLHttpRequest'},body:new URLSearchParams({student_name:input.studentName}).toString()},false,'getTextBookProgress');}
+    catch(error){
+      if(error instanceof AcademyHttpFailure&&[401,403].includes(error.httpStatus)||error instanceof Error&&['source_redirect_rejected','foreign_source_redirect_rejected','source_redirect_contract_rejected'].includes(error.message)){this.close();throw new StaleSessionError('textbook_binding_authentication_required');}
+      throw error;
+    }
     const text=await response.text();if(text.length>2000000)throw Error('textbook_binding_source_rejected');
+    if(isStaleSessionResponse(response,text,{expectedFormat:'html',cookieRequired:true})){this.close();throw new StaleSessionError('textbook_binding_authentication_required');}
     return parseTextbookBindings(text,sourceDomParser.parseFromString,input.studentKey);
+  }
+  /** One read-only HTML page of the rebuilt entity reads (U4): only the page routes below, never a write. The caller
+   * (`html-read-tools.ts`) allowlists the same routes; this check is the client's own second gate. */
+  async fetchReadPage(input:{path:string;method:'GET'|'POST';body?:string}):Promise<string>{
+    if(!this.#authenticated)throw Error('authentication_required');
+    let url:URL;
+    try{url=new URL(input.path,ACADEMY_ORIGIN);}catch{throw Error('write_forbidden_direct_read');}
+    const form=input.method==='POST'&&typeof input.body==='string'?new URLSearchParams(input.body):new URLSearchParams();
+    const operation=url.searchParams.get('p_process')??url.searchParams.get('reqCmd')??form.get('p_process')??form.get('reqCmd')??'';
+    const allowed=READ_PAGE_ROUTES.some(r=>r.path===url.pathname&&r.operation===operation&&r.method===input.method);
+    if(url.origin!==ACADEMY_ORIGIN||!allowed)throw Error('write_forbidden_direct_read');
+    const init:RequestInit=input.method==='POST'
+      ?{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},body:input.body??''}
+      :{method:'GET'};
+    let response:Response;
+    try{response=await this.#request(url.pathname+url.search,init,false,'read_page_'+(operation||'page'));}
+    catch(error){
+      // MJ-2: a login redirect of an expired session is a stale session (re-login), as on the direct-servlet path, never a page-shape failure.
+      if(error instanceof AcademyHttpFailure&&[401,403].includes(error.httpStatus)||error instanceof Error&&['source_redirect_rejected','foreign_source_redirect_rejected','source_redirect_contract_rejected'].includes(error.message)){this.close();throw new StaleSessionError('read_page_http_auth_failure');}
+      throw error;
+    }
+    const text=await response.text();
+    if(text.length>2*1024*1024)throw Error('source_response_too_large');
+    if(isStaleSessionResponse(response,text,{expectedFormat:'html',cookieRequired:true})){this.close();throw new StaleSessionError('read_page_stale_session');}
+    return text;
+  }
+  /** Direct read-only servlet call over `https://dc.gang-a.kr` (DR-R1, DR-R2, DR-R6): bypasses `MobileRedirectServlet` and the XML roster pre-gate. */
+  async callDirectServlet(input:{
+    servletPath:string;
+    nameParam:'reqCmd'|'p_process';
+    name:string;
+    method?:'GET'|'POST';
+    params?:Record<string,string>;
+    expectedFormat?:'json'|'enveloped_json'|'html';
+    cookieRequired?:boolean;
+  }):Promise<unknown>{
+    if(!this.#authenticated)throw Error('authentication_required');
+    const method=(input.method??'POST').toUpperCase() as 'GET'|'POST';
+    if(input.servletPath===REGISTRY_MOBILE_REDIRECT_PATH)throw Error('direct_mobile_redirect_forbidden');
+    const form=new URLSearchParams({[input.nameParam]:input.name});
+    for(const [k,v] of Object.entries(input.params??{})){
+      if(k===input.nameParam||k==='request_servlet')throw Error('direct_param_conflict');
+      form.append(k,v);
+    }
+    const bodyStr=form.toString();
+    if(directServletReadEffect(method,input.servletPath,input.name,method==='POST'?bodyStr:undefined)!=='read'){
+      throw Error('write_forbidden_direct_read');
+    }
+    const path=method==='GET'?`${input.servletPath}?${bodyStr}`:input.servletPath;
+    const init:RequestInit=method==='POST'
+      ?{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},body:bodyStr}
+      :{method:'GET'};
+    let response:Response;
+    try{response=await this.#request(path,init,false,`direct_${input.name}`);}
+    catch(error){
+      if(error instanceof AcademyHttpFailure&&[401,403].includes(error.httpStatus)||error instanceof Error&&['source_redirect_rejected','foreign_source_redirect_rejected','source_redirect_contract_rejected'].includes(error.message)){
+        this.close();
+        throw new StaleSessionError('direct_http_auth_failure');
+      }
+      throw error;
+    }
+    const reader=response.body?.getReader();
+    const chunks:Uint8Array[]=[];let total=0;
+    if(reader)try{
+      for(;;){
+        const part=await reader.read();
+        if(part.done)break;
+        total+=part.value.byteLength;
+        if(total>8*1024*1024){await reader.cancel().catch(()=>{});throw Error('source_response_too_large');}
+        chunks.push(part.value);
+      }
+    }finally{reader.releaseLock();}
+    const text=reader?new TextDecoder().decode(Buffer.concat(chunks)):await response.text();
+    const expected=input.expectedFormat??'json';
+    if(isStaleSessionResponse(response,text,{expectedFormat:expected,cookieRequired:input.cookieRequired})){
+      this.close();
+      throw new StaleSessionError('direct_stale_session');
+    }
+    if(expected==='html')return text;
+    if(expected==='enveloped_json'){
+      const match=/SERVER_RET\s*=\s*OK\s*<BR\s*\/?>([\s\S]*?)<END_DATA>/i.exec(text)??/##START_DATA##([\s\S]*?)##END_DATA##/i.exec(text);
+      if(!match)throw Error('source_envelope_drift');
+      return JSON.parse(match[1]!.trim()) as Record<string,unknown>;
+    }
+    const media=(response.headers.get('content-type')??'').split(';')[0]!.trim().toLowerCase();
+    if(media&&media!=='text/x-json'&&media!=='application/json'&&media!=='text/plain'){
+      throw Error('direct_unexpected_content_type');
+    }
+    const parsed=JSON.parse(text) as unknown;
+    if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)){
+      const obj=parsed as Record<string,unknown>;
+      const rc=obj.resultCode??obj.result_code;
+      if(rc===101||rc===102||rc==='101'||rc==='102'){
+        this.close();
+        throw new StaleSessionError('direct_session_result_code');
+      }
+    }
+    return parsed;
   }
   close(){this.#cookies.clear();this.#authenticated=false;this.#testPoolProtocol=null;}
   /** Fixed original DayRecord Main document; selector/date metadata only, never roster rows or handlers. */
@@ -356,6 +752,7 @@ export class AcademyHttpClient {
   async #request(path:string,init:RequestInit={},followLoginRedirect=false,sourceOperation?:string):Promise<Response>{
     const url=new URL(path,ACADEMY_ORIGIN);
     if(url.origin!==ACADEMY_ORIGIN||url.username||url.password||url.hash)throw Error('fixed_academy_origin_required');
+    assertReadModeRequest(init.method,url,init.body);
     const headers=new Headers(init.headers);
     if(headers.has('cookie')||headers.has('authorization'))throw Error('caller_credentials_rejected');
     const cookie=[...this.#cookies].filter(([,v])=>url.pathname.startsWith(v.path)).map(([k,v])=>k+'='+v.value).join('; ');
@@ -1068,13 +1465,15 @@ export class AcademyHttpClient {
     const {path:servlet}=examRouteOf(path);
     if(examRouteClass(method,servlet,operation)!==expected)throw Error('exam_route_class_mismatch');
     if(!this.#authenticated)throw Error('authentication_required');
-    let html:string;
-    try{html=await readBoundedLmsPage(await this.#request(path,{method,...init},false,'exam_'+operation));}
-    catch(error){
-      if(error instanceof AcademyHttpFailure&&[401,403].includes(error.httpStatus)||error instanceof Error&&['source_redirect_rejected','foreign_source_redirect_rejected','source_redirect_contract_rejected'].includes(error.message)){this.close();throw Error('authentication_required');}
+    let response:Response,html:string;
+    try{
+      response=await this.#request(path,{method,...init},false,'exam_'+operation);
+      html=await readBoundedLmsPage(response);
+    }catch(error){
+      if(error instanceof AcademyHttpFailure&&[401,403].includes(error.httpStatus)||error instanceof Error&&['source_redirect_rejected','foreign_source_redirect_rejected','source_redirect_contract_rejected'].includes(error.message)){this.close();throw new StaleSessionError('exam_http_auth_failure');}
       throw error instanceof LmsReadRefusal?Error(error.code):error;
     }
-    if(/<input\b[^>]*\btype\s*=\s*["']?password\b|<form\b[^>]*\bname\s*=\s*["']?loginForm\b/i.test(html)){this.close();throw Error('authentication_required');}
+    if(expected==='read'?isStaleSessionResponse(response,html,{expectedFormat:servlet===OBJECT_SELECT_PATH?'json':'html'}):/<input\b[^>]*\btype\s*=\s*["']?password\b|<form\b[^>]*\bname\s*=\s*["']?loginForm\b/i.test(html)){this.close();throw new StaleSessionError('exam_stale_session');}
     return html;
   }
   /** One GET of a route the exam lists class read: the AutoModify, CheckMunhang, TestHangServlet Main and Validate requests. */

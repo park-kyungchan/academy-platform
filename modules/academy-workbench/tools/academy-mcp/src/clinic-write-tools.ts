@@ -4,13 +4,14 @@ import {isAbsolute,resolve} from 'node:path';
 import {z} from 'zod';
 import type {McpServer} from '@modelcontextprotocol/server';
 import {publicReadFailure,readFailureResult} from './read-failure.ts';
+import {pcDiagnosticOf} from './pc-executor.ts';
 import {academyRoutingDescription} from './routing-context.ts';
 import {
   GatedWriteLedger,GatedWriteRefusal,REVIEW_TOKEN_TTL_MS,changeSha256Of,openAttempts,reviewTokenOf,sha256Hex,stepsOf,verifyReviewToken,
   type AttemptRecord,type LedgerRecord,type LedgerLock,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger';
 import {
-  CLINIC_MODES,CLINIC_TOOL_FAMILY,CLINIC_WIRE,BOOK_INCORRECT_PAGE,CLINIC_PAGE,clinicReadbackFields,expectedWireHash,parseClinicReadback,parseWriteResponse,
+  CLINIC_MODES,CLINIC_TOOL_FAMILY,CLINIC_WIRE,BOOK_INCORRECT_PAGE,CLINIC_PAGE,clinicReadbackFields,expectedWireHash,parseClinicReadback,clinicSourceScoring,parseWriteResponse,
   parseWrongNoteResult,parseWrongNoteSources,qualifyClinicChange,qualifyClinicRequest,scopeKeyOf,wireSha256OfPage,wrongNoteFields,writeFields,
   type ClinicChange,type ClinicKind,type ExpectedWireHashes,type WireFields,type WrongNoteSource,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite';
@@ -77,7 +78,7 @@ export interface ClinicPaperPrinter {printClinicList(printList:readonly unknown[
 const optional=z.unknown().optional();
 /** The review input. Target keys are checked by the service (a missing or non-numeric key is `public_scope_forbidden`, R7), and unknown members are kept so that a public-scope flag is refused by name. */
 export const clinicPaperReviewSchema=z.looseObject({
-  kind:z.enum(['book_incorrect','clinic']),studentKey:optional,courseKey:optional,bookNo:optional,testingNo:optional,testingNos:optional,
+  kind:z.enum(['book_incorrect','clinic']).optional(),studentKey:optional,studentName:optional,courseKey:optional,bookNo:optional,testingNo:optional,sourceTestingNo:optional,testingNos:optional,
   clinicMode:z.enum(CLINIC_MODES).optional(),createSimilar:z.boolean().optional(),similarCount:z.number().optional(),
   createAdvance:z.boolean().optional(),advanceCount:z.number().optional(),patList:z.array(z.unknown()).optional(),
 });
@@ -91,6 +92,15 @@ const refused=(error:unknown,extra:Record<string,unknown>={})=>{
   return {status:'refused' as const,code:failure.code,reasonCode:failure.code,failure,academyWrites:0,...CLEAN,...extra};
 };
 
+/** The mode of a review from its members, no `kind` selector: `sourceTestingNo` (the clinic's source attempt) is a clinic, `courseKey`+`bookNo` a wrong-note of that book. An explicit `kind` of an older caller is kept. */
+export function inferClinicKind(raw:unknown):unknown{
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return raw;
+  const {sourceTestingNo,studentName:_name,...rest}=raw as Record<string,unknown>;
+  const hasSource=rest.testingNo!==undefined||sourceTestingNo!==undefined;
+  const kind=rest.kind??(sourceTestingNo!==undefined?'clinic':rest.courseKey!==undefined&&rest.bookNo!==undefined?'book_incorrect':hasSource?'clinic':undefined);
+  return {...rest,...(kind!==undefined?{kind}:{}),...(sourceTestingNo!==undefined&&rest.testingNo===undefined?{testingNo:sourceTestingNo}:{})};
+}
+
 export class ClinicPaperService {
   #tail:Promise<unknown>=Promise.resolve();
   readonly ledger:GatedWriteLedger;
@@ -102,7 +112,7 @@ export class ClinicPaperService {
   /** One LMS session and one ledger lock serve one call at a time in this process. */
   #serial<T>(run:()=>Promise<T>):Promise<T>{const next=this.#tail.then(run,run);this.#tail=next.catch(()=>undefined);return next;}
 
-  review(raw:unknown){return this.#serial(()=>this.#review(raw));}
+  review(raw:unknown){return this.#serial(()=>this.#review(inferClinicKind(raw)));}
   async save(raw:unknown){
     const carry:PrintCarry={};
     const answer=await this.#serial(()=>this.#save(raw,carry));
@@ -116,7 +126,7 @@ export class ClinicPaperService {
       if(status!=='saved'||!carry.printList)pdf={status:'unavailable',reasonCode:'clinic_print_list_unavailable',pdfs:[]};
       else if(!this.options.printer)pdf={status:'unavailable',reasonCode:'pc_executor_not_configured',pdfs:[]};
       else pdf=await this.options.printer.printClinicList(carry.printList,carry.keyNo!);
-    }catch(error){pdf={status:'unavailable',...readFailureResult(error,'paper_print_unqualified_no_automatic_retry'),pdfs:[]};}
+    }catch(error){pdf={status:'unavailable',...readFailureResult(error,'paper_print_unqualified_no_automatic_retry'),...pcDiagnosticOf(error),pdfs:[]};}
     finally{delete carry.printList;}
     const paperKeys=Array.isArray((answer as {paperKeys?:unknown}).paperKeys)?(answer as {paperKeys:string[]}).paperKeys:[];
     if(pdf.status!=='rendered')pdf={...pdf,nextStep:paperKeys.length
@@ -180,7 +190,13 @@ export class ClinicPaperService {
           records=this.ledger.read();
         }
         let change:ClinicChange,testingSources:WrongNoteSource[]|null=null;
-        if(request.kind==='clinic')change=request;
+        if(request.kind==='clinic'){
+          // A source attempt without a wrong item (a 100-point attempt) makes no clinic paper: refused here, before a token exists.
+          let scoring:ReturnType<typeof clinicSourceScoring>=null;
+          try{scoring=clinicSourceScoring(await this.backend.postTestpageSelectEx(clinicReadbackFields({studentKey,testingNo:request.testingNo})),studentKey);}catch{scoring=null;}
+          if(scoring&&scoring.wrongCount===0&&scoring.unscoredCount===0&&scoring.correctCount>0)throw new GatedWriteRefusal('clinic_no_wrong_items');
+          change=request;
+        }
         else{
           let found:string[];
           try{
@@ -249,7 +265,15 @@ export class ClinicPaperService {
         nextStep:'The attempt stays open. Call academy_clinic_paper_review for the same target: it reconciles by a read-only readback, or answers reconcile_blocks_retry when the LMS cannot show the result.',...extra});
       let parsed:ReturnType<typeof parseWriteResponse>;
       try{parsed=parseWriteResponse(answer,studentKey);}
-      catch{return unverified('clinic_response_unverified',this.#keepUnparsed(answer,received.raw,{attemptId,scopeKey,record}));}
+      catch(error){
+        // `{result:'OK',print_list:[]}`: the LMS answered and created no paper. The attempt is closed absent, so it never blocks a retry.
+        if(error instanceof Error&&error.message==='clinic_nothing_created'){
+          markAbsent();
+          return refused(error,{kind:change.kind,studentKey,scopeKey,attemptId,effectStatus:'none_created' as const,responseSha256:sha256Hex(received.raw?.raw??answer),lmsWriteRequests:1,
+            nextStep:'The LMS answered OK and created no paper (a clinic needs at least one wrong item). The attempt is closed; nothing is open. Review the source attempt\'s wrongItems before another review.'});
+        }
+        return unverified('clinic_response_unverified',this.#keepUnparsed(answer,received.raw,{attemptId,scopeKey,record}));
+      }
       try{this.ledger.append(record('response_received','open',{responseSha256:parsed.responseSha256,paperKeys:parsed.paperKeys}));}
       catch{return unverified('ledger_unavailable',{printListSha256:parsed.printListSha256,paperKeys:parsed.paperKeys});}
       try{                                                                                         // R14: the read-only scope readback
@@ -267,6 +291,8 @@ export class ClinicPaperService {
         }catch{delete carry.printList;}
       }
       return {status:'saved' as const,kind:change.kind,studentKey,scopeKey,attemptId,paperKeys:parsed.paperKeys,paperCount:parsed.paperCount,printListSha256:parsed.printListSha256,
+        // No paper key in the answer: the member names (no values) of its papers show which member could carry it.
+        ...(parsed.paperKeys.length===0?{printListKeys:parsed.printListKeys}:{}),
         readback:'scope_confirmed_by_read_only_request',academyWrites:1,...CLEAN};
     }catch(error){
       // Once the write request may have left, an exception is rethrown so that the audit layers record an unknown effect.
@@ -294,14 +320,20 @@ export class ClinicPaperService {
 }
 
 /** The two tools on the dailyrecord endpoint (src/dailyrecord-server.ts). */
-export function registerClinicPaperTools(server:McpServer,service:ClinicPaperService){
+export function registerClinicPaperTools(server:McpServer,service:ClinicPaperService,prepareReview:(raw:Record<string,unknown>)=>Promise<Record<string,unknown>>=async raw=>raw){
   const result=(value:unknown)=>{const structuredContent=JSON.parse(JSON.stringify(value)) as Record<string,unknown>;
     return {content:[{type:'text' as const,text:JSON.stringify(structuredContent)}],structuredContent};};
   server.registerTool('academy_clinic_paper_review',{
     title:'오답·클리닉지 검토',
-    description:academyRoutingDescription('academy_clinic_paper_review','Read-only review of a wrong-note or clinic paper: kind book_incorrect (studentKey, courseKey, bookNo, testingNos from sections[].testingNo of academy_clinic_paper_status_get) or clinic (studentKey, testingNo, clinicMode multiply/divide/custom, createSimilar, createAdvance). Answers the exact change, testingSources and a reviewToken (15 minutes).'),
+    description:academyRoutingDescription('academy_clinic_paper_review','Read-only review of a wrong-note or clinic paper: kind book_incorrect (studentKey, courseKey, bookNo, testingNos from sections[].testingNo of academy_textbook_results_get) or clinic (studentKey, testingNo, clinicMode multiply/divide/custom, createSimilar, createAdvance). Answers the exact change, testingSources and a reviewToken (15 minutes).'),
     inputSchema:clinicPaperReviewSchema,annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:service.backend!==null},
-  },async input=>result(await service.review(input)));
+  },async input=>{
+    let prepared:Record<string,unknown>;
+    // A refusal of the preparer (student_key_name_conflict, student_not_found, …) is a structured failure, not a protocol error.
+    try{prepared=await prepareReview(input as Record<string,unknown>);}
+    catch(error){const failure=(error as {failure?:unknown}|null)?.failure;if(failure&&typeof failure==='object')return result({...failure,contract:'academy.read-failure/1'});throw error;}
+    return result(await service.review(prepared));
+  });
   server.registerTool('academy_clinic_paper_save',{
     title:'오답·클리닉지 저장(LMS 쓰기)',
     description:academyRoutingDescription('academy_clinic_paper_save','Creates the wrong-note or clinic paper that academy_clinic_paper_review reviewed, once, only with the teacher\'s approval (userApproved true). Answers saved after a read-only scope readback, else unverified; never retry an unverified save. printPdf true: a saved call also prints the papers of its write answer on the PC (pdf member).'),

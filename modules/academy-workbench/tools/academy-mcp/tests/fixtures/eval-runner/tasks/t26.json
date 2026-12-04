@@ -1,0 +1,27 @@
+{
+ "id": "t26",
+ "pattern": "handover_history",
+ "turns": [
+  {
+   "text": "Invented prompt t26: Invented Student"
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_assessment_results_get",
+   "arguments": {
+    "studentKey": "77001",
+    "startDate": "2040-01-01",
+    "endDate": "2040-01-16",
+    "testType": "dailytest"
+   }
+  }
+ ],
+ "edu": [],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t26 pass \"$@\"",
+  "check"
+ ]
+}

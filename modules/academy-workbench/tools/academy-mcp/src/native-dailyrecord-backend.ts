@@ -1,5 +1,6 @@
 import type {CismBlockRead,CismReport} from '../../../../../apps/academy/dc-gang-a/src/lms/cismWeeklyProtocol';
 import {createHash,randomUUID} from 'node:crypto';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {readFileSync,lstatSync,realpathSync,closeSync,fsyncSync,mkdirSync,openSync,writeSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -17,6 +18,9 @@ import {isTextbookBookLabel} from '../../../../../apps/academy/dc-gang-a/src/lms
 import {itemAnswerLookupSchema} from './item-answer-lookup.ts';
 import {bookSelectionOf,chooseBookBinding,type BookSelection} from './read-input.ts';
 import type {HistoricalBindingReader} from './historical-binding-reader.ts';
+import {COURSE_D_MANAGE_PATH} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry';
+import {runInRequestMode} from '../../../../../apps/academy/dc-gang-a/src/lms/readModeGuard';
+import {BookKeysCache,preResolvedBindingsSchema,resolveBookKey,type CourseRow,type PreResolvedBinding} from './book-key-resolver.ts';
 import {courseBookSummary,type CourseBookReport} from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport';
 import {TEXTBOOK_SECTION_NOT_IN_EITHER} from '../../../../../apps/academy/dc-gang-a/src/lms/textbookSectionIndex';
 import type {DailyRecordTeacherScope} from './dailyrecord-read.ts';
@@ -51,6 +55,11 @@ interface SourcePort {
   readResultPrintList?(testingNo:string,studentKey:string):Promise<Record<string,unknown>[]>;
   paperPrintPrincipal?():{schoolKey:string;teacherKey:string};
   authenticate(credential:{username:string;password:string}):Promise<unknown>;
+  /** Owner session reuse (DR-R5): present on the current client; absent on older bundles and fakes (no cache is used then). */
+  hydrateSession?(cookies:{jsessionId:string;path?:string},principal?:{teacherKey:string;collegeKey:string}):void;
+  exportSessionCookie?():{jsessionId:string;path:string}|null;
+  callDirectServlet?(input:{servletPath:string;nameParam:'reqCmd'|'p_process';name:string;method?:'GET'|'POST';params?:Record<string,string>;expectedFormat?:'json'|'enveloped_json'|'html';cookieRequired?:boolean}):Promise<unknown>;
+  fetchReadPage?(input:{path:string;method:'GET'|'POST';body?:string}):Promise<string>;
   discoverDayRecordGroups(input:{teacherLabel:string;date:string}):Promise<{groups:{groupId:string}[]}>;
   execute(input:unknown):Promise<{dayRecords:Row[]}>;
   /** `previousRecordKey` and `previousDate` are null on a first lesson, whose fields hold no `previousHomeworkAssessment`. */
@@ -114,7 +123,7 @@ const directKey=(value:string)=>/^[1-9][0-9]{0,15}$/.test(value)&&Number(value)<
 /** The book a call reads: a live binding (R1), historical keys (R2), or a question to the teacher. */
 type BookChoiceResult=
   |{kind:'live';binding:LiveBinding;bookSelection:{bookSelection?:BookSelection}}
-  |{kind:'historical';courseKey:string;bookNo:string;label:string|null;bookSelection:{bookSelection?:BookSelection}}
+  |{kind:'historical';courseKey:string;bookNo:string;label:string|null;source?:'explicit'|'book_keys_cache'|'edu_academy_memory';bookSelection:{bookSelection?:BookSelection}}
   |{kind:'interview';candidates:{bookLabel:string;bookNo:string;courseKey?:string}[];hints:boolean;bookSelection:{bookSelection?:BookSelection}};
 const normalizedTitle=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[\s\[\](){}<>「」『』【】·,._~-]+/g,'');
 /** The report's book title agrees with a known label: the same text when normalized, one inside
@@ -125,7 +134,7 @@ export function bookTitleAgrees(title:string,label:string):boolean{
   if(a===b||a.includes(b)||b.includes(a))return true;
   return chooseBookBinding(label,[{bookLabel:title}]).kind==='selected';
 }
-type Admission={teacherId:string;teacherLabel:string;date?:string;students:{studentId:string;displayName:string}[];sourceBundleSha256:string};
+type Admission={teacherId:string;teacherLabel:string;/** The owner's college key; `GetMyCourseList` (PC-R2 layer 4) needs it when no owner session is bound. */collegeKey?:string;date?:string;students:{studentId:string;displayName:string}[];sourceBundleSha256:string};
 const fields=['progress','homework','lessonMemo','attendance','dailyTestAssessment','previousHomeworkAssessment'] as const;
 const targetOf=(row:Target):Target=>Object.fromEntries(['studentName','date','groupId','teacherKey','studentKey','courseKey','recordKey','membershipKey'].map(k=>[k,row[k as keyof Target]])) as Target;
 const observationTarget=(t:Target):DailyRecordObservation['target']=>({sourceNamespace:'academy.lms.dayrecord',teacherId:t.teacherKey,studentId:t.studentKey,lessonDate:t.date,courseId:t.courseKey,membershipId:t.membershipKey,recordId:t.recordKey});
@@ -215,6 +224,24 @@ function publicPrestudyRefusal(error:unknown):never{
   if(message==='prestudy_source_rejected')throw Error('source_rejected');
   throw error;
 }
+
+/** DR-R5: the session mode of the running tool call. `*_save` tools run as `write` (fresh `authenticate()`, never the cache, never a retry);
+ * everything else is a read or review that may reuse the owner session cache. */
+export type OwnerSessionMode='read'|'write';
+const sessionMode=new AsyncLocalStorage<OwnerSessionMode>();
+/** MJ-1: the same mode is set on the request store of the client (`readModeGuard.ts`), so that `#request` of a client in `read` mode refuses a request that is not
+ * on the read routes. A client built into a pinned bundle has its own store: its `runInRequestMode` export is captured by `nativeDailyRecordConfiguration`. */
+let bundleRequestMode:(<T>(mode:OwnerSessionMode,fn:()=>T)=>T)|null=null;
+export const runInSessionMode=<T>(mode:OwnerSessionMode,fn:()=>T):T=>sessionMode.run(mode,()=>runInRequestMode(mode,()=>bundleRequestMode?bundleRequestMode(mode,fn):fn()));
+export const sessionModeOfTool=(toolName:string):OwnerSessionMode=>/_save$/.test(toolName)?'write':'read';
+/** The owner session cache of the read paths: `cache` is `OwnerSessionCache` of academyHttpClient.ts. */
+export interface OwnerSessionBinding {
+  cache:{read(p:{teacherKey:string;collegeKey:string}):{jsessionId:string}|null;write(p:{teacherKey:string;collegeKey:string},jsessionId:string):unknown;touch(p:{teacherKey:string;collegeKey:string},existing:never):unknown;clear():void};
+  principal:{teacherKey:string;collegeKey:string};
+}
+/** Client methods that write (`applyCismField`, `applyJournalAction`, `writeExamGet`, `writeExamMultipart`, a future `save…` or `create…`): never replayed. */
+const NON_REPLAYABLE_METHOD=/^(?:apply|write|save|create|submit|update|delete|set|send)[A-Z]/;
+const isAuthFailure=(error:unknown)=>error instanceof Error&&(error.name==='StaleSessionError'||error.constructor.name==='StaleSessionError'||error.message==='authentication_required');
 export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRecordWriteBackend {
   #ready:Promise<unknown>|undefined;
   #sourceResolved=new Map<string,{studentId:string;displayName:string;lessonDate?:string;at:number}>();
@@ -225,7 +252,42 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     _legacyOwnerAdmission:unknown=null,_legacyStudentNames:unknown=null,_legacyMetadataAdmission:unknown=null,
     readonly saveApproval:DailyRecordSaveApproval|null=null,
     /** The read-only edu-academy-memory bindings of the direct-key fallback; null: explicit keys only. */
-    readonly historicalBindings:HistoricalBindingReader|null=null){}
+    readonly historicalBindings:HistoricalBindingReader|null=null,
+    /** Owner session reuse for reads and reviews; null: every call authenticates fresh. */
+    readonly sessionBinding:OwnerSessionBinding|null=null,
+    /** The owner-private `book-keys-cache.json` of every `(student, course, book number, label)` seen active (PC-R2); null: not kept. */
+    readonly bookKeys:BookKeysCache|null=null){
+    if(sessionBinding&&typeof client.hydrateSession==='function'&&typeof client.exportSessionCookie==='function')this.client=this.#sessionAware(client);
+  }
+  #hydrated=false;#reauthed=false;#readyCached:Promise<unknown>|undefined;
+  /** Read-mode calls of the client retry once, after one fresh login, when a hydrated cached session turns out stale (DR-R5). Writes pass straight through. */
+  #sessionAware(raw:SourcePort):SourcePort{
+    const self=this;
+    return new Proxy(raw,{get(target,prop,receiver){
+      const value=Reflect.get(target,prop,target);
+      if(typeof value!=='function'||prop==='authenticate'||prop==='close')return typeof value==='function'?value.bind(target):value;
+      return (...args:unknown[])=>{
+        const call=()=>(value as (...a:unknown[])=>unknown).apply(target,args);
+        let first:unknown;
+        try{first=call();}catch(error){throw error;}
+        if(!(first instanceof Promise))return first;
+        // MJ-1: a call is replayed after the re-login only in `read` mode and only for a client method that is not a write; any other call (a `*_save` call, a call outside a
+        // tool call, a write method) fails with its first answer. In `read` mode `#request` refuses a request that is not a read anyway.
+        const replayable=sessionMode.getStore()==='read'&&!NON_REPLAYABLE_METHOD.test(String(prop));
+        return first.catch(async error=>{
+          if(!replayable||!self.#hydrated||self.#reauthed||!isAuthFailure(error))throw error;
+          self.#reauthed=true;self.#hydrated=false;
+          self.sessionBinding!.cache.clear();target.close();
+          try{
+            await target.authenticate(self.credential());
+            const fresh=target.exportSessionCookie!();
+            if(fresh)self.sessionBinding!.cache.write(self.sessionBinding!.principal,fresh.jsessionId);
+          }catch(authError){self.sessionBinding!.cache.clear();throw isAuthFailure(authError)?Error('authentication_required'):authError;}
+          return call();
+        });
+      };
+    }}) as SourcePort;
+  }
   /** The student of a name-keyed read: the launch's own pair for that name, else the one
    * exact match of the source's name search, under the exact-name rules of the resolver. */
   async #studentByName(displayName:string):Promise<{studentId:string;displayName:string}>{
@@ -520,8 +582,20 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
    * book; for the direct-key fallback that page is a live list without the requested book
    * (R1, R5), and the historical keys are then verified by their own reads (R4). */
   async #liveBindings(student:{studentId:string;displayName:string},emptyAllowed:boolean):Promise<LiveBinding[]>{
-    try{return await this.client.readTextbookBindings!({teacherLabel:this.admission.teacherLabel,studentName:student.displayName,studentKey:student.studentId});}
+    let rows:LiveBinding[];
+    try{rows=await this.client.readTextbookBindings!({teacherLabel:this.admission.teacherLabel,studentName:student.displayName,studentKey:student.studentId});}
     catch(error){if(emptyAllowed&&error instanceof Error&&error.message==='textbook_binding_source_unqualified')return [];throw error;}
+    // PC-R2 layer 2: every active row seen is kept, so the book stays resolvable after it completes.
+    this.bookKeys?.record(rows.filter(b=>b.studentKey===student.studentId));
+    return rows;
+  }
+  /** `GetMyCourseList` of one student: its active and completed courses (PC-R2 layer 4). */
+  async #courseRows(student:{studentId:string}):Promise<CourseRow[]>{
+    if(!this.client.callDirectServlet)throw Error('direct_transport_unavailable');
+    const answer=await this.client.callDirectServlet({servletPath:COURSE_D_MANAGE_PATH,nameParam:'reqCmd',name:'GetMyCourseList',method:'POST',
+      params:{student_pri_no:student.studentId,clg_no:this.sessionBinding?.principal.collegeKey??this.admission.collegeKey??''},expectedFormat:'json'}) as {data?:{course_list?:unknown}};
+    const list=Array.isArray(answer?.data?.course_list)?answer.data!.course_list as Record<string,unknown>[]:[];
+    return list.filter(c=>c&&c.course_key!=null).map(c=>({courseKey:String(c.course_key),courseName:String(c.course_name??''),courseStatus:String(c.course_status??'')}));
   }
   /** The live choice as before: the exact label wins, then a loose name (brand, grade-term,
    * volume) that agrees with one binding; several or none ask with every candidate. */
@@ -650,23 +724,29 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
   /** The official course-book report of one student's book for academy_official_report_pdf_get:
    * explicit keys (all three, the student key the resolved student's), else the book the label
    * selects, live list first and active memory bindings after it, as the section read chooses. */
-  async readCourseBookReportByName(input:{displayName:string;bookLabel?:string;courseKey?:string;bookNo?:string;studentKey?:string}):Promise<
-    {kind:'report';student:{studentId:string;displayName:string};courseKey:string;bookNo:string;bindingSource?:'historical_key_registry';report:CourseBookReport;bookSelection?:BookSelection}
+  async readCourseBookReportByName(input:{displayName:string;bookLabel?:string;courseKey?:string;bookNo?:string;studentKey?:string;preResolvedBindings?:readonly PreResolvedBinding[]}):Promise<
+    {kind:'report';student:{studentId:string;displayName:string};courseKey:string;bookNo:string;bindingSource?:'historical_key_registry'|'book_keys_cache'|'edu_academy_memory';report:CourseBookReport;bookSelection?:BookSelection}
     |Extract<TextbookSectionResultsByNameObservation,{kind:'interview_required'}>>{
     if(!this.client.readTextbookBindings)throw Error('textbook_binding_source_port_unavailable');
     const student=await this.#studentByName(input.displayName);
-    const explicit=input.courseKey!==undefined&&input.bookNo!==undefined&&input.studentKey!==undefined
-      ?{courseKey:input.courseKey,bookNo:input.bookNo,studentKey:input.studentKey}:null;
-    if(explicit&&explicit.studentKey!==student.studentId)throw Error('historical_key_unverified');
+    if(input.studentKey!==undefined&&input.studentKey!==student.studentId)throw Error('historical_key_unverified');
     await this.#authenticate();
-    const bindings=await this.#liveBindings(student,explicit!==null||input.bookLabel!==undefined);
-    const choice=explicit||input.bookLabel?await this.#chooseBook(student,bindings,{bookLabel:input.bookLabel,explicit}):this.#chooseLiveBook(student,bindings,undefined);
+    const keyed=input.courseKey!==undefined||input.bookLabel!==undefined;
+    const bindings=await this.#liveBindings(student,keyed);
+    // Layers 1 to 4 (src/book-key-resolver.ts): explicit keys, live rows and the owner cache, forwarded memory bindings, GetMyCourseList.
+    const preResolved=preResolvedBindingsSchema.parse(input.preResolvedBindings??[]);
+    const choice=keyed
+      ?await resolveBookKey({bookLabel:input.bookLabel,explicit:input.courseKey!==undefined?{courseKey:input.courseKey,bookNo:input.bookNo}:null,live:bindings},
+        {cached:this.bookKeys?.read(student.studentId)??[],preResolved,courses:()=>this.#courseRows(student),
+          ...(this.historicalBindings?{memory:async()=>(await this.historicalBindings!.activeBindings(student.displayName,student.studentId)).filter(b=>directKey(b.bookNo)&&directKey(b.courseKey)&&b.bookLabel)}:{})})
+      :this.#chooseLiveBook(student,bindings,undefined);
     if(choice.kind==='interview')return await this.#bookInterview(student,{...choice,hints:false}) as Extract<TextbookSectionResultsByNameObservation,{kind:'interview_required'}>;
     const keys=choice.kind==='live'?{courseKey:choice.binding.courseKey,bookNo:choice.binding.bookNo}:{courseKey:choice.courseKey,bookNo:choice.bookNo};
     const label=choice.kind==='live'?choice.binding.bookLabel:choice.label;
     const report=await this.#verifiedCourseBookReport(student,keys,label);
+    const sources={explicit:'historical_key_registry',book_keys_cache:'book_keys_cache',edu_academy_memory:'edu_academy_memory'} as const;
     return {kind:'report',student:{studentId:student.studentId,displayName:student.displayName},...keys,
-      ...(choice.kind==='historical'?{bindingSource:'historical_key_registry' as const}:{}),report,...choice.bookSelection};
+      ...(choice.kind==='historical'?{bindingSource:sources[choice.source??'explicit']}:{}),report,...choice.bookSelection};
   }
   /** Reverse trace: scan one registered textbook's section index and match
    * item labels to original section items. With several bindings and no exact
@@ -800,8 +880,55 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
   /** The owner's login exchange, once (the read families share it): the direct probe's login (specs/academy-mcp/direct-reads.md R9, R12). */
   authenticateOwner():Promise<unknown>{return this.#authenticate();}
   #authenticate(){
+    // `*_save` calls and every launch without a session binding authenticate fresh; reads and reviews may reuse the owner session (DR-R5).
+    const binding=this.sessionBinding;
+    if(sessionMode.getStore()==='write'||!binding||typeof this.client.hydrateSession!=='function')return this.#authenticateFresh();
+    return this.#readyCached??=Promise.resolve().then(async()=>{
+      const cached=binding.cache.read(binding.principal);
+      if(cached){this.client.hydrateSession!({jsessionId:cached.jsessionId,path:'/'},binding.principal);this.#hydrated=true;
+        try{binding.cache.touch(binding.principal,cached as never);}catch{/* a failed sliding refresh never discards a valid session */}
+        return;}
+      await this.client.authenticate(this.credential());
+      const fresh=this.client.exportSessionCookie?.();
+      if(fresh)try{binding.cache.write(binding.principal,fresh.jsessionId);}catch{/* the cache is an optimisation only */}
+    }).catch(error=>{throw new AcademyReadFailure('authentication','source_authentication_failed','src/native-dailyrecord-backend.ts:#authenticate',error);});
+  }
+  #authenticateFresh(){
     // One retained promise for every read family, including synchronous credential/auth failures.
     return this.#ready??=Promise.resolve().then(()=>this.client.authenticate(this.credential())).catch(error=>{throw new AcademyReadFailure('authentication','source_authentication_failed','src/native-dailyrecord-backend.ts:#authenticate',error);});
+  }
+  /** The ports of the rebuilt entity reads (entity-read-tools.ts, html-read-tools.ts) over this backend's authenticated client. */
+  entityPorts(){
+    const teacherKey=this.admission.teacherId,teacherLabel=this.admission.teacherLabel;
+    const collegeKey=this.sessionBinding?.principal.collegeKey??'';
+    const call=async<T>(fn:()=>Promise<T>)=>{await this.#authenticate();return fn();};
+    const direct=(input:Parameters<NonNullable<SourcePort['callDirectServlet']>>[0])=>call(()=>{
+      if(!this.client.callDirectServlet)throw Error('direct_transport_unavailable');return this.client.callDirectServlet(input);});
+    const principal={teacherKey,collegeKey,teacherLabel};
+    const items={lectureList:async(labels:readonly string[])=>{
+      const raw=await this.readItemAnswers(labels) as {status?:string;answerBlockedReason?:string|null;itemAnswers?:{identity:{lectureKey:string;outerLectureKey:string};answerLiteral:string;sourceUnitName?:string;sourcePatternName?:string;sourceDifficulty?:number;sourcePlaySeconds?:number}[]};
+      if(raw.status==='blocked')throw Error(raw.answerBlockedReason??'item_answer_blocked');
+      return {result:'OK',rows:(raw.itemAnswers??[]).map(r=>({lecture_key:r.identity.lectureKey,outer_lecture_key:r.identity.outerLectureKey,answer:r.answerLiteral,unit_name:r.sourceUnitName,pat_name:r.sourcePatternName,difficulty:r.sourceDifficulty,play_seconds:r.sourcePlaySeconds}))};
+    }};
+    const newDiag={read:async(input:{sortDate?:string})=>{
+      const page=await this.readLmsSchedule({view:'test_results',family:'new_diag',...(input.sortDate?{sortDate:input.sortDate}:{})} as never) as {rows?:Record<string,unknown>[]};
+      return page.rows??[];
+    }};
+    // PC-R2 layers 1 to 4 for the textbook read: the live getTextBookProgress rows (each one is also kept in the owner cache) and the cache.
+    const books={
+      live:async(s:{studentKey:string;studentName:string|null})=>this.client.readTextbookBindings?await call(()=>this.#liveBindings({studentId:s.studentKey,displayName:s.studentName??''},true)):[],
+      cached:(studentKey:string):readonly PreResolvedBinding[]=>this.bookKeys?.read(studentKey)??[],
+      ...(this.historicalBindings?{memory:async(s:{studentKey:string;studentName:string|null})=>(await this.historicalBindings!.activeBindings(s.studentName??'',s.studentKey)).filter(b=>directKey(b.bookNo)&&directKey(b.courseKey)&&b.bookLabel)}:{}),
+    };
+    return {
+      entity:{reader:{callDirectServlet:direct},principal:{teacherKey,collegeKey},items,newDiag,books},
+      html:{principal,direct:direct as never,html:(request:{path:string;method:'GET'|'POST';body?:string})=>call(()=>{
+        if(!this.client.fetchReadPage)throw Error('read_page_transport_unavailable');return this.client.fetchReadPage(request);}),
+        downloadTextbookPdf:async(input:{schoolLevel:TextbookSchoolLevel;documentRef:string})=>{
+          const pdf=await this.readTextbookPdf(input.schoolLevel,input.documentRef) as unknown as Record<string,unknown>;
+          return {documentRef:input.documentRef,filename:String(pdf.filename??''),sha256:String(pdf.sha256??''),byteLength:Number(pdf.byteLength??0),...(typeof pdf.artifactPath==='string'?{artifactPath:pdf.artifactPath}:{})};
+        }},
+    };
   }
   async readItemAnswers(labels:readonly string[]):Promise<unknown>{
     const input=itemAnswerLookupSchema.parse({labels:[...labels],purpose:'Owner-scoped item answer read',currentRequestRef:'native-item-answer'});
@@ -964,7 +1091,7 @@ export function durableSaveConsumeOnce(storeDir:string){
 }
 /** `transport`: the client's request transport (default the client's own, `fetch`); the direct probe passes its
  * transport, which checks every request and keeps the session for the probe's calls (specs/academy-mcp/direct-reads.md R7). */
-export async function nativeDailyRecordConfiguration(args:readonly string[],saveAdmission:DailyRecordSaveAdmission|null=null,saveStoreDir:string|null=null,saveRequestPath:string|null=null,historicalBindings:HistoricalBindingReader|null=null,options:{transport?:SourceTransport}={}){
+export async function nativeDailyRecordConfiguration(args:readonly string[],saveAdmission:DailyRecordSaveAdmission|null=null,saveStoreDir:string|null=null,saveRequestPath:string|null=null,historicalBindings:HistoricalBindingReader|null=null,options:{transport?:SourceTransport;noSessionCache?:boolean}={}){
   if(!args.length)return null;
   if(args.length!==3||args[0]!=='--dailyrecord-native')throw Error('dailyrecord_native_arguments_invalid');
   if(process.getuid?.()!==10000||process.env.HERMES_HOME!==home)throw Error('native_dailyrecord_owner_required');
@@ -984,6 +1111,7 @@ export async function nativeDailyRecordConfiguration(args:readonly string[],save
   // Import the exact verified bytes; never reopen a mutable source pathname for execution.
   const module=await import('data:text/javascript;base64,'+Buffer.from(source.replace('from "jsdom"','from '+JSON.stringify(pathToFileURL(jsdom).href))).toString('base64'));
   if(typeof module.AcademyHttpClient!=='function')throw Error('native_dailyrecord_client_required');
+  if(typeof module.runInRequestMode==='function')bundleRequestMode=module.runInRequestMode as typeof bundleRequestMode;
   const password=process.env.DC_ACADEMY_HTTP_PASSWORD;delete process.env.DC_ACADEMY_HTTP_PASSWORD;
   if(!password)throw Error('native_http_secret_required');
   const client=new module.AcademyHttpClient({teacherLabel:owner.teacherLabel,teacherKey:owner.teacherSourceKey,collegeKey:owner.collegeSourceKey},...(options.transport?[options.transport]:[])) as SourcePort;
@@ -997,7 +1125,12 @@ export async function nativeDailyRecordConfiguration(args:readonly string[],save
       consumeOnce:durableSaveConsumeOnce(saveStoreDir),
     });
   }
-  const backend=new NativeDailyRecordBackend(client,{teacherId:owner.teacherSourceKey,teacherLabel:owner.teacherLabel,
-    date:config.date,students:config.students,sourceBundleSha256:config.sourceBundleSha256},()=>({username:owner.sourceUsername,password}),null,null,null,saveApproval,historicalBindings);
+  // DR-R5: owner session reuse for reads and reviews; the direct probe (own transport) and `noSessionCache` always log in fresh.
+  const principal={teacherKey:String(owner.teacherSourceKey),collegeKey:String(owner.collegeSourceKey)};
+  const sessionBinding:OwnerSessionBinding|null=options.noSessionCache||options.transport||typeof module.OwnerSessionCache!=='function'?null
+    :{cache:new module.OwnerSessionCache({sessionPath:home+'/artifacts/session/lms-session.json',expectedUid:10000}),principal};
+  const backend=new NativeDailyRecordBackend(client,{teacherId:owner.teacherSourceKey,teacherLabel:owner.teacherLabel,collegeKey:String(owner.collegeSourceKey),
+    date:config.date,students:config.students,sourceBundleSha256:config.sourceBundleSha256},()=>({username:owner.sourceUsername,password}),null,null,null,saveApproval,historicalBindings,sessionBinding,
+    options.transport||options.noSessionCache?null:new BookKeysCache(nativeOwnerArtifactsRoot.replace(/\/$/,''),10000));
   return {backend,close:()=>client.close()};
 }

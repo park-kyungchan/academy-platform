@@ -1,4 +1,5 @@
 import {execFile} from 'node:child_process';
+import {lstatSync,readFileSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import {academyBusinessDate} from './read-input.ts';
 
@@ -10,7 +11,7 @@ export interface HistoricalBinding {bookNo:string;courseKey:string;bookLabel:str
 export interface HistoricalBindingReader {
   /** The active bindings of the one store student whose `name` is `displayName` and whose
    * `student_id`, when the store holds one, is `studentId`; [] when no such student. */
-  activeBindings(displayName:string,studentId:string):Promise<HistoricalBinding[]>;
+  activeBindings(displayName:string,studentId:string|undefined):Promise<HistoricalBinding[]>;
 }
 
 /** The subcommands this reader may run: reads only. `bind`, `unbind`, `observed`, `note`,
@@ -37,7 +38,8 @@ export function memoryProcess(memoryBin:string,storePath:string,timeoutMs=15000)
  * `due <slug> <today>` (its complete JSON `bindings`). No error holds a name, slug or key. */
 export class EduAcademyMemoryBindingReader implements HistoricalBindingReader {
   constructor(readonly run:MemoryRun,readonly today:()=>string=()=>academyBusinessDate(Date.now())){}
-  async activeBindings(displayName:string,studentId:string):Promise<HistoricalBinding[]>{
+  /** `studentId` undefined (the bridge knows only the name): any stored id matches; the course-book report verifies the student later. */
+  async activeBindings(displayName:string,studentId:string|undefined):Promise<HistoricalBinding[]>{
     const slugs=(await this.run(['roster'])).split('\n').map(line=>line.split('\t')[0]!.trim()).filter(Boolean);
     if(slugs.length>MAX_ROSTER||slugs.some(slug=>!slugPattern.test(slug)))throw Error('historical_binding_reader_failed');
     const matched:string[]=[];
@@ -49,7 +51,7 @@ export class EduAcademyMemoryBindingReader implements HistoricalBindingReader {
       }
       if(properties.get('name')!==displayName)continue;
       const stored=properties.get('student_id');
-      if(stored!==undefined&&stored!==''&&stored!=='-'&&stored!==studentId)continue;
+      if(studentId!==undefined&&stored!==undefined&&stored!==''&&stored!=='-'&&stored!==studentId)continue;
       matched.push(slug);
     }
     if(matched.length>1)throw Error('historical_binding_ambiguous');
@@ -77,4 +79,32 @@ export function historicalBindingReaderConfiguration(args:readonly string[]){
     i+=2;
   }
   return {remainingArgs,reader};
+}
+
+/** `--memory-bindings <memoryBin> <storePath>` dropped unread (the uid 10000 endpoint never reads the store; the bridge does). */
+export function droppedMemoryBindingArguments(args:readonly string[]){
+  const remainingArgs:string[]=[];
+  for(let i=0;i<args.length;i++){
+    if(args[i]!=='--memory-bindings'){remainingArgs.push(args[i]!);continue;}
+    if(i+2>=args.length)throw Error('memory_bindings_arguments_invalid');
+    i+=2;
+  }
+  return {remainingArgs};
+}
+
+/** The bridge's reader (PC-R2, PC-R3): `--memory-bindings <memoryBin> <storePath>` of its own launch, else `<base>/memory-bindings.json`
+ * (`{schemaVersion:'academy.memory-bindings/1',memoryBin,storePath}`, written once by `endpoint_install.py` from the option an older
+ * dailyrecord spec carried). The file must be a regular, non-link file of this process's uid that no other user can write; anything else
+ * is no reader (nothing is forwarded), never a guess. Release upgrades do not touch the file, so the option survives them. */
+export function bridgeBindingReader(args:readonly string[],base:string):HistoricalBindingReader|null{
+  const fromLaunch=historicalBindingReaderConfiguration(args).reader;
+  if(fromLaunch)return fromLaunch;
+  const path=base.replace(/\/$/,'')+'/memory-bindings.json';
+  try{
+    const stat=lstatSync(path);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.uid!==process.getuid?.()||(stat.mode&0o022)!==0)return null;
+    const value=JSON.parse(readFileSync(path,'utf8')) as Record<string,unknown>;
+    if(value.schemaVersion!=='academy.memory-bindings/1'||typeof value.memoryBin!=='string'||typeof value.storePath!=='string'||Object.keys(value).length!==3)return null;
+    return new EduAcademyMemoryBindingReader(memoryProcess(value.memoryBin,value.storePath));
+  }catch{return null;}
 }

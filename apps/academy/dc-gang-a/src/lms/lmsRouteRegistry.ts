@@ -1208,3 +1208,116 @@ export function examRouteOf(pathWithQuery: string): {path: string; operation: st
   const parsed = new URL(pathWithQuery, 'https://lms.invalid');
   return {path: parsed.pathname, operation: parsed.searchParams.get('p_process') ?? parsed.searchParams.get('reqCmd') ?? ''};
 }
+
+/**
+ * Verified direct-API servlet paths and read-only operations (specs/academy-mcp/direct-reads.md DR-R1..DR-R4).
+ * Direct web-session reads POST directly to `/servlet/controller.<package>.<Class>` and NEVER route via
+ * MobileRedirectServlet. Every unknown or mutating operation defaults fail-closed to 'write'.
+ */
+export const REG_APP_COMMAND_PATH = '/servlet/controller.first.RegAppCommandServlet';
+export const COURSE_D_MANAGE_PATH = '/servlet/controller.coursemanage.CourseDManageServlet';
+export const TEXT_BOOK_MANAGE_PATH = '/servlet/controller.coursemanage.TextBookManageServlet';
+
+export interface DirectReadServletCommand {
+  readonly path: string;
+  readonly nameParam: 'reqCmd' | 'p_process';
+  readonly operation: string;
+  readonly method: 'GET' | 'POST';
+  readonly responseFormat: 'JSON' | 'HTML';
+  readonly reason: string;
+}
+
+export const DIRECT_READ_SERVLET_COMMANDS: readonly DirectReadServletCommand[] = [
+  // first.RegAppCommandServlet (9 verified read commands)
+  {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'getStudentList', method: 'POST', responseFormat: 'JSON', reason: 'Teacher student roster (direct RegAppCommandServlet; read)'},
+  {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'getStudentExamResult', method: 'POST', responseFormat: 'JSON', reason: 'Student assessment score history across date range (direct RegAppCommandServlet; read)'},
+  {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'actTestingSearchList', method: 'POST', responseFormat: 'JSON', reason: 'Teacher exam search list (direct RegAppCommandServlet; read)'},
+  {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'actTestingResultDetail', method: 'POST', responseFormat: 'JSON', reason: 'Per-question exam attempt detail (direct RegAppCommandServlet; read)'},
+  {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'appTestingList', method: 'POST', responseFormat: 'JSON', reason: 'Student testing list with teacher and class attribution (direct RegAppCommandServlet; read)'},
+  {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'getUserWorkBookList', method: 'POST', responseFormat: 'JSON', reason: 'Student registered workbooks (direct RegAppCommandServlet; read)'},
+  {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'actTestTypeList', method: 'POST', responseFormat: 'JSON', reason: 'Assessment test type list by ass_no (direct RegAppCommandServlet; read)'},
+  {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'actExamofScoreList', method: 'POST', responseFormat: 'JSON', reason: 'Per-question point weights by p_no (direct RegAppCommandServlet; read)'},
+  {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'getCourseLastInfo', method: 'POST', responseFormat: 'JSON', reason: 'Last unit key for a student course (direct RegAppCommandServlet; read)'},
+  // coursemanage.CourseDManageServlet (10 verified read commands)
+  {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetTodayClassStudentList', method: 'POST', responseFormat: 'JSON', reason: 'Teacher today class student queue (direct CourseDManageServlet; read)'},
+  {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetMyCourseList', method: 'POST', responseFormat: 'JSON', reason: 'Student active/completed courses and teacher list (direct CourseDManageServlet; read)'},
+  {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetStudentClassStatusList', method: 'POST', responseFormat: 'JSON', reason: 'Student today class status steps (direct CourseDManageServlet; read)'},
+  {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetMyCourseUnitList', method: 'POST', responseFormat: 'JSON', reason: 'Student course units and steps (direct CourseDManageServlet; read)'},
+  {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetMyPreStudyList', method: 'POST', responseFormat: 'JSON', reason: 'Student prestudy video history (direct CourseDManageServlet; read)'},
+  {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetCtPreStudyListInfo', method: 'POST', responseFormat: 'JSON', reason: 'Teacher completed prestudy queue (direct CourseDManageServlet; read)'},
+  {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetUnPreStudyListInfo', method: 'POST', responseFormat: 'JSON', reason: 'Teacher waiting prestudy queue (direct CourseDManageServlet; read)'},
+  {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetPreStudyInfo', method: 'POST', responseFormat: 'JSON', reason: 'Prestudy detail with analysis_key and score (direct CourseDManageServlet; read)'},
+  {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetReservedStudentList', method: 'POST', responseFormat: 'JSON', reason: 'Teacher reserved explanation student list (direct CourseDManageServlet; read)'},
+  {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'getGradeInfo', method: 'POST', responseFormat: 'JSON', reason: 'Grade level code table (direct CourseDManageServlet; read)'},
+  // Web JSON / Enveloped JSON / Active-Book HTML servlets
+  {path: TESTPAGE_SELECT_EX_PATH, nameParam: 'p_process', operation: 'getWrongAnswerNoteResult', method: 'POST', responseFormat: 'JSON', reason: 'Wrong-answer note attempts for course/book/student (read)'},
+  {path: TESTPAGE_SELECT_EX_PATH, nameParam: 'p_process', operation: 'getTestExamList', method: 'POST', responseFormat: 'JSON', reason: 'Exam paper item list (read)'},
+  {path: TESTPAGE_SELECT_EX_PATH, nameParam: 'p_process', operation: 'getTestOption', method: 'GET', responseFormat: 'JSON', reason: 'Exam paper option metadata (read)'},
+  {path: TEXT_BOOK_MANAGE_PATH, nameParam: 'reqCmd', operation: 'getCourseBookReport', method: 'POST', responseFormat: 'HTML', reason: 'Enveloped JSON official course-book report (read)'},
+  {path: TEXT_BOOK_MANAGE_PATH, nameParam: 'reqCmd', operation: 'getTextBookProgress', method: 'POST', responseFormat: 'HTML', reason: 'Active textbook progress table (cookie-required; read)'},
+  {path: TEXT_BOOK_MANAGE_PATH, nameParam: 'reqCmd', operation: 'getTextBookMain', method: 'GET', responseFormat: 'HTML', reason: 'Textbook management page wire (read)'},
+  {path: OBJECT_SELECT_PATH, nameParam: 'reqCmd', operation: 'getStudentList', method: 'POST', responseFormat: 'JSON', reason: 'Student lookup by name (cookie-required; read)'},
+];
+
+/**
+ * Strict read/write classifier for direct servlet requests (DR-R1, DR-R4).
+ * Never permits MobileRedirectServlet; unknown or mutating commands always fail closed as 'write'.
+ */
+export function directServletReadEffect(
+  method: string | undefined,
+  path: string,
+  operation: unknown,
+  body?: unknown,
+): 'read' | 'write' {
+  const verb = (method ?? 'GET').toUpperCase();
+  if (typeof operation !== 'string' || !operation) return 'write';
+  if (path === MOBILE_REDIRECT_PATH) return 'write';
+  if (path === TESTPAGE_SELECT_EX_PATH) {
+    if (verb === 'GET' && operation === 'getTestOption') return 'read';
+    return verb === 'POST' ? testpageSelectExRequestEffect(operation, body) : 'write';
+  }
+  if (path === '/servlet/controller.common.ReportViewServlet') {
+    return reportViewRequestEffect(verb, operation);
+  }
+  return DIRECT_READ_SERVLET_COMMANDS.some(
+    c => c.path === path && c.operation === operation && c.method === verb,
+  ) ? 'read' : 'write';
+}
+
+export function directServletReadRoutes(): LmsRouteDefinition[] {
+  return DIRECT_READ_SERVLET_COMMANDS.map(def => {
+    const cls = def.path.split('.').at(-1) ?? 'DIRECT';
+    const id = `DIRECT_${cls.toUpperCase()}_${def.operation.toUpperCase()}`;
+    const template = `${def.path}?${def.nameParam}=${def.operation}`;
+    return {
+      id,
+      routeId: id,
+      category: def.path.includes('coursemanage') ? 'CourseManageIndex' : 'DirectServlet',
+      servletPath: def.path,
+      processName: def.operation,
+      httpMethod: def.method,
+      http_method: def.method,
+      routeTemplate: template,
+      route_template: template,
+      operation: def.operation,
+      semanticEffect: 'read',
+      semantic_effect: 'read',
+      effect: 'READ_ONLY',
+      description: def.reason,
+      reason: def.reason,
+      evidenceGrade: 'live-route',
+      evidence_grade: 'live-route',
+      evidenceDate: '2026-12-04',
+      evidence_date: '2026-12-04',
+      joinKeyNames: Object.freeze([def.nameParam]),
+      join_key_names: Object.freeze([def.nameParam]),
+      sourceRefs: Object.freeze(['specs/academy-mcp/direct-reads.md#DR-R1']),
+      source_refs: Object.freeze(['specs/academy-mcp/direct-reads.md#DR-R1']),
+      safeToProbe: true,
+      safe_to_probe: true,
+      requiredParams: [def.nameParam],
+      optionalParams: [],
+      responseFormat: def.responseFormat,
+    };
+  });
+}

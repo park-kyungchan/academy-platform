@@ -1,34 +1,33 @@
 import {z} from 'zod';
 import {readFailureResult} from './read-failure.ts';
 import {absentOutputPath,officialReportTarget,qualifiedOutputRoot} from './official-report-pdf.ts';
-import {PcExecutorError,encodeCp949,type PcCleanup} from './pc-executor.ts';
+import {PcExecutorError,pcDiagnosticOf,encodeCp949,type PcCleanup} from './pc-executor.ts';
 import {pdfInfoText,printItemForPc,type PcPaperExecutor,type PrintPrincipal} from './pc-paper-executor.ts';
 import {MAX_EXAM_KEY,PAPER_PRINT_CASES,paperPrintItem,type PaperPrintCase} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
 
 /** `academy_paper_print_pdf_get` (specs/academy-mcp/pc-paper-executor.md): the native PDFs of an existing paper, made only on the
  * user's PC by `StudyQPdfManager.exe` and `ETestMaker.exe` (src/pc-paper-executor.ts) from a print list the Academy server
- * answers directly. `source` `paper`: the paper `paperNo` in the print case `printCase` (`teacher_paper` by default,
- * `student_paper` or `answer_paper`), one item built from `getTestExamList` as the page builds it; `source` `result`: the score
- * paper of one attempt (`testingNo`, `studentKey`), the `print_list` of its score view as the server answered it. Clinic papers
- * are printed by `academy_clinic_paper_save` with `printPdf` (`printClinicList`). Reads only; no Academy write. */
+ * answers directly. The mode is inferred from the members, never selected: `testingNo` with `studentKey` prints the score paper of
+ * one attempt (the `print_list` of its score view as the server answered it); otherwise `paperNo` prints that paper in `printCase`
+ * (`teacher_paper` by default, `student_paper` or `answer_paper`), one item built from `getTestExamList` as the page builds it.
+ * A member the mode does not use is ignored; the earlier `source` member is accepted and ignored. Clinic papers are printed by
+ * `academy_clinic_paper_save` with `printPdf` (`printClinicList`). Reads only; no Academy write. */
 export const paperPrintSources=['paper','result'] as const;
 const key=z.string().regex(/^[1-9][0-9]{0,15}$/);
 export const paperPrintPdfGetSchema=z.object({
-  source:z.enum(paperPrintSources),
+  source:z.enum(paperPrintSources).optional(),
   paperNo:key.optional(),printCase:z.enum(PAPER_PRINT_CASES).optional(),
   testingNo:key.optional(),studentKey:key.optional(),
   outputPath:z.string().min(5).max(512).optional(),
 }).strict().superRefine((v,c)=>{
-  if(v.source==='paper'){
-    if(v.paperNo===undefined)c.addIssue({code:'custom',path:['paperNo'],message:'paper_no_required'});
-    else if(Number(v.paperNo)>MAX_EXAM_KEY)c.addIssue({code:'custom',path:['paperNo'],message:'paper_no_out_of_range'});
-    for(const k of ['testingNo','studentKey'] as const)if(v[k]!==undefined)c.addIssue({code:'custom',path:[k],message:'paper_takes_paper_no_and_print_case'});
+  if(v.testingNo!==undefined){
+    if(v.studentKey===undefined)c.addIssue({code:'custom',path:['studentKey'],message:'studentKey_required'});
     return;
   }
-  for(const k of ['testingNo','studentKey'] as const)if(v[k]===undefined)c.addIssue({code:'custom',path:[k],message:k+'_required'});
-  for(const k of ['paperNo','printCase'] as const)if(v[k]!==undefined)c.addIssue({code:'custom',path:[k],message:'result_takes_testing_no_and_student_key'});
-});
-export type PaperPrintPdfGet=z.infer<typeof paperPrintPdfGetSchema>;
+  if(v.paperNo===undefined)c.addIssue({code:'custom',path:['paperNo'],message:'paper_no_or_testing_no_required'});
+  else if(Number(v.paperNo)>MAX_EXAM_KEY)c.addIssue({code:'custom',path:['paperNo'],message:'paper_no_out_of_range'});
+}).transform(v=>({...v,source:(v.testingNo!==undefined?'result':'paper') as 'paper'|'result'}));
+export type PaperPrintPdfGet=z.output<typeof paperPrintPdfGetSchema>;
 
 export interface PaperPrintBackend {
   /** The school key (`sk`) and teacher key (`uk`) of the signed-in principal. */
@@ -55,7 +54,7 @@ export function withoutRetiredStudyqRunnerArguments(args:readonly string[]){
   return {remainingArgs};
 }
 const failureOf=(error:unknown)=>({...readFailureResult(error,'paper_print_unqualified_no_automatic_retry'),
-  ...(error instanceof PcExecutorError&&error.pcCleanup?{pcCleanup:error.pcCleanup}:{})});
+  ...(error instanceof PcExecutorError&&error.pcCleanup?{pcCleanup:error.pcCleanup}:{}),...pcDiagnosticOf(error)});
 /** The n-th of `count` paths: the path itself for one item, else `-<n>` before `.pdf`. */
 const nthPath=(path:string,n:number,count:number)=>count===1?path:path.replace(/\.pdf$/,'-'+n+'.pdf');
 

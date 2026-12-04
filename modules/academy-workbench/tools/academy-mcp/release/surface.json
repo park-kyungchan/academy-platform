@@ -2,400 +2,52 @@
  "schemaVersion": "academy.mcp-surface/1",
  "tools": [
   {
-   "name": "academy_runtime_inspect",
-   "title": "MCP release·업무·원천 계약",
-   "description": "This server; no student rows. view: 'identity' = release 세대, pointer, 브리지 해시, surfaceSha256; no other argument. 'capabilities' = work it knows (이 MCP로 할 수 있는 일), no LMS request: capabilityView 'hierarchy' (default), 'operations' (offset, limit), 'source_contract' with operationId, or 'workflow_rules'; workflow, domain filter. 'source_contracts' = one LMS page's static program, not run: kind 'printed_code' (출력코드 변환기), 'daily_test_catalog', 'middle1_definitions' or 'elementary5_fraction_definitions' (unitCodes, unitNames optional). 'paper_contracts' = form fields and functions of the paper search and TestPool pages (시험 검색 폼, 읽기 계약). Contract views need studentId (studentKey). Read only.",
+   "name": "academy_runtime_identity",
+   "title": "MCP release 정보",
+   "description": "This server's release: generation, surfaceSha256, bridge digest, endpoints and the tool list of the pinned surface. No arguments, no LMS request.",
    "inputSchema": {
     "type": "object",
-    "properties": {
-     "view": {
-      "type": "string",
-      "enum": [
-       "identity",
-       "capabilities",
-       "source_contracts",
-       "paper_contracts"
-      ]
-     },
-     "capabilityView": {
-      "type": "string",
-      "enum": [
-       "hierarchy",
-       "operations",
-       "source_contract",
-       "workflow_rules"
-      ]
-     },
-     "workflow": {
-      "type": "string"
-     },
-     "domain": {
-      "type": "string"
-     },
-     "operationId": {
-      "type": "string"
-     },
-     "offset": {
-      "type": "integer"
-     },
-     "limit": {
-      "type": "integer"
-     },
-     "studentId": {
-      "type": "string"
-     },
-     "kind": {
-      "type": "string",
-      "enum": [
-       "printed_code",
-       "daily_test_catalog",
-       "middle1_definitions",
-       "elementary5_fraction_definitions"
-      ]
-     },
-     "unitCodes": {
-      "type": "array",
-      "items": {
-       "type": "string"
-      }
-     },
-     "unitNames": {
-      "type": "object"
-     }
-    },
-    "required": [
-     "view"
-    ]
+    "properties": {},
+    "additionalProperties": false
    }
   },
   {
-   "name": "academy_dailyrecord_get",
-   "title": "DailyRecord(수업일지) 조회",
-   "description": "DailyRecord (수업일지, 일지) reads; no LMS write. view 'record' (default): one student's live record of one date: fields[] (field, before.value, code label before.label; progress 진도, homework 숙제, lessonMemo 메모, attendance 출결, DT and homework assessments), assessmentCodeLabels, scope, authoringHandle. For every 일지 or 기록 조회 and a save's readback. displayName: the name as written. lessonDate: omit for today, else YYYY-MM-DD, 오늘, 어제, 11월 16일 or 11/16 (Asia/Seoul). fields: names to return (default all six). detail 'compact' drops authoringHandle. student_name_not_found: no record that date. 'intake': before-state of a scope with observationHandle and interviews; only when record gave authoringHandle null, or after stale_source. scope (from record) in context.scope or top-level (sourceNamespace, teacherId, studentId, lessonDate); context members (schemaVersion, purpose, currentRequestRef, selectedFields, memoAnswer, facts) may be top-level, given once (context_member_conflict); fields, suppliedValues. 'status': save attempts of scope (저장 실행 상태): per-field executions, requestRef, state, who; no LMS request; requestRef adds its audit. 'reconcile': reads the LMS once and classes each unresolved save of the record persisted, not_persisted or conflict (연결 끊김, 들어갔는지 확인); context as for review. To close one as not landed: resolution {request: {requestRef, instruction: {text: the user's words}}, executions: [{requestRef, field}] from 'status'}; not_persisted needs a new review and save. Writes: academy_dailyrecord_review.",
+   "name": "academy_student_get",
+   "title": "학생·수강·담당 교사",
+   "description": "No student: the teacher roster. With studentKey and/or studentName: the student, teachers, courses (active and completed: courseKey, courseStatus, teacherKey, teacherName), workbooks, class status; courseKey or includeUnits adds course units.",
    "inputSchema": {
     "type": "object",
     "properties": {
-     "view": {
-      "type": "string",
-      "enum": [
-       "record",
-       "intake",
-       "status",
-       "reconcile"
-      ]
-     },
-     "detail": {
-      "type": "string",
-      "enum": [
-       "full",
-       "compact"
-      ]
-     },
-     "displayName": {
+     "studentKey": {
       "type": "string"
-     },
-     "purpose": {
-      "type": "string"
-     },
-     "currentRequestRef": {
-      "type": "string"
-     },
-     "lessonDate": {
-      "type": "string"
-     },
-     "fields": {
-      "type": "array",
-      "items": {
-       "type": "string",
-       "enum": [
-        "progress",
-        "homework",
-        "lessonMemo",
-        "attendance",
-        "dailyTestAssessment",
-        "previousHomeworkAssessment"
-       ]
-      }
-     },
-     "context": {
-      "type": "object"
-     },
-     "scope": {
-      "type": "object"
-     },
-     "requestRef": {
-      "type": "string"
-     },
-     "resolution": {
-      "type": "object"
-     }
-    }
-   }
-  },
-  {
-   "name": "academy_dailyrecord_review",
-   "title": "DailyRecord 문안 검토",
-   "description": "Step 2 of a DailyRecord write (get, review, save, get): prepared with reviewDigest, or held with blockers; no write. Minimal call: {observationHandle: the string authoringHandle.observationHandle of academy_dailyrecord_get (60 minutes), proposals: [{field, value}]}. 메모/코멘트 = lessonMemo, 진도 = progress, 숙제 = homework. set or replace follows the current value. Code fields (attendance, dailyTestAssessment, previousHomeworkAssessment) only when the user asks for that field. Deadline line '- YYYY-MM-DD까지'. context.memoAnswer {kind: not_supplied, no_addition or content, text}: no_addition needs no requestRef; with a lessonMemo proposal it holds the row (no_addition_preserves_existing_memo). Show rows[].warnings to the user; if held, fix the blocker or ask.",
-   "inputSchema": {
-    "type": "object",
-    "properties": {
-     "observationHandle": {
-      "type": "string"
-     },
-     "proposals": {
-      "type": "array",
-      "items": {
-       "type": "object",
-       "properties": {
-        "field": {
-         "type": "string",
-         "enum": [
-          "progress",
-          "homework",
-          "lessonMemo",
-          "attendance",
-          "dailyTestAssessment",
-          "previousHomeworkAssessment"
-         ]
-        },
-        "value": {
-         "type": "string"
-        },
-        "decision": {
-         "type": "object",
-         "properties": {
-          "kind": {
-           "type": "string",
-           "enum": [
-            "set",
-            "replace",
-            "clear"
-           ]
-          },
-          "requestRef": {
-           "type": "string"
-          }
-         }
-        }
-       },
-       "required": [
-        "field",
-        "value"
-       ]
-      }
-     },
-     "context": {
-      "type": "object"
-     },
-     "cismObservationHandle": {
-      "type": "string"
-     }
-    },
-    "required": [
-     "proposals"
-    ]
-   }
-  },
-  {
-   "name": "academy_dailyrecord_save",
-   "title": "DailyRecord 저장(LMS 쓰기)",
-   "description": "Step 3: writes the reviewed fields to the LMS DailyRecord and reads them back: status saved, or held with reasonCode. Only after academy_dailyrecord_review returned prepared and the user asked to save. Minimal call: {reviewDigest, instruction: the user's message verbatim}. context.memoAnswer {kind: no_addition} needs no requestRef. Then read back with academy_dailyrecord_get. stale_source or drift: get, review, save again. A held uncertain dispatch: no retry; see academy_dailyrecord_get view 'status'.",
-   "inputSchema": {
-    "type": "object",
-    "properties": {
-     "reviewDigest": {
-      "type": "string",
-      "pattern": "^[a-f0-9]{64}$"
-     },
-     "instruction": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "object"
-       }
-      ]
-     },
-     "request": {
-      "type": "object"
-     },
-     "context": {
-      "type": "object"
-     },
-     "observationHandle": {
-      "type": "string"
-     },
-     "cismObservationHandle": {
-      "type": "string"
-     },
-     "proposals": {
-      "type": "array"
-     }
-    },
-    "required": [
-     "reviewDigest"
-    ]
-   }
-  },
-  {
-   "name": "academy_student_resolve",
-   "title": "학생 키(studentKey) 확인",
-   "description": "Returns studentKey, the studentId of academy_paper_inspect, academy_runtime_inspect contract views and academy_dailytest_history (includeHeaders false); other tools take the name. Without lessonDate it searches recent records only; on student_name_not_found call once more with lessonDate = a date the student had a lesson (YYYY-MM-DD, 오늘, 어제, 11월 16일 or 11/16, Asia/Seoul), else ask the user for one. scope.studentId of academy_dailyrecord_get is the same key. Read only.",
-   "inputSchema": {
-    "type": "object",
-    "properties": {
-     "displayName": {
-      "type": "string"
-     },
-     "lessonDate": {
-      "type": "string"
-     },
-     "purpose": {
-      "type": "string"
-     },
-     "currentRequestRef": {
-      "type": "string"
-     }
-    },
-    "required": [
-     "displayName"
-    ]
-   }
-  },
-  {
-   "name": "academy_dailytest_history",
-   "title": "DailyTest(DT) 이력",
-   "description": "A student's DailyTest (DT) history: DT 이력, 시험 기록, 몇 개 쳤는지. periods: '11' = last month, '12' = 1-2 months ago … '16' = 5-6 months ago; all six for 전부. includeHeaders true (default): with paper titles, question counts (periods[].rows[].header.title, sourcePaperCount); needs studentName, periods; lessonDate: a date the student had a lesson (YYYY-MM-DD, 오늘, 어제, 11월 16일 or 11/16; default today); 32 papers per call; next: headerOffset = nextHeaderOffset, expectedSelectionSha256 = selectionSha256. native_dailyrecord_occurrence_unverified: no lesson that day; use includeHeaders false. includeHeaders false: DT 결과 목록, rows (paper key, attempt, score) per period; takes studentId (studentKey) or resolves studentName (studentResolution); without periods only the current filter (often empty). Read only.",
-   "inputSchema": {
-    "type": "object",
-    "properties": {
-     "includeHeaders": {
-      "type": "boolean"
      },
      "studentName": {
       "type": "string"
      },
-     "studentId": {
+     "courseKey": {
       "type": "string"
      },
-     "lessonDate": {
-      "type": "string"
-     },
-     "periods": {
-      "type": "array",
-      "items": {
-       "type": "string",
-       "enum": [
-        "11",
-        "12",
-        "13",
-        "14",
-        "15",
-        "16"
-       ]
-      }
-     },
-     "maxHeaders": {
-      "type": "integer"
-     },
-     "headerOffset": {
-      "type": "integer"
-     },
-     "expectedSelectionSha256": {
-      "type": "string"
-     },
-     "purpose": {
-      "type": "string"
-     },
-     "currentRequestRef": {
-      "type": "string"
-     }
-    }
-   }
-  },
-  {
-   "name": "academy_paper_inspect",
-   "title": "출력코드 시험지",
-   "description": "Printed papers (출력코드 #…). studentId: studentKey of academy_student_resolve. view: 'headers' = titles of up to 32 paperCodes, each with '#' (시험지 제목, 뭐였는지): observation.rows[].contentHeader.metadataRows, label 시험지 제목 = the title. 'definition' = one paperCode's 시험지 이름 and 문항 수: observation.information (title, questionCount, category, level); definitionView 'definition' (default) or 'header'; not whether the student took it. 'attempt' = whether and how the student took one paperCode in period {from, through} (YYYY-MM-DD): observation.status, observation.rows[] (sourceScore); not-found covers the searched page only. Read only.",
-   "inputSchema": {
-    "type": "object",
-    "properties": {
-     "view": {
-      "type": "string",
-      "enum": [
-       "headers",
-       "definition",
-       "attempt"
-      ]
-     },
-     "studentId": {
-      "type": "string"
-     },
-     "paperCode": {
-      "type": "string"
-     },
-     "paperCodes": {
-      "type": "array",
-      "items": {
-       "type": "string"
-      }
-     },
-     "definitionView": {
-      "type": "string",
-      "enum": [
-       "definition",
-       "header"
-      ]
-     },
-     "period": {
-      "type": "object",
-      "properties": {
-       "from": {
-        "type": "string"
-       },
-       "through": {
-        "type": "string"
-       }
-      }
+     "includeUnits": {
+      "type": "boolean"
      }
     },
-    "required": [
-     "view",
-     "studentId"
-    ]
+    "additionalProperties": false
    }
   },
   {
-   "name": "academy_textbook_section_results_get",
-   "title": "교재 소단원 채점 결과(O/X)",
-   "description": "A student's textbook section results (교재 소단원, 필수예제, 유형다지기: score and O/X). Up to three calls, same displayName: 1) no bookLabel: with several books, interview_required, bindings[].bookLabel; 2) bookLabel = one of those labels or the user's book words as written (가우스 5-1-2, 다빈치 2권): index[].sourceTitle, courseKey, bookNo, bookSelection.boundLabel; words fitting several books or none give interview_required with candidate labels; 3) add sourceTitles = exact titles of that index: records[] with score and items[] (O/X, lectureKey). With book words start at 2; stop when answered. '가우스 5-1-2' is one book (grade 5, semester 1, volume 2: 초5-1 가우스 2권), not sections 5-1 or 5-2. Archived book: all of courseKey, bookNo, studentKey. Read only.",
+   "name": "academy_textbook_results_get",
+   "title": "교재 소단원 결과(O/X)",
+   "description": "Textbook section scores, O/X items and wrong items of one student. Without bookLabel it lists the books; bookLabel (가우스 5-1-2) or courseKey+bookNo select one (also a completed book); sourceTitles, unitCode (4, 4-5) or sectionKind (필수예제) narrow the sections; each section has wrongItems, clinicEligible and items[].difficulty.",
    "inputSchema": {
     "type": "object",
     "properties": {
-     "displayName": {
+     "studentKey": {
+      "type": "string"
+     },
+     "studentName": {
       "type": "string"
      },
      "bookLabel": {
-      "type": "string"
-     },
-     "sourceTitles": {
-      "type": "array",
-      "items": {
-       "type": "string"
-      }
-     },
-     "view": {
-      "type": "string",
-      "enum": [
-       "full",
-       "compact"
-      ]
-     },
-     "purpose": {
-      "type": "string"
-     },
-     "currentRequestRef": {
       "type": "string"
      },
      "courseKey": {
@@ -404,117 +56,126 @@
      "bookNo": {
       "type": "string"
      },
-     "studentKey": {
-      "type": "string"
-     }
-    },
-    "required": [
-     "displayName"
-    ]
-   }
-  },
-  {
-   "name": "academy_clinic_paper_status_get",
-   "title": "오답·유사클리닉 대상",
-   "description": "Clinic candidates (오답클리닉, 유사클리닉): sections whose original attempt has wrong items, sections[].wrongItems[] (ordinal = item number, lectureKey). For 틀린 문항 and 오답 of a book or section. Steps as academy_textbook_section_results_get: no bookLabel gives bindings[].bookLabel; bookLabel (a label or the user's book words) gives sections[].sourceTitle and bookSelection; sourceTitles gives wrongItems. Clinic paper solving is not in the LMS: the teacher confirms it. Read only.",
-   "inputSchema": {
-    "type": "object",
-    "properties": {
-     "displayName": {
-      "type": "string"
-     },
-     "bookLabel": {
-      "type": "string"
-     },
      "sourceTitles": {
       "type": "array",
       "items": {
        "type": "string"
       }
      },
-     "view": {
-      "type": "string",
-      "enum": [
-       "full",
-       "compact"
-      ]
-     },
-     "purpose": {
+     "unitCode": {
       "type": "string"
      },
-     "currentRequestRef": {
+     "sectionKind": {
       "type": "string"
      }
     },
-    "required": [
-     "displayName"
-    ]
+    "additionalProperties": false
    }
   },
   {
-   "name": "academy_item_lookup",
-   "title": "문항 번호 → 교재 섹션·정답",
-   "description": "Numeric item labels (문항 번호, lectureKey): the digits given or lectureKey of an earlier result (wrongItems, items, matches), max 32. include: 'section' = the original textbook section: items[].matches[] (sourceTitle, ordinal, O/X), ambiguousLabels; needs displayName; with several books pass bookLabel (a bindings[].bookLabel or the user's book words such as 가우스 5-1-2; bookSelection names it): scanning all books can time out. 'answer' = the official answer text, no student: answers[].answerLiteral '<prefix>|_|<answer>' with source unit and pattern names; quote the answer part, escape '|' in Markdown tables; view 'compact'. Both: {section, answer}. Read only.",
+   "name": "academy_assessment_results_get",
+   "title": "DA·FA·NA·DT·신입진단 결과",
+   "description": "Test results with score, teacher, class, paperNo, testingNo. startDate..endDate (YYYY-MM-DD, default last 90 days); testType all (default), da, fa, na, dailytest or new_diag (sortDate); unitCode (4-4, 2-4-4) filters by title. No student: the teacher's tests.",
    "inputSchema": {
     "type": "object",
     "properties": {
-     "include": {
-      "type": "array",
-      "items": {
-       "type": "string",
-       "enum": [
-        "section",
-        "answer"
-       ]
-      }
+     "studentKey": {
+      "type": "string"
      },
+     "studentName": {
+      "type": "string"
+     },
+     "startDate": {
+      "type": "string"
+     },
+     "endDate": {
+      "type": "string"
+     },
+     "testType": {
+      "type": "string",
+      "enum": [
+       "all",
+       "da",
+       "fa",
+       "na",
+       "dailytest",
+       "new_diag"
+      ]
+     },
+     "sortDate": {
+      "type": "string"
+     },
+     "unitCode": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "academy_paper_get",
+   "title": "시험지 문항·배점",
+   "description": "One paper: paperNo or printed paperCode (#...): title, items, score weights; testingNo adds that attempt's detail.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "paperNo": {
+      "type": "string"
+     },
+     "paperCode": {
+      "type": "string"
+     },
+     "testingNo": {
+      "type": "string"
+     },
+     "printCase": {
+      "type": "string",
+      "enum": [
+       "teacher_paper",
+       "student_paper",
+       "answer_paper"
+      ]
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "academy_item_info_get",
+   "title": "문항 번호 → 정답·단원",
+   "description": "Official answer, unit and pattern of up to 32 numeric item labels. Unknown labels are listed in notFoundLabels.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
      "labels": {
       "type": "array",
       "items": {
        "type": "string"
       }
      },
-     "displayName": {
+     "studentKey": {
+      "type": "string"
+     },
+     "studentName": {
       "type": "string"
      },
      "bookLabel": {
       "type": "string"
-     },
-     "view": {
-      "type": "string",
-      "enum": [
-       "full",
-       "compact"
-      ]
-     },
-     "purpose": {
-      "type": "string"
-     },
-     "currentRequestRef": {
-      "type": "string"
      }
     },
     "required": [
-     "include",
      "labels"
-    ]
+    ],
+    "additionalProperties": false
    }
   },
   {
    "name": "academy_textbook_catalog_get",
-   "title": "교재 목차·카탈로그·PDF",
-   "description": "Textbooks. view: 'toc' first for a book's units, pages and chapter assessments (대단원 총괄평가), from kept data: no LMS request, no PDF; book: 가우스 5-1-2, 초5-1 가우스 2권, 가우스 5학년 1학기 2권 or the LMS bound-book label (no volume: every volume); unit: '6' or '6-5'; not_found lists names. 'catalog' = the LMS textbook and workbook PDF catalog (교재 카탈로그, 답지): entries[] (sourceLabels, kind sample/answer …, filename, documentRef); schoolLevel elementary 초등, middle 중등 (default), high 고등; query: book name words; documentKind; offset, limit. 'pdf' = one catalog PDF saved locally: sha256 and path, not text; documentRef, schoolLevel from catalog entries[]. Read only.",
+   "title": "교재 목차·카탈로그",
+   "description": "With book (가우스 5-1-2, +unit): units, pages and chapter assessments from kept data, no LMS request. Otherwise the LMS textbook PDF catalog (schoolLevel, documentKind, query); downloadDocumentRef saves one catalog PDF.",
    "inputSchema": {
     "type": "object",
     "properties": {
-     "view": {
-      "type": "string",
-      "enum": [
-       "toc",
-       "catalog",
-       "pdf"
-      ]
-     },
      "book": {
       "type": "string"
      },
@@ -543,80 +204,173 @@
      "query": {
       "type": "string"
      },
-     "offset": {
-      "type": "integer"
-     },
-     "limit": {
-      "type": "integer"
-     },
-     "documentRef": {
+     "downloadDocumentRef": {
       "type": "string"
      }
     },
-    "required": [
-     "view"
-    ]
+    "additionalProperties": false
    }
   },
   {
    "name": "academy_prestudy_get",
    "title": "예습영상·AI 리포트",
-   "description": "A student's prestudy videos (예습영상); displayName: the name as written. view (default 'videos'): 'videos' = waiting[] (uploaded, 검사 대기), completed[] (unitLabel, dateLiteral, prestudyKey) and summary[] (AI score literals: 예습 점수); 'incomplete' = waiting[] only; 'teacher_summary' = summary[] only. Empty summary: no AI score shown; say so, never derive one. includeReports true with reportId = a prestudyKey from completed[] or waiting[] (최근: the latest dateLiteral) gives that video's AI report: sections[] (title, text blocks), view.returnedSectionTitles; sectionTitles narrows it; maxOutputBytes. Without view only the report is read. One of includeReports, reportId without the other is refused. Read only.",
+   "description": "Prestudy videos: waiting[], completed[], summary[]; status all|waiting|completed. prestudyKey or analysisKey gives that video's detail and AI report (scores, sections).",
    "inputSchema": {
     "type": "object",
     "properties": {
-     "displayName": {
+     "studentKey": {
       "type": "string"
      },
-     "view": {
+     "studentName": {
+      "type": "string"
+     },
+     "status": {
       "type": "string",
       "enum": [
-       "videos",
-       "incomplete",
-       "teacher_summary"
+       "all",
+       "waiting",
+       "completed"
       ]
      },
-     "includeReports": {
-      "type": "boolean"
-     },
-     "reportId": {
+     "prestudyKey": {
       "type": "string"
      },
-     "sectionTitles": {
+     "analysisKey": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "academy_dailyrecord_get",
+   "title": "수업일지 조회",
+   "description": "DailyRecord (수업일지) of a student: fields of date (default today) or dates (up to 14), openAttempts[], authoringHandle.observationHandle for a write. teacherKey reads another teacher's record where the LMS allows.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "studentKey": {
+      "type": "string"
+     },
+     "studentName": {
+      "type": "string"
+     },
+     "date": {
+      "type": "string"
+     },
+     "dates": {
       "type": "array",
       "items": {
        "type": "string"
       }
      },
-     "maxOutputBytes": {
-      "type": "integer"
-     },
-     "purpose": {
-      "type": "string"
-     },
-     "currentRequestRef": {
+     "teacherKey": {
       "type": "string"
      }
     },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "academy_dailyrecord_review",
+   "title": "수업일지 문안 검토",
+   "description": "Step 2 of a DailyRecord write (get, review, save, get): {observationHandle, proposals:[{field, value}]} -> prepared with reviewDigest, or held with blockers. No write. reconcile true with context (and resolution) classes uncertain saves as persisted, not_persisted or conflict.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "observationHandle": {
+      "type": "string"
+     },
+     "proposals": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "field": {
+         "type": "string",
+         "enum": [
+          "progress",
+          "homework",
+          "lessonMemo",
+          "attendance",
+          "dailyTestAssessment",
+          "previousHomeworkAssessment"
+         ]
+        },
+        "value": {
+         "type": "string"
+        },
+        "decision": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "field",
+        "value"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "context": {
+      "type": "object"
+     },
+     "cismObservationHandle": {
+      "type": "string"
+     },
+     "reconcile": {
+      "type": "boolean"
+     },
+     "resolution": {
+      "type": "object"
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "academy_dailyrecord_save",
+   "title": "수업일지 저장(LMS 쓰기)",
+   "description": "Step 3: writes the reviewed fields and reads them back: saved, or held with reasonCode. Only after review returned prepared and the user asked to save: {reviewDigest, instruction: the user's message verbatim}. Never retried.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "reviewDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+     },
+     "instruction": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "object"
+       }
+      ]
+     },
+     "observationHandle": {
+      "type": "string"
+     },
+     "proposals": {
+      "type": "array"
+     },
+     "context": {
+      "type": "object"
+     }
+    },
     "required": [
-     "displayName"
-    ]
+     "reviewDigest"
+    ],
+    "additionalProperties": false
    }
   },
   {
    "name": "academy_cism_get",
    "title": "주간·월별 CISM",
-   "description": "CISM reads. scope: 'week' = the week (Sunday to Saturday) containing date: report.reportSha256, report.fields[] (fieldRef, label, kind, value, studentName); step 1 of a CISM write (get, review, save, get) and the readback after a save; date: YYYY-MM-DD, 오늘, 어제, 11월 16일 or 11/16 (Asia/Seoul), the answer states it. 'month' = every week touching month (YYYY-MM): reports[] (weekLabel, fields with values) and emptyFields, the empty field count (월별 CISM, 빈 칸 몇 개). Read only.",
+   "description": "Weekly CISM report of the week containing date (default today): report.reportSha256, fields[]; month (YYYY-MM) gives every week of the month and the empty field count.",
    "inputSchema": {
     "type": "object",
     "properties": {
-     "scope": {
-      "type": "string",
-      "enum": [
-       "week",
-       "month"
-      ]
-     },
      "date": {
       "type": "string"
      },
@@ -624,15 +378,13 @@
       "type": "string"
      }
     },
-    "required": [
-     "scope"
-    ]
+    "additionalProperties": false
    }
   },
   {
    "name": "academy_cism_weekly_review",
    "title": "주간 CISM 문안 검토",
-   "description": "Step 2 of a CISM write: checks proposed text against the current week and records the review: status reviewed, reviewDigest; no LMS write. date: as in the get. expectedReportSha256: report.reportSha256 of academy_cism_get scope 'week'. request: {requestRef: your id, instruction: the user's message verbatim}. changes[]: {fieldRef from report.fields[], before = its current value ('' if empty), after = new text from same-week DailyRecords or the user, evidenceRefs = the dated sources}. Only empty fields are filled unless edit is complete_existing_narrative. Never invent numbers.",
+   "description": "Step 2 of a CISM write: checks the changes against the week and answers reviewDigest. No write. expectedReportSha256 from academy_cism_get; request {requestRef, instruction}; changes[] {fieldRef, before, after, evidenceRefs}.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -644,55 +396,10 @@
       "pattern": "^[a-f0-9]{64}$"
      },
      "request": {
-      "type": "object",
-      "properties": {
-       "requestRef": {
-        "type": "string"
-       },
-       "instruction": {
-        "type": "string"
-       }
-      },
-      "required": [
-       "requestRef",
-       "instruction"
-      ]
+      "type": "object"
      },
      "changes": {
-      "type": "array",
-      "items": {
-       "type": "object",
-       "properties": {
-        "fieldRef": {
-         "type": "string"
-        },
-        "before": {
-         "type": "string"
-        },
-        "after": {
-         "type": "string"
-        },
-        "edit": {
-         "type": "string",
-         "enum": [
-          "fill_empty",
-          "complete_existing_narrative"
-         ]
-        },
-        "evidenceRefs": {
-         "type": "array",
-         "items": {
-          "type": "string"
-         }
-        }
-       },
-       "required": [
-        "fieldRef",
-        "before",
-        "after",
-        "evidenceRefs"
-       ]
-      }
+      "type": "array"
      }
     },
     "required": [
@@ -700,13 +407,14 @@
      "expectedReportSha256",
      "request",
      "changes"
-    ]
+    ],
+    "additionalProperties": false
    }
   },
   {
    "name": "academy_cism_weekly_save",
    "title": "주간 CISM 저장(LMS 쓰기)",
-   "description": "Step 3: writes the reviewed CISM fields to the LMS, one request per change, read back: status persisted. Only after academy_cism_weekly_review returned reviewed. date, expectedReportSha256, request, changes: exactly as in that review; reviewDigest: from it. Then confirm with academy_cism_get scope 'week'. On a failure stop: never repeat the save for a field.",
+   "description": "Step 3: writes the reviewed CISM fields and reads them back: persisted. Same date, expectedReportSha256, request, changes as the review plus its reviewDigest. Never repeat a failed save.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -734,20 +442,72 @@
      "request",
      "changes",
      "reviewDigest"
-    ]
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "academy_attendance_get",
+   "title": "출결",
+   "description": "The teacher's attendance log: rows and groups[]; date or startDate..endDate (within one month, up to 31 days), optional groupKey.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "date": {
+      "type": "string"
+     },
+     "startDate": {
+      "type": "string"
+     },
+     "endDate": {
+      "type": "string"
+     },
+     "groupKey": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "academy_book_report_pdf_get",
+   "title": "교재 학습 리포트 PDF",
+   "description": "Official textbook report PDF of one student book (active or completed), made on the PC: bookLabel or courseKey+bookNo. Saved in the owner root: outputPath, sha256, pages. No upload.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "studentKey": {
+      "type": "string"
+     },
+     "studentName": {
+      "type": "string"
+     },
+     "bookLabel": {
+      "type": "string"
+     },
+     "courseKey": {
+      "type": "string"
+     },
+     "bookNo": {
+      "type": "string"
+     },
+     "outputPath": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
    }
   },
   {
    "name": "academy_official_report_pdf_get",
    "title": "공식 리포트 PDF",
-   "description": "Official StudyQ PDF (공식·교재 리포트) by StudyQReport.exe on PC, read-only LMS. reportType course_book: displayName; courseKey+bookNo+studentKey or params.bookLabel. cism: params.scope week+date. diag/formative/ganga/na_score: displayName+params.testingNo+classNo. smart_book: displayName+params.bookCode. new_diag: params.paperNo+applyCode. Saved in owner root (no overwrite): outputPath, sha256, pages.",
+   "description": "Official StudyQ PDF on the PC. cism: date. diag|formative|ganga|na_score: student + testingNo (classNo default 0). smart_book: student + bookCode. new_diag: paperNo + applyCode. Saved in the owner root: outputPath, sha256, pages.",
    "inputSchema": {
     "type": "object",
     "properties": {
      "reportType": {
       "type": "string",
       "enum": [
-       "course_book",
        "cism",
        "diag",
        "new_diag",
@@ -757,23 +517,29 @@
        "smart_book"
       ]
      },
-     "displayName": {
+     "studentKey": {
       "type": "string"
      },
      "studentName": {
       "type": "string"
      },
-     "courseKey": {
+     "testingNo": {
       "type": "string"
      },
-     "bookNo": {
+     "classNo": {
       "type": "string"
      },
-     "studentKey": {
+     "bookCode": {
       "type": "string"
      },
-     "params": {
-      "type": "object"
+     "paperNo": {
+      "type": "string"
+     },
+     "applyCode": {
+      "type": "string"
+     },
+     "date": {
+      "type": "string"
      },
      "outputPath": {
       "type": "string"
@@ -781,23 +547,17 @@
     },
     "required": [
      "reportType"
-    ]
+    ],
+    "additionalProperties": false
    }
   },
   {
    "name": "academy_paper_print_pdf_get",
-   "title": "시험지·클리닉지 인쇄 PDF",
-   "description": "Native print PDF (시험지·정답지·채점지) by StudyQPdfManager+ETestMaker on PC, read-only LMS. source paper: paperNo, printCase (default teacher_paper). result: testingNo+studentKey (score paper). Clinic papers: academy_clinic_paper_save printPdf. Saved in owner root (outputPath, -n per item): pdfs[] outputPath, sha256. pc_busy: retry later.",
+   "title": "시험지·채점지 인쇄 PDF",
+   "description": "Native print PDFs on the PC: paperNo (+printCase, default teacher_paper) for a paper; testingNo + student for that attempt's score paper. Saved in the owner root: pdfs[] outputPath, sha256. pc_busy: retry later.",
    "inputSchema": {
     "type": "object",
     "properties": {
-     "source": {
-      "type": "string",
-      "enum": [
-       "paper",
-       "result"
-      ]
-     },
      "paperNo": {
       "type": "string"
      },
@@ -815,94 +575,27 @@
      "studentKey": {
       "type": "string"
      },
+     "studentName": {
+      "type": "string"
+     },
      "outputPath": {
       "type": "string"
      }
     },
-    "required": [
-     "source"
-    ]
-   }
-  },
-  {
-   "name": "academy_lms_schedule_get",
-   "title": "출결·학습일정·과정관리",
-   "description": "Read-only LMS page. view: attendance (date or period, YYYY-MM-DD, ≤31 days, same month), study_schedule (gradeNo, groupKey, studentKey, courseKey), course_study_manager (gradeNo, semesterNo, levelNo, status), test_results (family da|fa|na: displayName, period ≤92 days; new_diag: sortDate): paperNo, testingNo, classNo, applyCode.",
-   "inputSchema": {
-    "type": "object",
-    "properties": {
-     "view": {
-      "type": "string",
-      "enum": [
-       "attendance",
-       "study_schedule",
-       "course_study_manager",
-       "test_results"
-      ]
-     },
-     "date": {
-      "type": "string"
-     },
-     "period": {
-      "type": "object"
-     },
-     "groupKey": {
-      "type": "string"
-     },
-     "studentKey": {
-      "type": "string"
-     },
-     "gradeNo": {
-      "type": "string"
-     },
-     "semesterNo": {
-      "type": "string"
-     },
-     "levelNo": {
-      "type": "string"
-     },
-     "courseKey": {
-      "type": "string"
-     },
-     "status": {
-      "type": "string"
-     },
-     "family": {
-      "type": "string",
-      "enum": [
-       "da",
-       "fa",
-       "na",
-       "new_diag"
-      ]
-     },
-     "displayName": {
-      "type": "string"
-     },
-     "sortDate": {
-      "type": "string"
-     }
-    },
-    "required": [
-     "view"
-    ]
+    "additionalProperties": false
    }
   },
   {
    "name": "academy_clinic_paper_review",
    "title": "오답·클리닉지 검토",
-   "description": "Read-only. book_incorrect: testingNos = sections[].testingNo of academy_clinic_paper_status_get. clinic: multiply/divide/custom.",
+   "description": "Read-only review of a wrong-note paper (courseKey+bookNo, testingNos from academy_textbook_results_get) or a clinic paper (sourceTestingNo, clinicMode multiply|divide|custom). Answers change, reviewToken.",
    "inputSchema": {
     "type": "object",
     "properties": {
-     "kind": {
-      "type": "string",
-      "enum": [
-       "book_incorrect",
-       "clinic"
-      ]
-     },
      "studentKey": {
+      "type": "string"
+     },
+     "studentName": {
       "type": "string"
      },
      "courseKey": {
@@ -911,14 +604,14 @@
      "bookNo": {
       "type": "string"
      },
-     "testingNo": {
-      "type": "string"
-     },
      "testingNos": {
       "type": "array",
       "items": {
        "type": "string"
       }
+     },
+     "sourceTestingNo": {
+      "type": "string"
      },
      "clinicMode": {
       "type": "string",
@@ -944,16 +637,13 @@
       "type": "array"
      }
     },
-    "required": [
-     "kind",
-     "studentKey"
-    ]
+    "additionalProperties": false
    }
   },
   {
    "name": "academy_clinic_paper_save",
    "title": "오답·클리닉지 저장(LMS 쓰기)",
-   "description": "Creates the reviewed paper once, only after the teacher approves: reviewToken, userApproved true, the reviewed change. saved after readback, else unverified: no retry. printPdf true: also its PDFs on PC (pdf).",
+   "description": "Creates the reviewed paper once, only after the teacher approves: reviewToken, userApproved true, the reviewed change. saved after readback, else unverified: no retry. printPdf true: also its PDFs on the PC.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -975,36 +665,21 @@
      "reviewToken",
      "userApproved",
      "change"
-    ]
+    ],
+    "additionalProperties": false
    }
   },
   {
    "name": "academy_exam_paper_review",
    "title": "시험지 출제·배정 검토",
-   "description": "Read-only review of an FA (fa: sourcePaperNo or items {key,type obj|sbj|des}) or unit-exam (da: courseNo) paper for named students (targets {studentName,studentKey}, start/end YYYY-MM-DDTHH:MM). Answers change, preview, reviewToken.",
+   "description": "Read-only review of an exam for named students: courseNo = unit exam; sourcePaperNo or items [{key,type obj|sbj|des}] = FA. targets [{studentName, studentKey}], start/end YYYY-MM-DDTHH:MM. Answers change, preview, reviewToken.",
    "inputSchema": {
     "type": "object",
     "properties": {
-     "family": {
-      "type": "string",
-      "enum": [
-       "fa",
-       "da"
-      ]
-     },
      "testName": {
       "type": "string"
      },
      "testgubunNo": {
-      "type": "integer"
-     },
-     "sourcePaperNo": {
-      "type": "string"
-     },
-     "items": {
-      "type": "array"
-     },
-     "courseNo": {
       "type": "integer"
      },
      "targets": {
@@ -1018,17 +693,26 @@
      },
      "testingMinutes": {
       "type": "integer"
+     },
+     "courseNo": {
+      "type": "integer"
+     },
+     "sourcePaperNo": {
+      "type": "string"
+     },
+     "items": {
+      "type": "array"
      }
     },
     "required": [
-     "family",
      "testName",
      "testgubunNo",
      "targets",
      "start",
      "end",
      "testingMinutes"
-    ]
+    ],
+    "additionalProperties": false
    }
   },
   {
@@ -1053,68 +737,8 @@
      "reviewToken",
      "userApproved",
      "change"
-    ]
-   }
-  },
-  {
-   "name": "academy_student_history_get",
-   "title": "인계 학생 이전 이력 조회",
-   "description": "Read-only handover history (인계 학생 이전 이력·담당·수강·평가·예습·수업일지). Give studentKey or displayName. view: enrollment (teachers, courses, diff vs knownTeacherId/knownCourseKeys), assessment (tests with teacher/class, classStatus, optional includeUnits+courseKey+userCourseKey), prestudy (prestudyType, with teacherKey), dailyrecord (dates 1..14 YYYY-MM-DD, optional prior teacherId; reports prior_teacher_scope_forbidden if LMS blocks cross-teacher read).",
-   "inputSchema": {
-    "type": "object",
-    "properties": {
-     "view": {
-      "type": "string",
-      "enum": [
-       "enrollment",
-       "assessment",
-       "prestudy",
-       "dailyrecord"
-      ]
-     },
-     "studentKey": {
-      "type": "string"
-     },
-     "displayName": {
-      "type": "string"
-     },
-     "knownTeacherId": {
-      "type": "string"
-     },
-     "knownCourseKeys": {
-      "type": "array",
-      "items": {
-       "type": "string"
-      }
-     },
-     "date": {
-      "type": "string"
-     },
-     "courseKey": {
-      "type": "string"
-     },
-     "userCourseKey": {
-      "type": "string"
-     },
-     "includeUnits": {
-      "type": "boolean"
-     },
-     "prestudyType": {
-      "type": "string"
-     },
-     "dates": {
-      "type": "array",
-      "items": {
-       "type": "string"
-      }
-     },
-     "teacherId": {
-      "type": "string"
-     }
-    },
-    "required": [
-     "view"
-    ]
+    ],
+    "additionalProperties": false
    }
   }
  ]

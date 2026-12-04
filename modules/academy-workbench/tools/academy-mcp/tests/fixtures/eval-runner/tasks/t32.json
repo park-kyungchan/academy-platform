@@ -1,0 +1,24 @@
+{
+ "id": "t32",
+ "pattern": "lesson_day_start",
+ "turns": [
+  {
+   "text": "Invented prompt t32: Invented Student"
+  }
+ ],
+ "reads": [
+  {
+   "tool": "academy_student_get",
+   "arguments": {
+    "studentName": "Invented Student"
+   }
+  }
+ ],
+ "edu": [],
+ "check": [
+  "/bin/sh",
+  "-c",
+  "exec /bin/sh \"$EVAL_RUNNER_TEST_ROOT/check.sh\" t32 pass \"$@\"",
+  "check"
+ ]
+}
