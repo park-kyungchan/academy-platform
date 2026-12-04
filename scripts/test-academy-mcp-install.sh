@@ -633,4 +633,72 @@ PY
   [ "$(sha "$mbf")" = "$before" ] && grep -q '^memory-bindings restored ' o || fail "memory-bindings: restore of an existing file: $(cat o)"
 }
 direct_reads_install_preserves_bridge_memory_bindings
+# 9. policy_install.py: the --dailyrecord-policy safeguard of every spec that carries one moves to the commit's file, in a
+# new generation; nothing else of a spec changes; refusals write nothing; --activate keeps the old pointer and
+# loop_install.py --restore brings it back (the launcher read-back fails in the scratch base, which is expected).
+policy_install_moves_the_pinned_safeguard() {
+  local proot=$tmp/policy pb C want d g a
+  pb=$proot/pbase; C=$(git -C "$root" rev-parse HEAD)
+  want=$(git -C "$root" show "$C:apps/academy/dc-gang-a/src/contracts/parentInternalLanguage.ts" | sha256sum | cut -d' ' -f1)
+  d=$pb/releases/g-a; mkdir -p "$d" "$proot/arts"
+  printf '{}' >"$d/routing.json"; printf '[]\n' >"$d/registry.json"; printf 'export {};\n' >"$d/server.mjs"
+  printf '{"path":"%s","sha256":"%s"}' "$d/server.mjs" "$(sha "$d/server.mjs")" >"$d/bridge-pin.json"
+  python3 -I - "$d/endpoints.json" <<'PY'
+import json, sys
+inner = {'argv': ['--no-env-file', '/a/dailyrecord-server.mjs', '--dailyrecord-policy', '/a/policy.md', 'a'*64, '/a/old/parentInternalLanguage.ts', 'b'*64, '--other', 'x'],
+         'pins': {'/a/policy.md': 'a'*64, '/a/old/parentInternalLanguage.ts': 'b'*64, '/a/dailyrecord-server.mjs': 'c'*64}}
+spec = lambda: {'command': '/bin/false', 'args': ['--wait', '45', json.dumps(inner)]}
+open(sys.argv[1], 'w').write(json.dumps({'dailyrecord': spec(), 'direct_probe': spec(), 'other': {'command': '/bin/false', 'args': []}}, indent=1))
+PY
+  printf '{"schemaVersion":"academy.mcp-release/1","generation":"g-a"' >"$d/release.json"
+  for k in routing registry endpoints; do printf ',"%s":{"path":"%s","sha256":"%s"}' "$k" "$d/$k.json" "$(sha "$d/$k.json")" >>"$d/release.json"; done
+  printf '}\n' >>"$d/release.json"; cp "$d/release.json" "$pb/release.json"
+  local before; before=$(cd "$proot" && find pbase arts -printf '%p %s %m\n' | LC_ALL=C sort; cat pbase/release.json)
+  run 2 o python3 -I "$inst/policy_install.py"
+  grep -q '^usage:' o.err || fail "policy_install usage"
+  run 2 o python3 -I "$inst/policy_install.py" "$C" g-b sg --base "$pb"
+  grep -q -- '--artifacts' o.err || fail "policy_install without --artifacts"
+  run 2 o python3 -I "$inst/policy_install.py" "$C" ../g-b sg --base "$pb" --artifacts "$proot/arts"
+  run 1 o python3 -I "$inst/policy_install.py" 0000000000000000000000000000000000000000 g-b sg --base "$pb" --artifacts "$proot/arts"
+  grep -q '^commit_unknown' o.err || fail "policy_install unknown commit: $(cat o.err)"
+  [ "$(cd "$proot" && find pbase arts -printf '%p %s %m\n' | LC_ALL=C sort; cat pbase/release.json)" = "$before" ] || fail "policy_install: a refusal wrote something"
+  # Staging: only new paths; both specs that carry the option change, the third does not.
+  run 0 o python3 -I "$inst/policy_install.py" "$C" g-b sg --base "$pb" --artifacts "$proot/arts"
+  grep -q "^staged g-b from ${C:0:12} safeguard ${want:0:12} replaces bbbbbbbbbbbb endpoints dailyrecord,direct_probe" o || fail "policy_install staged line: $(cat o)"
+  cmp -s "$pb/release.json" "$d/release.json" || fail "policy_install: staging moved the pointer"
+  [ "$(stat -c %a "$proot/arts/sg")" = 700 ] && [ "$(stat -c %a "$proot/arts/sg/parentInternalLanguage.ts")" = 600 ] || fail "policy_install: artifact modes"
+  [ "$(sha "$proot/arts/sg/parentInternalLanguage.ts")" = "$want" ] || fail "policy_install: artifact is not the commit's file"
+  python3 -I - "$pb/releases/g-b/endpoints.json" "$d/endpoints.json" "$proot/arts/sg/parentInternalLanguage.ts" "$want" <<'PY' || fail "policy_install: new endpoints.json"
+import json, sys
+new, old, path, want = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3], sys.argv[4]
+assert new['other'] == old['other']
+for ep in ('dailyrecord', 'direct_probe'):
+    assert new[ep]['args'][:2] == old[ep]['args'][:2]
+    a, b = json.loads(new[ep]['args'][2]), json.loads(old[ep]['args'][2])
+    j = a['argv'].index('--dailyrecord-policy')
+    assert a['argv'][j+3:j+5] == [path, want] and a['argv'][:j+3] == b['argv'][:j+3] and a['argv'][j+5:] == b['argv'][j+5:]
+    assert '/a/old/parentInternalLanguage.ts' not in a['pins'] and a['pins'][path] == want
+    assert {k: v for k, v in a['pins'].items() if k != path} == {k: v for k, v in b['pins'].items() if k != '/a/old/parentInternalLanguage.ts'}
+PY
+  python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["path"]==sys.argv[2]' "$pb/releases/g-b/bridge-pin.json" "$pb/releases/g-b/server.mjs" || fail "policy_install: bridge pin of the new generation"
+  run 1 o python3 -I "$inst/policy_install.py" "$C" g-b sg2 --base "$pb" --artifacts "$proot/arts"
+  grep -q '^generation_exists@' o.err || fail "policy_install: generation exists"
+  run 1 o python3 -I "$inst/policy_install.py" "$C" g-c sg --base "$pb" --artifacts "$proot/arts"
+  grep -q '^artifact_exists@' o.err || fail "policy_install: artifact exists"
+  # Activation and restore.
+  run 1 o python3 -I "$inst/policy_install.py" "$C" g-c sg3 --base "$pb" --artifacts "$proot/arts" --kept "$proot/kept" --activate
+  grep -q '^activated g-c previous g-a' o || fail "policy_install activation: $(cat o o.err)"
+  python3 -I -c 'import json,sys; assert json.load(open(sys.argv[1]))["generation"]=="g-c"' "$pb/release.json" || fail "policy_install: pointer not swapped"
+  run 1 o python3 -I "$inst/loop_install.py" --restore "$proot/kept/pointer.before-g-c.pbase.json" --base "$pb"
+  cmp -s "$pb/release.json" "$d/release.json" || fail "policy_install: restore did not bring g-a back"
+  # A base whose specs carry no --dailyrecord-policy: refused before any write.
+  python3 -I -c 'import json,sys; json.dump({"dailyrecord":{"command":"/bin/false","args":["{\"argv\": [], \"pins\": {}}"]}}, open(sys.argv[1],"w"))' "$proot/e.json"
+  g=$pb/releases/g-a; a=$(sha "$g/endpoints.json")
+  cp "$proot/e.json" "$g/endpoints.json"
+  python3 -I -c 'import json,sys,hashlib; p=json.load(open(sys.argv[1])); p["endpoints"]["sha256"]=hashlib.sha256(open(sys.argv[2],"rb").read()).hexdigest(); json.dump(p, open(sys.argv[1],"w"))' "$pb/release.json" "$g/endpoints.json"
+  run 1 o python3 -I "$inst/policy_install.py" "$C" g-d sg4 --base "$pb" --artifacts "$proot/arts"
+  grep -q '^policy_argument_missing' o.err || fail "policy_install: no policy argument: $(cat o.err)"
+  [ ! -e "$pb/releases/g-d" ] && [ ! -e "$proot/arts/sg4" ] || fail "policy_install: a refusal wrote a generation or an artifact"
+}
+policy_install_moves_the_pinned_safeguard
 echo "test-academy-mcp-install: ok"

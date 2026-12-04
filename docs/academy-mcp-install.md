@@ -164,6 +164,39 @@ the build by a script that writes a fixed stub; it requires `ACADEMY_MCP_INSTALL
 writes only under that root (`install_test_path_outside_root@<option>`), never activates (`install_test_build_no_activate`)
 and records `testBuild: true`.
 
+## 2b. The parent safeguard and the DailyRecord policy
+
+The dailyrecord endpoint (and the read-only probe) reads the parent safeguard `parentInternalLanguage.ts` and the
+DailyRecord authoring policy through its pinned `--dailyrecord-policy <policy> <sha256> <safeguard> <sha256>` arguments, not
+from its bundle: a merged change of `apps/academy/dc-gang-a/src/contracts/parentInternalLanguage.ts` reaches the endpoint
+only when those pins move. `policy_install.py` moves them: it reads the safeguard (and, with `--policy`,
+`apps/academy/dc-gang-a/docs/daily-record-authoring-policy.md`) at the commit with `git show` (no build), qualifies it as the
+endpoint's loader does, writes it under `<artifacts>/<artifact-name>/` and writes a generation whose `endpoints.json` swaps
+the path and sha256 in the argv and the pins of every spec that carries the option; routing, registry, surface and bridge are
+the active generation's (the bridge pin names the new generation). It refuses `safeguard_unchanged` when the file is the one
+already pinned and no `--policy` is given.
+
+```sh
+python3 -I "$M/install/policy_install.py" <commit> "$G-policy" parent-notation-<YYYYMMDD>-<first 7 of commit> \
+  --base "$B" --artifacts <artifacts> --owner-uid <uid> --probe --activate
+```
+
+```
+staged <G>-policy from <12 hex> safeguard <12 hex> replaces <12 hex> endpoints dailyrecord,direct_probe
+probe dailyrecord of <G>-policy tools <n>
+restore with: python3 -I <module>/install/loop_install.py --restore <base>/pointers/pointer.before-<G>-policy.academy-mcp-host-20261106.json --base <base>
+activated <G>-policy previous <G> kept <base>/pointers/pointer.before-<G>-policy.academy-mcp-host-20261106.json
+pointer <G>-policy tools <N> names_sha <12 hex>
+```
+
+`--probe` starts the changed dailyrecord endpoint as the new `endpoints.json` does (it waits for the account lock, so run it
+with no lesson read in flight) and lists its tools: an endpoint that cannot read a pinned file does not list them. Refusals,
+each one code on standard error with exit 1 and nothing written: `commit_unknown`, `source_missing@<path>`,
+`safeguard_unqualified@<name>`, `safeguard_regex_invalid@<name>`, `policy_unqualified`, `base_pointer_missing@<base>`,
+`release_format_unsupported`, `generation_exists@<dir>`, `artifact_exists@<dir>`, `pointer_path_outside_base@<file>`,
+`copy_hash_mismatch@<file>`, `bridge_hash_mismatch`, `policy_argument_unqualified@<endpoint>`, `policy_pin_mismatch@<endpoint>`,
+`policy_argument_missing`, `safeguard_unchanged`.
+
 ## 3. The composition entries
 
 Since TS-R3 the public `academy_operations` surface is 22 flat tools, each served directly by the `dailyrecord`
