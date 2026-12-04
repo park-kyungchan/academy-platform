@@ -93,3 +93,8 @@ test('known publisher codes cannot bypass admission through alternate delimiters
  }
  for(const value of ['2x3y','3abc','x2y3','[2x3y]','(2x3y)','단항식 2X3Y'])expect(parentInternalLanguage.test(`- ${value}를 간단히 하기`)).toBe(false);
 });
+
+test('the DailyRecord book form "(시리즈 N)" is allowed; other series and version labels stay excluded',()=>{
+ for(const text of ['- 가우스 중학교 1학년 1학기(시리즈 1), 대단원2.정수와 유리수 > 중단원04.유리수의 계산 > 소단원5.유리수의 나눗셈 기본문제 풀이','- 가우스 초등학교 5학년 2학기(시리즈 2), 대단원4.소수의 곱셈 > 소단원7.곱의 소수점의 위치 예습'])expect(parentInternalLanguage.test(text)).toBe(false);
+ for(const text of ['- 가우스 시리즈2 준비','- 가우스 시리즈 2 준비','- 시리즈: 2','- (시리즈 2 준비','- (시리즈 0) 준비','- 가우스 (시리즈 1) v3 준비','- 가우스(시리즈 1) (1P6A) 준비'])expect(parentInternalLanguage.test(text)).toBe(true);
+});
