@@ -2,7 +2,6 @@ import {z} from 'zod';
 import {academyDateInputSchema,resolveAcademyDate} from './read-input.ts';
 import {coverageNotice} from './read-failure.ts';
 import {DAY_RECORD_PATH,fetchHtmlReadPage,guardedHtmlRead,HtmlReadInputError,resolveStudentRef,type HtmlReadPort} from './html-read-tools.ts';
-import {sourceDomParser} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient';
 import {dayRecordMainBody,parseDayRecordHistoryPage} from '../../../../../apps/academy/dc-gang-a/src/lms/dayRecordReadProtocol';
 
 // ---- U3b: `academy_dailyrecord_get` entity read (F03 handler-climbing parser + inline openAttempts[]) -------------------
@@ -44,7 +43,7 @@ export async function dailyRecordEntityGet(rawInput:unknown,port:HtmlReadPort){
       const base={lessonDate:date,teacherKey:requested};
       try{
         const html=await fetchHtmlReadPage(port,{path:DAY_RECORD_PATH,method:'POST',body:dayRecordMainBody(date,requested)});
-        const page=parseDayRecordHistoryPage(html,sourceDomParser.parseFromString);
+        const page=parseDayRecordHistoryPage(html,port.parseHtml);
         if(page.date!==null&&page.date!==date)throw Error('day_record_scope_conflict');
         const mine=page.rows.filter(r=>r.studentKey===student.studentKey);
         otherStudentRowsOmitted+=page.rows.filter(r=>r.studentKey!==null&&r.studentKey!==student.studentKey).length;
