@@ -919,6 +919,10 @@ fn a_work_role_reads_no_memory_on_the_second_core() {
             "{ty}: {answer}"
         );
     }
-    let answer = ask("describe", &json!({"domain": "academy_memory"}), Some("lead"));
+    let answer = ask(
+        "describe",
+        &json!({"domain": "academy_memory"}),
+        Some("lead"),
+    );
     assert_eq!(answer["code"], "unknown_domain", "{answer}");
 }
