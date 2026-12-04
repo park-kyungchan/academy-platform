@@ -120,6 +120,10 @@ fn main() {
             "import_writes_only_the_close_for_a_reminder_closed_later",
             import_writes_only_the_close_for_a_reminder_closed_later,
         ),
+        (
+            "every_engine_call_claims_the_academy_role",
+            every_engine_call_claims_the_academy_role,
+        ),
     ];
     let filters: Vec<String> = std::env::args()
         .skip(1)
@@ -168,6 +172,8 @@ fn stand_in(dir: &Path) -> ! {
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input).unwrap();
     fs::write(dir.join(format!("call{n}.stdin")), &input).unwrap();
+    let role = std::env::var("ONT_ROLE").unwrap_or_else(|_| "<unset>".to_owned());
+    fs::write(dir.join(format!("call{n}.role")), role).unwrap();
     if dir.join("fake.json").exists() {
         fake(dir, &args, &input);
     }
@@ -834,6 +840,41 @@ fn student_status_is_required_only_when_new() {
     ]);
     assert_eq!(out.json()["outcome"], "already_applied");
     assert_eq!(stage.calls(), 4);
+}
+
+fn every_engine_call_claims_the_academy_role() {
+    let stage = Stage::fake();
+    let write = [
+        "student",
+        "stu-a",
+        "--name",
+        "Invented Student",
+        "--status",
+        "active",
+    ];
+    let mut with_lead = Command::new(BIN);
+    with_lead.env("ONT_ROLE", "lead");
+    let mut without = Command::new(BIN);
+    without.env_remove("ONT_ROLE");
+    let mut before = 0;
+    for (mut command, outcome) in [(with_lead, "applied"), (without, "already_applied")] {
+        let out = command
+            .args(write)
+            .env("EDU_ONT_BIN", &stage.engine)
+            .env(MODE, &stage.dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{stdout}");
+        let answer: Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(answer["outcome"], outcome);
+        assert!(stage.calls() > before);
+        before = stage.calls();
+    }
+    for n in 1..=stage.calls() {
+        let role = fs::read_to_string(stage.dir.join(format!("call{n}.role"))).unwrap();
+        assert_eq!(role, "academy", "call {n}");
+    }
 }
 
 fn bind_passes_active_and_checks_its_time() {

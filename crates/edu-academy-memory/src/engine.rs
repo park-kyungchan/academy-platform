@@ -8,6 +8,9 @@ use crate::Refusal;
 
 /// The engine run when `EDU_ONT_BIN` is unset or empty.
 pub const DEFAULT_BIN: &str = "/usr/local/bin/ont";
+/// The role every engine process claims (`ONT_ROLE`), whatever the command's
+/// own environment holds: the schema's one grant is held by this role.
+pub const ROLE: &str = "academy";
 /// The largest page a search asks for; every continuation is followed.
 const PAGE: u64 = 1000;
 
@@ -77,6 +80,7 @@ impl Engine {
         }
         process
             .args(command)
+            .env("ONT_ROLE", ROLE)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

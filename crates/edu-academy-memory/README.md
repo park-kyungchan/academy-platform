@@ -1,6 +1,6 @@
 # edu-academy-memory
 
-One command that reads and writes a student's memory in the domain `academy_memory` (`ontology/academy-memory.schema.json`, described in `docs/academy-memory.md`). The command doesn't open the store file and doesn't call the Academy's server. It runs the host's engine as a process: the program in `EDU_ONT_BIN`, or `/usr/local/bin/ont` when that variable is unset. `--store <path>`, given before the subcommand, is passed to the engine, so the command can run on a scratch store.
+One command that reads and writes a student's memory in the domain `academy_memory` (`ontology/academy-memory.schema.json`, described in `docs/academy-memory.md`). The command doesn't open the store file and doesn't call the Academy's server. It runs the host's engine as a process: the program in `EDU_ONT_BIN`, or `/usr/local/bin/ont` when that variable is unset. `--store <path>`, given before the subcommand, is passed to the engine, so the command can run on a scratch store. Every engine process it starts runs with `ONT_ROLE=academy`, whatever the command's own environment holds: the schema's one grant is held by the role `academy` (`docs/academy-memory.md`, Grants). Where the roles file does not list the caller with `academy`, every write is refused `role_not_admitted` by the engine.
 
 Every value below is invented.
 
@@ -89,13 +89,13 @@ A real run prints one JSON object on standard output:
 
 Input that breaks these rules is refused with `invalid_input` before any call to the engine.
 
-A refusal is one line on standard error, `{"error":{"code","field","detail"}}`, with exit 2. The code is the engine's own when the engine refused (for example `submission_criteria`, `invalid_parameter`, `revision_conflict`, `unavailable`). Otherwise it is one of the command's own codes: `usage`, `invalid_input`, `observed_before_lesson_date`, `nothing_read` or `student_missing`. `student_missing` is used by `brief`, `due`, `show student` and `day-close` for a slug that has no student. When the engine can't be run, or answers something that isn't its JSON, the code is `engine_missing` with exit 3. `day-close` exits 1 in place of 2.
+A refusal is one line on standard error, `{"error":{"code","field","detail"}}`, with exit 2. The code is the engine's own when the engine refused (for example `submission_criteria`, `invalid_parameter`, `revision_conflict`, `unavailable`, or `role_not_admitted` and `not_granted` when the caller lacks the role `academy`). Otherwise it is one of the command's own codes: `usage`, `invalid_input`, `observed_before_lesson_date`, `nothing_read` or `student_missing`. `student_missing` is used by `brief`, `due`, `show student` and `day-close` for a slug that has no student. When the engine can't be run, or answers something that isn't its JSON, the code is `engine_missing` with exit 3. `day-close` exits 1 in place of 2.
 
 ## Tests
 
-- `tests/cli.rs` runs the command against a stand-in engine of the test's own, so no engine is needed. The stand-in is a script in the test's temporary directory; where that directory doesn't allow executing files, the test runs its own executable instead.
+- `tests/cli.rs` runs the command against a stand-in engine of the test's own, so no engine is needed. The stand-in is a script in the test's temporary directory; where that directory doesn't allow executing files, the test runs its own executable instead. The stand-in records the `ONT_ROLE` of each call; `every_engine_call_claims_the_academy_role` asserts it is `academy` whether the command runs with `ONT_ROLE=lead` or without it.
 - `tests/fixtures/import-class` and `import-clean` are invented workspaces that hold every form the import reads; the tests whose names begin with `import` run them against a fake store the stand-in keeps in a file, so a second run can be compared with the first.
-- `tests/real_engine.rs` is ignored by default. It runs every subcommand against a real engine on a scratch store in its own temporary directory:
+- `tests/real_engine.rs` is ignored by default. It runs every subcommand against a real engine on a scratch store in its own temporary directory. Before installing the schema it writes `roles.json` beside the store, which lists the owner of that directory with the roles `academy` and `lead`; without it every write is refused `role_not_admitted`. Its test `a_work_role_reads_no_memory_on_the_second_core` converts the store to the second core, writes the same roles file into that directory, and asserts that a search of each type with the role `lead` or with none answers `unavailable` and with `academy` one object. It needs an engine that binds a read's role on the second core, built at or after the engine change that introduced roles for the second core's reads; an older engine fails it:
 
 ```sh
 EDU_ONT_BIN="$(command -v ont)" cargo test --locked -p edu-academy-memory --test real_engine -- --ignored

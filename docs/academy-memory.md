@@ -1,6 +1,6 @@
 # The Academy memory domain
 
-`ontology/academy-memory.schema.json` declares the domain `academy_memory`, version 1: what the teacher and the agent know about each student, and as of when. It is installed in the host's Ontology store beside the domain `work` and declares that domain's namespace. The test `crates/edu-academy-ontology/tests/academy_memory.rs` checks, installs and applies it with the engine this workspace pins.
+`ontology/academy-memory.schema.json` declares the domain `academy_memory`, version 2: what the teacher and the agent know about each student, and as of when. It is installed in the host's Ontology store beside the domain `work` and declares that domain's namespace. The test `crates/edu-academy-ontology/tests/academy_memory.rs` checks, installs and applies it with the engine this workspace pins.
 
 **The Academy's server is the authority of the records.** This domain holds readings of them, each with its time: a binding with its `observed_at`, an observation with its `observed_at` and the server's `record_id`, and the student's `memory_as_of`, the last lesson date whose records the memory holds. A record the server holds after a student's `memory_as_of` has not been read yet: a reader asks the server for those records only. Nothing here is a copy of a record as an authority, and no action calls anything outside the store.
 
@@ -87,7 +87,9 @@ Each view is a table over one type. A view with the argument `student` takes the
 
 ## Grants
 
-There is one grant: the principal `agent`, with no role and scope `{}`, reads and derives every type and may apply every action.
+There is one grant: the principal `agent`, with the role `academy` and scope `{}`, reads and derives every type and may apply every action. No grant has no role. Version 1 held the same reads, derives and actions under a grant without a role; version 2 changes nothing else.
+
+`edu-academy-memory` claims the role `academy` on every engine call (`ONT_ROLE=academy` on each engine process it starts). The engine admits a claimed role only when the roles file lists the caller with it: on the present core the file `roles.json` beside the store file, on the second core `DIR/roles.json` of `--sql-store DIR`. An action applied without the role `academy` is refused: `role_not_admitted` when the caller claims a role the roles file does not list for it (or there is no roles file), `not_granted` when the role claimed holds no grant of the action or no role is claimed. Reads on the present core take no role. On the second core a read binds its role: a caller without `academy` (a caller with a role of `work` alone, for example) reads no object of this domain. The second core keeps one file per domain, so the backup file of `work` holds no object of this domain either.
 
 ## A lesson day and a counseling
 
@@ -113,4 +115,4 @@ Writes to the Academy's server (a DailyRecord or CISM save, a print, a message t
 
 ## Not here
 
-This domain has no reader restriction, erase rule or other security measure. Installing it on the host and importing the students are host steps that happen after the merge.
+This domain has no erase rule or other security measure. A role guards against error among callers of one uid and is no boundary: every agent on the host runs as that uid and may claim any role the roles file lists for it. Installing version 2 on the host is a host step, taken only with the user's acceptance of its proposal; importing the students is a host step too.
