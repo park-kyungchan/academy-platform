@@ -79,14 +79,14 @@ describe('the surface of release/surface.json',()=>{
   const install=readFileSync(resolve(root,'install/registry_surface_install.py'),'utf8');
   for(const retired of ['paper1','paper2','saved','academy_runtime_inspect'])expect(install).toContain(retired);
  });
- test('tool_surface_r3_retired_lists_of_the_bridge_and_both_installers_are_one_set_of_38',()=>{
+ test('tool_surface_r3_retired_lists_of_the_bridge_and_both_installers_are_one_set_of_39',()=>{
   const fromPython=(file:string)=>{
    const text=readFileSync(resolve(root,'install',file),'utf8');
    const block=/^RETIRED_TOOLS = \{([\s\S]*?)\}$/m.exec(text)![1]!.replace(/#[^\n]*/g,'');
    return {tools:[...block.matchAll(/'([a-z0-9_]+)'/g)].map(m=>m[1]!).sort(),endpoints:[...(/^RETIRED_ENDPOINTS = \{([^}]*)\}/m.exec(text)![1]!).matchAll(/'([a-z0-9_]+)'/g)].map(m=>m[1]!).sort()};
   };
   const expected=[...retiredToolNames].sort();
-  expect(expected).toHaveLength(38);expect(new Set(expected).size).toBe(38);
+  expect(expected).toHaveLength(39);expect(new Set(expected).size).toBe(39);
   for(const extra of ['academy_query','academy_item_label_scope','academy_source_status','academy_dailytest_history_with_headers'])expect(retiredToolNames).toContain(extra);
   for(const file of ['registry_surface_install.py','loop_install.py'])expect({file,...fromPython(file)}).toEqual({file,tools:expected,endpoints:[...retiredEndpointNames].sort()});
  });

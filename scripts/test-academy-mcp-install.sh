@@ -535,7 +535,7 @@ grep -q '^pointer_v2_bridge_missing' o.err || fail "v2 without bridge: $(cat o.e
 printf 'export {}; // tampered\n' >"$prune_root/releases/g-old/server.mjs"
 run 1 o python3 -I "$inst/registry_surface_install.py" g-tb "$prune_root/surface.json" dailyrecord academy_paper_get --base "$prune_root" --commit "$A" --refresh --compositions "$prune_root/entries.json"
 grep -q '^bridge_hash_mismatch' o.err || fail "tampered bridge: $(cat o.err)"
-# MJ-7: the prune functions of both installers, as written in the files, run on a registry and an endpoints.json: every one of the 38 retired names and the
+# MJ-7: the prune functions of both installers, as written in the files, run on a registry and an endpoints.json: every one of the 39 retired names and the
 # three retired endpoints go, every other entry stays, and a file without a retired endpoint comes back byte for byte.
 python3 -I - "$inst/loop_install.py" "$inst/registry_surface_install.py" <<'PY' || fail "retired pruning of an installer"
 import json, sys
@@ -544,7 +544,7 @@ for path, end in ((sys.argv[1], '\nMOD = '), (sys.argv[2], '\npointer_path = '))
     text = open(path, encoding='utf8').read()
     code = text[text.index('RETIRED_TOOLS = {'):text.index(end)]
     ns = {'json': json}; exec(code, ns)
-    assert len(ns['RETIRED_TOOLS']) == 38 and ns['RETIRED_ENDPOINTS'] == {'paper1', 'paper2', 'saved'}, path
+    assert len(ns['RETIRED_TOOLS']) == 39 and ns['RETIRED_ENDPOINTS'] == {'paper1', 'paper2', 'saved'}, path
     assert RETIRED is None or RETIRED == ns['RETIRED_TOOLS'], 'the two installers carry different retired lists'
     RETIRED = ns['RETIRED_TOOLS']
     for extra in ('academy_query', 'academy_item_label_scope', 'academy_source_status', 'academy_dailytest_history_with_headers'): assert extra in RETIRED, extra
