@@ -191,7 +191,7 @@ pointer <G>-policy tools <N> names_sha <12 hex>
 
 `--probe` starts the changed dailyrecord endpoint as the new `endpoints.json` does (it waits for the account lock, so run it
 with no lesson read in flight) and lists its tools: an endpoint that cannot read a pinned file does not list them. Refusals,
-each one code on standard error with exit 1 and nothing written: `commit_unknown`, `source_missing@<path>`,
+each one code on standard error with exit 1 and nothing written: `commit_unknown`, `bun_missing`, `source_missing@<path>`,
 `safeguard_unqualified@<name>`, `safeguard_regex_invalid@<name>`, `policy_unqualified`, `base_pointer_missing@<base>`,
 `release_format_unsupported`, `generation_exists@<dir>`, `artifact_exists@<dir>`, `pointer_path_outside_base@<file>`,
 `copy_hash_mismatch@<file>`, `bridge_hash_mismatch`, `policy_argument_unqualified@<endpoint>`, `policy_pin_mismatch@<endpoint>`,

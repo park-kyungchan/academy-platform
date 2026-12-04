@@ -21,7 +21,8 @@ MOD = 'modules/academy-workbench/tools/academy-mcp'
 SELF = os.path.realpath(__file__)
 SAFEGUARD = 'apps/academy/dc-gang-a/src/contracts/parentInternalLanguage.ts'
 POLICY = 'apps/academy/dc-gang-a/docs/daily-record-authoring-policy.md'
-BUN = '/usr/local/bin/bun'
+# The host's bun (the launcher's), else the one on PATH (CI).
+BUN = '/usr/local/bin/bun' if os.path.isfile('/usr/local/bin/bun') else shutil.which('bun')
 def name(v):
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', v) or v in ('.', '..'): raise argparse.ArgumentTypeError('%r must match [A-Za-z0-9._-]{1,64}' % v)
     return v
@@ -71,6 +72,7 @@ def show(path):
     r = subprocess.run(['git', '-C', REPO, 'show', full + ':' + path], capture_output=True)
     if r.returncode != 0: sys.exit('source_missing@' + path)
     return r.stdout
+if not BUN: sys.exit('bun_missing')
 guard = show(SAFEGUARD)
 text = guard.decode('utf-8')
 lines = {k: re.findall(r'^export const ' + k + r'=/(.+)/([imsu]*);$', text, re.M) for k in ('parentInternalLanguage', 'parentDailyRecordLines')}
