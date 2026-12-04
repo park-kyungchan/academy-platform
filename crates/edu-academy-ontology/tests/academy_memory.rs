@@ -92,8 +92,8 @@ impl Env {
     fn apply(&self, action: &str, parameters: Value) -> Value {
         self.apply_as(action, parameters, Some("academy"))
     }
-    /// An action applied with the role given, or none. The in-process engine
-    /// has no environment of its own, so the role is the body's member `role`.
+    /// An action applied with the role given in the body's member `role`, which
+    /// overrides an inherited `ONT_ROLE`; with `None` the body claims no role.
     fn apply_as(&self, action: &str, parameters: Value, role: Option<&str>) -> Value {
         let n = self.rid.get() + 1;
         self.rid.set(n);
@@ -262,11 +262,15 @@ fn file_declares_the_interface() {
 fn an_action_needs_the_academy_role() {
     let env = Env::new();
     let parameters = json!({"student":student("stu-a"),"slug":"stu-a","status":"active"});
-    for (role, code) in [(None, "role_not_admitted"), (Some("lead"), "not_granted")] {
-        let ans = env.apply_as("register_student", parameters.clone(), role);
-        assert_eq!(ans["status"], "refused", "{role:?}: {ans}");
-        assert_eq!(ans["code"], code, "{role:?}: {ans}");
-    }
+    // The role is claimed by the body member, which overrides an inherited
+    // `ONT_ROLE`; a call claiming no role is the engine's own case.
+    let ans = env.apply_as("register_student", parameters.clone(), Some("nobody"));
+    assert_eq!(ans["status"], "refused", "{ans}");
+    assert_eq!(ans["code"], "role_not_admitted", "{ans}");
+    assert_eq!(ans["detail"], "role_not_listed", "{ans}");
+    let ans = env.apply_as("register_student", parameters.clone(), Some("lead"));
+    assert_eq!(ans["status"], "refused", "{ans}");
+    assert_eq!(ans["code"], "not_granted", "{ans}");
     let ans = env.apply_as("register_student", parameters, Some("academy"));
     assert_eq!(ans["result"]["outcome"], "applied", "{ans}");
     // A read on the present core takes no role.

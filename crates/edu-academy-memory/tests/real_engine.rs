@@ -800,7 +800,7 @@ fn import_twice_creates_nothing_the_second_time() {
 }
 
 #[test]
-#[ignore = "needs an engine EDU_ONT_BIN names that binds a read's role on the second core"]
+#[ignore = "needs the engine EDU_ONT_BIN names, built at or after e1-serve-mcp-roles"]
 fn a_work_role_reads_no_memory_on_the_second_core() {
     let s = Scratch::new();
     let form = s.file("form.md", "Invented form\n");
