@@ -1,7 +1,7 @@
 {
   "format": "ontology-schema/v1",
   "domain": "academy_memory",
-  "version": 1,
+  "version": 2,
   "namespace": {
     "instance": "vps://palantirkc",
     "account": "root"
@@ -1215,6 +1215,7 @@
     {
       "principal": "agent",
       "scope": {},
+      "role": "academy",
       "read": [
         "student",
         "textbook_binding",

@@ -1,12 +1,14 @@
 //! The schema `academy_memory` checked, installed and applied by the pinned
-//! engine on disposable stores: invented students and texts only.
+//! engine on disposable stores: invented students and texts only. A roles file
+//! beside each store lists `uid:0` and the owner of the store's directory with
+//! the role `academy`, which the schema's one grant needs.
 use edu_academy_ontology::ACADEMY_MEMORY_SCHEMA;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     fs,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -46,6 +48,14 @@ impl Env {
             .mode(0o700)
             .create(&root)
             .unwrap();
+        let owner = fs::metadata(&root).unwrap().uid();
+        let mut principals = serde_json::Map::new();
+        for uid in [0, owner] {
+            principals.insert(format!("uid:{uid}"), json!(["academy", "lead"]));
+        }
+        let roles = root.join("roles.json");
+        fs::write(&roles, json!({"principals": principals}).to_string()).unwrap();
+        fs::set_permissions(&roles, fs::Permissions::from_mode(0o644)).unwrap();
         let env = Self {
             root,
             rid: Cell::new(0),
@@ -61,7 +71,7 @@ impl Env {
         assert_eq!(code, 0, "{ans}");
         assert_eq!(
             ans["result"]["pin"],
-            json!({"domain":"academy_memory","version":1,"sha256":format!("{:x}", Sha256::digest(ACADEMY_MEMORY_SCHEMA.as_bytes()))}),
+            json!({"domain":"academy_memory","version":2,"sha256":format!("{:x}", Sha256::digest(ACADEMY_MEMORY_SCHEMA.as_bytes()))}),
             "{ans}"
         );
         env
@@ -78,10 +88,19 @@ impl Env {
         assert_eq!(out.stderr, "");
         (out.code, serde_json::from_str(out.stdout.trim()).unwrap())
     }
+    /// An action applied with the role `academy`, which the schema's grant needs.
     fn apply(&self, action: &str, parameters: Value) -> Value {
+        self.apply_as(action, parameters, Some("academy"))
+    }
+    /// An action applied with the role given, or none. The in-process engine
+    /// has no environment of its own, so the role is the body's member `role`.
+    fn apply_as(&self, action: &str, parameters: Value, role: Option<&str>) -> Value {
         let n = self.rid.get() + 1;
         self.rid.set(n);
-        let body = json!({"action_type":action,"parameters":parameters,"request_id":format!("memory-{n}")});
+        let mut body = json!({"action_type":action,"parameters":parameters,"request_id":format!("memory-{n}")});
+        if let Some(role) = role {
+            body["role"] = json!(role);
+        }
         self.run(
             &["action", "apply", "--client", "edu-academy"],
             body.to_string().as_bytes(),
@@ -142,7 +161,7 @@ fn file_declares_the_interface() {
     let s: Value = serde_json::from_str(ACADEMY_MEMORY_SCHEMA).unwrap();
     assert_eq!(s["format"], "ontology-schema/v1");
     assert_eq!(s["domain"], "academy_memory");
-    assert_eq!(s["version"], 1);
+    assert_eq!(s["version"], 2);
     assert_eq!(s["namespace"], namespace());
     assert_eq!(s["scope_keys"], json!([]));
     assert_eq!(s["sources"], json!({}));
@@ -210,7 +229,7 @@ fn file_declares_the_interface() {
     }
     assert_eq!(
         grant,
-        json!({"principal":"agent","scope":{},"read":sorted_types,"derive":sorted_types,"actions":actions})
+        json!({"principal":"agent","scope":{},"role":"academy","read":sorted_types,"derive":sorted_types,"actions":actions})
     );
     for (name, ty) in s["object_types"].as_object().unwrap() {
         for (prop, def) in ty["properties"].as_object().unwrap() {
@@ -237,6 +256,26 @@ fn file_declares_the_interface() {
             );
         }
     }
+}
+
+#[test]
+fn an_action_needs_the_academy_role() {
+    let env = Env::new();
+    let parameters = json!({"student":student("stu-a"),"slug":"stu-a","status":"active"});
+    for (role, code) in [(None, "role_not_admitted"), (Some("lead"), "not_granted")] {
+        let ans = env.apply_as("register_student", parameters.clone(), role);
+        assert_eq!(ans["status"], "refused", "{role:?}: {ans}");
+        assert_eq!(ans["code"], code, "{role:?}: {ans}");
+    }
+    let ans = env.apply_as("register_student", parameters, Some("academy"));
+    assert_eq!(ans["result"]["outcome"], "applied", "{ans}");
+    // A read on the present core takes no role.
+    let req = json!({"object_type":"student"});
+    let (code, ans) = env.run(&["search"], req.to_string().as_bytes());
+    assert_eq!(code, 0, "{ans}");
+    let objects = ans["result"]["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), 1, "{ans}");
+    assert_eq!(objects[0]["id"]["native_key"], "stu-a", "{ans}");
 }
 
 #[test]

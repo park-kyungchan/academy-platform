@@ -3,9 +3,13 @@
 //! installed by the engine's file form. Ignored by default:
 //! `EDU_ONT_BIN=$(command -v ont) cargo test -p edu-academy-memory --test real_engine -- --ignored`.
 //! Refusals are asserted by the code the engine passes on. Invented values only.
+//! A roles file beside the store lists the owner of the temporary directory
+//! with the role `academy`, which the schema's one grant needs and the command
+//! claims on every engine call. The second-core test needs an engine that binds
+//! a read's role (at or after the engine change that introduced read roles).
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,6 +58,7 @@ impl Scratch {
             .create(&dir)
             .unwrap();
         let store = dir.join("store.db");
+        roles(&dir, &dir);
         let schema =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ontology/academy-memory.schema.json");
         let out = Command::new(&engine)
@@ -86,6 +91,18 @@ impl Scratch {
         fs::write(&path, text).unwrap();
         format!("@{}", path.display())
     }
+}
+
+/// `<into>/roles.json`, mode 0644: the owner of `owned` holds `academy` and `lead`.
+fn roles(owned: &Path, into: &Path) {
+    let uid = fs::metadata(owned).unwrap().uid();
+    let file = into.join("roles.json");
+    fs::write(
+        &file,
+        json!({"principals": {format!("uid:{uid}"): ["academy", "lead"]}}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 impl Drop for Scratch {
@@ -780,4 +797,128 @@ fn import_twice_creates_nothing_the_second_time() {
     );
     let brief = s.run(&["brief", "stu-a"]).stdout;
     assert!(brief.contains("book_no=1001 course_key=CK-1B"), "{brief}");
+}
+
+#[test]
+#[ignore = "needs an engine EDU_ONT_BIN names that binds a read's role on the second core"]
+fn a_work_role_reads_no_memory_on_the_second_core() {
+    let s = Scratch::new();
+    let form = s.file("form.md", "Invented form\n");
+    let writes: [Vec<&str>; 6] = [
+        vec![
+            "student",
+            "stu-a",
+            "--name",
+            "Invented Student",
+            "--status",
+            "active",
+        ],
+        vec![
+            "bind",
+            "stu-a",
+            "1234",
+            "--label",
+            "Invented Book 2-1",
+            "--provenance",
+            "planned",
+        ],
+        vec![
+            "observed",
+            "stu-a",
+            "dailytest",
+            "2040-01-02",
+            "--at",
+            "2040-01-02T09:00:00Z",
+            "--summary",
+            "invented summary",
+        ],
+        vec![
+            "note",
+            "stu-a",
+            "2040-01-02",
+            "--provenance",
+            "teacher_confirmed",
+            "--text",
+            "invented note",
+        ],
+        vec![
+            "remind",
+            "open",
+            "r-1",
+            "--text",
+            "invented reminder",
+            "--student",
+            "stu-a",
+            "--provenance",
+            "planned",
+        ],
+        vec![
+            "counsel",
+            "prepare",
+            "stu-a",
+            "2040-01-05",
+            "--purpose",
+            "invented purpose",
+            "--form",
+            &form,
+        ],
+    ];
+    for write in &writes {
+        assert_eq!(s.run(write).outcome(), "applied", "{write:?}");
+    }
+    let sql = s.dir.join("sql");
+    let out = Command::new(&s.engine)
+        .arg("--store")
+        .arg(&s.store)
+        .args(["store", "convert"])
+        .arg(&sql)
+        .output()
+        .unwrap();
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["status"], "ok", "{answer}");
+    roles(&s.dir, &sql);
+    let ask = |command: &str, request: &Value, role: Option<&str>| -> Value {
+        let mut process = Command::new(&s.engine);
+        process.arg("--sql-store").arg(&sql).arg(command);
+        match role {
+            Some(role) => process.env("ONT_ROLE", role),
+            None => process.env_remove("ONT_ROLE"),
+        };
+        let mut child = process
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(request.to_string().as_bytes()).unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    for ty in [
+        "student",
+        "textbook_binding",
+        "observation",
+        "lesson_note",
+        "reminder",
+        "counseling",
+    ] {
+        let request = json!({"object_type": ty});
+        for role in [Some("lead"), None] {
+            let answer = ask("search", &request, role);
+            assert_eq!(answer["status"], "refused", "{ty} {role:?}: {answer}");
+            assert_eq!(answer["code"], "unavailable", "{ty} {role:?}: {answer}");
+        }
+        let answer = ask("search", &request, Some("academy"));
+        assert_eq!(answer["status"], "ok", "{ty}: {answer}");
+        assert_eq!(
+            answer["result"]["objects"].as_array().map(Vec::len),
+            Some(1),
+            "{ty}: {answer}"
+        );
+    }
+    let answer = ask("describe", &json!({"domain": "academy_memory"}), Some("lead"));
+    assert_eq!(answer["code"], "unknown_domain", "{answer}");
 }
