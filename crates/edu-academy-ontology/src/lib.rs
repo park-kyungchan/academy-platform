@@ -48,6 +48,92 @@ pub const ACADEMY_READ_SPOOL_ROOT: &str = "/var/lib/academy-read/spool";
 pub struct EngineLedger {
     store: PathBuf,
     read_time: u64,
+    /// The real and effective user ids given to the second core; `None` runs nothing there.
+    ids: Option<(u32, u32)>,
+}
+/// The form of a ledger store, read from the file type at its path, never its name:
+/// a directory (as `ont store convert` makes it) is the second core's; anything else
+/// (a file, an absent path, a symlink, an unreadable path) is the present core's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    Present,
+    Second,
+}
+fn store_form(path: &Path) -> Form {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => Form::Second,
+        _ => Form::Present,
+    }
+}
+/// The real and effective user ids of this process: the first two numbers of the
+/// `Uid:` line of its status file.
+fn process_ids() -> Option<(u32, u32)> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    let mut numbers = line.split_whitespace().map(str::parse::<u32>);
+    match (numbers.next(), numbers.next()) {
+        (Some(Ok(real)), Some(Ok(effective))) => Some((real, effective)),
+        _ => None,
+    }
+}
+/// One engine answer of either core.
+#[derive(Debug)]
+enum Reply {
+    Answered(Value),
+    Refused { code: String, failed: Option<Value> },
+    Failed(String),
+    Unexpected,
+}
+impl Reply {
+    fn present(result: std::result::Result<Answer, Failure>) -> Self {
+        match result {
+            Ok(Answer::Enveloped { result, .. }) => Reply::Answered(result),
+            Ok(_) => Reply::Unexpected,
+            Err(Failure::Refused(r)) => Reply::Refused {
+                code: r.code.into(),
+                failed: r.extra.get("failed").cloned(),
+            },
+            Err(Failure::Internal(i)) => Reply::Failed(i.code.into()),
+        }
+    }
+}
+/// `ont::run` on the second core at `path`: `--sql-store <path> --now <now>`, then
+/// `args`, with `body` as standard input. Only its standard output is read.
+fn run_second(
+    path: &Path,
+    now: u64,
+    ids: Option<(u32, u32)>,
+    args: &[&str],
+    body: &Value,
+) -> Reply {
+    let (Some((real, effective)), Some(path)) = (ids, path.to_str()) else {
+        return Reply::Unexpected;
+    };
+    let mut all = vec![
+        "--sql-store".to_string(),
+        path.to_string(),
+        "--now".to_string(),
+        now.to_string(),
+    ];
+    all.extend(args.iter().map(|a| a.to_string()));
+    let out = ont::run(&all, body.to_string().as_bytes(), real, effective);
+    let Ok(reply) = serde_json::from_str::<Value>(out.stdout.trim()) else {
+        return Reply::Unexpected;
+    };
+    let code = reply.get("code").and_then(Value::as_str);
+    match (reply.get("status").and_then(Value::as_str), code) {
+        (Some("ok"), _) => match reply.get("result") {
+            Some(result) => Reply::Answered(result.clone()),
+            None => Reply::Unexpected,
+        },
+        (Some("refused"), Some(code)) => Reply::Refused {
+            code: code.into(),
+            failed: reply.get("failed").cloned(),
+        },
+        (Some("refused"), None) => Reply::Unexpected,
+        (Some(_), Some(code)) => Reply::Failed(code.into()),
+        _ => Reply::Unexpected,
+    }
 }
 fn hash(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
@@ -78,16 +164,27 @@ fn engine_failure(failure: Failure) -> Fault {
         Failure::Refused(r) => r.code,
         Failure::Internal(i) => i.code,
     };
+    engine_code(code.into())
+}
+fn engine_code(code: String) -> Fault {
     Fault::from_parts(
         "Error",
         "workflow_ledger_unavailable",
         obj(&[("engineCode", code.into())]),
     )
 }
-fn answer(answer: Answer) -> Result<Value> {
-    match answer {
-        Answer::Enveloped { result, .. } => Ok(result),
-        _ => Err(unavailable()),
+/// The Fault of an engine answer that is not a result: a refused or failed answer
+/// carries the engine's code, an unexpected one none.
+fn fault(reply: Reply) -> Fault {
+    match reply {
+        Reply::Refused { code, .. } | Reply::Failed(code) => engine_code(code),
+        Reply::Answered(_) | Reply::Unexpected => unavailable(),
+    }
+}
+fn answer(reply: Reply) -> Result<Value> {
+    match reply {
+        Reply::Answered(result) => Ok(result),
+        other => Err(fault(other)),
     }
 }
 #[derive(Clone, Copy)]
@@ -96,22 +193,21 @@ enum Mutation {
     Outcome,
     Reconciliation,
 }
-fn mutation_answer(result: std::result::Result<Answer, Failure>, kind: Mutation) -> Result<bool> {
-    match result {
-        Ok(a) => match answer(a)?["outcome"].as_str() {
+fn mutation_answer(reply: Reply, kind: Mutation) -> Result<bool> {
+    match reply {
+        Reply::Answered(result) => match result["outcome"].as_str() {
             Some("applied") => Ok(true),
             Some("already_applied") => Ok(false),
             _ => Err(unavailable()),
         },
-        Err(Failure::Refused(r))
-            if matches!(kind, Mutation::Begin) && r.code == "request_id_reused" =>
+        Reply::Refused { code, .. }
+            if matches!(kind, Mutation::Begin) && code == "request_id_reused" =>
         {
             Ok(false)
         }
-        Err(Failure::Refused(r)) if r.code == "submission_criteria" => {
-            let failed = r
-                .extra
-                .get("failed")
+        Reply::Refused { code, failed } if code == "submission_criteria" => {
+            let failed = failed
+                .as_ref()
                 .and_then(Value::as_array)
                 .ok_or_else(unavailable)?;
             let codes = failed
@@ -134,20 +230,32 @@ fn mutation_answer(result: std::result::Result<Answer, Failure>, kind: Mutation)
                     Ok(false)
                 }
                 Mutation::Reconciliation if codes.contains(&"attempt_not_open") => Ok(false),
-                _ => Err(engine_failure(Failure::Refused(r))),
+                _ => Err(engine_code(code)),
             }
         }
-        Err(f) => Err(engine_failure(f)),
+        other => Err(fault(other)),
     }
 }
 impl EngineLedger {
     /// The owner must have opened and installed the schema in this store first.
     /// Reads use the core Runtime's opening time; mutations use their call's Runtime.
     pub fn new(store: PathBuf, runtime: &dyn Runtime) -> Self {
+        Self::opened(store, runtime, process_ids())
+    }
+    /// As `new`, with the real and effective user ids the second core is run with
+    /// (the caller passes its own, as `edu` does).
+    pub fn with_ids(store: PathBuf, runtime: &dyn Runtime, ids: (u32, u32)) -> Self {
+        Self::opened(store, runtime, Some(ids))
+    }
+    fn opened(store: PathBuf, runtime: &dyn Runtime, ids: Option<(u32, u32)>) -> Self {
         Self {
             store,
             read_time: runtime.epoch_ms() / 1000,
+            ids,
         }
+    }
+    fn second(&self, now: u64, args: &[&str], body: &Value) -> Reply {
+        run_second(&self.store, now, self.ids, args, body)
     }
     fn context(&self, now: u64) -> Context {
         let mut ctx = Context::new(self.store.clone(), now);
@@ -155,26 +263,28 @@ impl EngineLedger {
         ctx.agent = Some("ledger".into());
         ctx
     }
-    fn apply(
-        &self,
-        action: &str,
-        parameters: Value,
-        rid: String,
-        clock: &dyn Runtime,
-    ) -> std::result::Result<Answer, Failure> {
-        apply_action(
-            &self.context(clock.epoch_ms() / 1000),
-            &ApplyActionRequest {
-                op: None,
-                action_type: action.into(),
-                domain: None,
-                parameters,
-                agent: None,
-                session: None,
-                expected: None,
-                request_id: Some(rid),
-            },
-        )
+    fn apply(&self, action: &str, parameters: Value, rid: String, clock: &dyn Runtime) -> Reply {
+        let now = clock.epoch_ms() / 1000;
+        match store_form(&self.store) {
+            Form::Present => Reply::present(apply_action(
+                &self.context(now),
+                &ApplyActionRequest {
+                    op: None,
+                    action_type: action.into(),
+                    domain: None,
+                    parameters,
+                    agent: None,
+                    session: None,
+                    expected: None,
+                    request_id: Some(rid),
+                },
+            )),
+            Form::Second => self.second(
+                now,
+                &["action", "apply", "--client", "edu-academy"],
+                &json!({"action_type":action,"parameters":parameters,"request_id":rid,"agent":"ledger"}),
+            ),
+        }
     }
     pub fn begin(
         &self,
@@ -190,7 +300,7 @@ impl EngineLedger {
                 obj(&[("engineCode", "execution_key_too_large".into())]),
             ));
         }
-        let registered=answer(self.apply("register_student",json!({"scope":id("student",&target.group),"source_namespace":target.source_namespace,"teacher_id":target.teacher_id,"student_id":target.scope_student_id}),request_id('s',&target.group,""),clock).map_err(engine_failure)?)?;
+        let registered=answer(self.apply("register_student",json!({"scope":id("student",&target.group),"source_namespace":target.source_namespace,"teacher_id":target.teacher_id,"student_id":target.scope_student_id}),request_id('s',&target.group,""),clock))?;
         if !matches!(
             registered["outcome"].as_str(),
             Some("applied" | "already_applied")
@@ -252,16 +362,23 @@ impl EngineLedger {
         }
     }
     pub fn attempt(&self, key: &str) -> Result<Option<Attempt>> {
-        let result = match get(
-            &self.context(self.read_time),
-            &GetRequest {
-                op: None,
-                id: id("save_attempt", key),
-            },
-        ) {
-            Ok(a) => answer(a)?,
-            Err(Failure::Refused(r)) if r.code == "unavailable" => return Ok(None),
-            Err(f) => return Err(engine_failure(f)),
+        let reply = match store_form(&self.store) {
+            Form::Present => Reply::present(get(
+                &self.context(self.read_time),
+                &GetRequest {
+                    op: None,
+                    id: id("save_attempt", key),
+                },
+            )),
+            Form::Second => self.second(
+                self.read_time,
+                &["get"],
+                &json!({"id":id("save_attempt", key)}),
+            ),
+        };
+        let result = match reply {
+            Reply::Refused { code, .. } if code == "unavailable" => return Ok(None),
+            other => answer(other)?,
         };
         let objects = result["objects"].as_array().ok_or_else(unavailable)?;
         if objects.len() != 1 {
@@ -273,15 +390,27 @@ impl EngineLedger {
         let mut attempts = Vec::new();
         let mut continuation = None;
         while attempts.len() < limit {
-            let request = SearchRequest {
-                op: None,
-                object_type: "save_attempt".into(),
-                filter: Some(serde_json::from_value(filter.clone()).map_err(|_| unavailable())?),
-                limit: Some((limit - attempts.len()).min(1000) as u64),
-                continuation: continuation.clone(),
+            let page = (limit - attempts.len()).min(1000) as u64;
+            let reply = match store_form(&self.store) {
+                Form::Present => {
+                    let request = SearchRequest {
+                        op: None,
+                        object_type: "save_attempt".into(),
+                        filter: Some(
+                            serde_json::from_value(filter.clone()).map_err(|_| unavailable())?,
+                        ),
+                        limit: Some(page),
+                        continuation: continuation.clone(),
+                    };
+                    Reply::present(search(&self.context(self.read_time), &request))
+                }
+                Form::Second => self.second(
+                    self.read_time,
+                    &["search"],
+                    &json!({"object_type":"save_attempt","where":filter,"limit":page,"continuation":continuation}),
+                ),
             };
-            let result =
-                answer(search(&self.context(self.read_time), &request).map_err(engine_failure)?)?;
+            let result = answer(reply)?;
             if result["basis"]["qualified"] != true {
                 return Err(unavailable());
             }
@@ -399,8 +528,29 @@ fn decode_attempt(object: &Value) -> Result<Attempt> {
         reconciliation: optional_digest(fields, "reconciliation_sha256")?,
     })
 }
-/// Open the private engine ledger beside the body root, upgrading it before reads.
+/// Open the private engine ledger beside the body root. The ledger store
+/// `academy.sqlite` is read in either form, by its path: a file through the present
+/// core (created, and upgraded before reads, as before), a directory (as
+/// `ont store convert` makes it) through the second core; the crate converts nothing.
+/// The second core is run with this process's real and effective user ids.
 pub fn open_store(root: &Path, owner_root: &Path, runtime: &dyn Runtime) -> Result<Store> {
+    open(root, owner_root, runtime, process_ids())
+}
+/// As `open_store`, with the real and effective user ids the second core is run with.
+pub fn open_store_with_ids(
+    root: &Path,
+    owner_root: &Path,
+    runtime: &dyn Runtime,
+    ids: (u32, u32),
+) -> Result<Store> {
+    open(root, owner_root, runtime, Some(ids))
+}
+fn open(
+    root: &Path,
+    owner_root: &Path,
+    runtime: &dyn Runtime,
+    ids: Option<(u32, u32)>,
+) -> Result<Store> {
     let sibling =
         ledger_sibling(root).ok_or_else(|| Fault::error("workflow_ledger_root_required"))?;
     let root = root.components().collect::<PathBuf>();
@@ -443,6 +593,31 @@ pub fn open_store(root: &Path, owner_root: &Path, runtime: &dyn Runtime) -> Resu
         .create(&sibling)
         .map_err(|_| unavailable())?;
     let path = sibling.join("academy.sqlite");
+    if store_form(&path) == Form::Second {
+        // Read only: a second-form store is never installed or converted here.
+        let described = answer(run_second(
+            &path,
+            runtime.epoch_ms() / 1000,
+            ids,
+            &["describe"],
+            &json!({}),
+        ))?;
+        let schema = hash(SCHEMA);
+        let pinned = described["domains"].as_array().is_some_and(|domains| {
+            domains.iter().any(|d| {
+                d["domain"].as_str() == Some("academy")
+                    && d["sha256"].as_str() == Some(schema.as_str())
+            })
+        });
+        if !pinned {
+            return Err(unavailable());
+        }
+        return Store::open_with_ledger(
+            root,
+            owner_root,
+            Box::new(EngineLedger::opened(path, runtime, ids)),
+        );
+    }
     initialize_engine(&path, runtime, || Ok(()))?;
     let mut engine = ont_store::Store::open_schema_existing_writable(&path)
         .map_err(|e| engine_failure(Failure::Refused(ont::Refusal::new(e.code))))?;
@@ -462,7 +637,11 @@ pub fn open_store(root: &Path, owner_root: &Path, runtime: &dyn Runtime) -> Resu
             .map_err(|e| engine_failure(Failure::Refused(ont::Refusal::new(e.code))))?;
     }
     drop(engine);
-    Store::open_with_ledger(root, owner_root, Box::new(EngineLedger::new(path, runtime)))
+    Store::open_with_ledger(
+        root,
+        owner_root,
+        Box::new(EngineLedger::opened(path, runtime, ids)),
+    )
 }
 // The callback lets unit controls stop or interleave exactly before publication.
 fn initialize_engine(

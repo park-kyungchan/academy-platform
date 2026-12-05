@@ -709,10 +709,11 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "ont"
 version = "0.1.0"
-source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=9b733d600250a02affac656618b32dae724cf1f0#9b733d600250a02affac656618b32dae724cf1f0"
+source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=5dd79e0ecf482629a889142b564d02235a6fa79e#5dd79e0ecf482629a889142b564d02235a6fa79e"
 dependencies = [
  "ont-core",
  "ont-gen",
+ "ont-sql",
  "ont-store",
  "rustix",
  "serde",
@@ -723,7 +724,7 @@ dependencies = [
 [[package]]
 name = "ont-core"
 version = "0.1.0"
-source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=9b733d600250a02affac656618b32dae724cf1f0#9b733d600250a02affac656618b32dae724cf1f0"
+source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=5dd79e0ecf482629a889142b564d02235a6fa79e#5dd79e0ecf482629a889142b564d02235a6fa79e"
 dependencies = [
  "regex-lite",
  "serde",
@@ -735,16 +736,28 @@ dependencies = [
 [[package]]
 name = "ont-gen"
 version = "0.1.0"
-source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=9b733d600250a02affac656618b32dae724cf1f0#9b733d600250a02affac656618b32dae724cf1f0"
+source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=5dd79e0ecf482629a889142b564d02235a6fa79e#5dd79e0ecf482629a889142b564d02235a6fa79e"
 dependencies = [
  "ont-core",
  "serde_json",
 ]
 
 [[package]]
+name = "ont-sql"
+version = "0.1.0"
+source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=5dd79e0ecf482629a889142b564d02235a6fa79e#5dd79e0ecf482629a889142b564d02235a6fa79e"
+dependencies = [
+ "ont-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "ont-store"
 version = "0.1.0"
-source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=9b733d600250a02affac656618b32dae724cf1f0#9b733d600250a02affac656618b32dae724cf1f0"
+source = "git+https://github.com/park-kyungchan/lifecycle-platform?rev=5dd79e0ecf482629a889142b564d02235a6fa79e#5dd79e0ecf482629a889142b564d02235a6fa79e"
 dependencies = [
  "ont-core",
  "rusqlite",
