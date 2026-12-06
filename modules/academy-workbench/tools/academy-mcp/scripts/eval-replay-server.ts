@@ -4,7 +4,7 @@ import {Server} from '@modelcontextprotocol/server';
 import {installStdioDiagnostics,createAcademyStdioTransport} from '../src/stdio-diagnostics.ts';
 import {loadPinnedSurface} from '../src/runtime-release.ts';
 import {renderAdmittedDates,surfaceListing} from '../src/surface-listing.ts';
-import {callKey,canonical,pcPdfTools,readRecords,recordingRelease,type RecordFile} from '../src/eval-record.ts';
+import {callKey,canonical,isPcWriteCall,readRecords,recordingRelease,type RecordFile} from '../src/eval-record.ts';
 
 // The replay server of specs/academy-mcp/eval-replay.md (R14 to R19):
 //   bun scripts/eval-replay-server.ts --record <dir> --install <dir> [--log <file>]
@@ -82,7 +82,7 @@ const sleep=(ms:number)=>new Promise<void>(done=>setTimeout(done,ms));
 async function answer(name:string,args:unknown,arrivedAt:number):Promise<{answer:any;answered:string}>{
  // R18: reviews, saves and the PC PDF tools are never recorded and never answered.
  if(/_review$/.test(name))return {answer:refusal('replay_review_not_recorded'),answered:'replay_review_not_recorded'};
- if(/_save$/.test(name)||pcPdfTools.includes(name))return {answer:refusal('replay_write_refused'),answered:'replay_write_refused'};
+ if(/_save$/.test(name)||isPcWriteCall(name,args))return {answer:refusal('replay_write_refused'),answered:'replay_write_refused'};
  // R27: arguments the pinned input schema of the tool does not accept answer `invalid_input`, as the live surface does.
  const fields=schemaFaults(name,args);
  if(fields.length>0)return {answer:invalidInput(fields),answered:'invalid_input'};

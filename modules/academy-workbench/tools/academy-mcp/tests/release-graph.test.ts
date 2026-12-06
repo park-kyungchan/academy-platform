@@ -99,7 +99,7 @@ test('discovery sanitizes a missing protected graph path and recovers on a new v
 test('with a pinned surface the bridge lists the surface in order and academy_runtime_identity answers its tool names and count',async()=>{
  const f=await fixture();try{
   const bytes=await readFile(resolve(import.meta.dir,'../release/surface.json'),'utf8'),names=(JSON.parse(bytes) as {tools:{name:string}[]}).tools.map(t=>t.name);
-  expect(names).toHaveLength(23);expect(names).toContain('academy_runtime_identity');
+  expect(names).toHaveLength(24);expect(names).toContain('academy_runtime_identity');
   const surface=await f.pin('surface.json',bytes),next=await f.pin('pointer-surface.json',{...f.release,generation:'with-surface',surface});await rename(next.path,resolve(f.base,'release.json'));
   expect((await f.client.listTools()).tools.map(t=>t.name)).toEqual(names);
   const identity:any=(await f.client.callTool({name:'academy_runtime_identity',arguments:{}})).structuredContent;

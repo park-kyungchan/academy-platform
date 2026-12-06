@@ -26,7 +26,7 @@ describe('runtime exposure manifest (P2)', () => {
   test('manifest matches the 23 published tools of release/surface.json exactly', () => {
     const declared = manifest.tools.map((t: { name: string }) => t.name).sort();
     expect(declared).toEqual(publishedTools());
-    expect(declared).toHaveLength(23);
+    expect(declared).toHaveLength(24);
     for (const retired of ['academy_student_history_get', 'academy_query', 'academy_textbook_toc_get', 'academy_lms_schedule_get']) expect(declared).not.toContain(retired);
   });
   test('reads are open and exact reviewed source writes stay gated', () => {

@@ -18,10 +18,10 @@ import {isTextbookBookLabel} from '../../../../../apps/academy/dc-gang-a/src/lms
 import {itemAnswerLookupSchema} from './item-answer-lookup.ts';
 import {bookSelectionOf,chooseBookBinding,type BookSelection} from './read-input.ts';
 import type {HistoricalBindingReader} from './historical-binding-reader.ts';
-import {COURSE_D_MANAGE_PATH} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry';
+import {COURSE_D_MANAGE_PATH,REG_APP_COMMAND_PATH} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry';
 import {runInRequestMode} from '../../../../../apps/academy/dc-gang-a/src/lms/readModeGuard';
 import {BookKeysCache,preResolvedBindingsSchema,resolveBookKey,type CourseRow,type PreResolvedBinding} from './book-key-resolver.ts';
-import {courseBookSummary,type CourseBookReport} from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport';
+import {COURSE_BOOK_REPORT_PATH,courseBookSummary,verifyCourseBookReport,type CourseBookReport} from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport';
 import {TEXTBOOK_SECTION_NOT_IN_EITHER} from '../../../../../apps/academy/dc-gang-a/src/lms/textbookSectionIndex';
 import type {DailyRecordTeacherScope} from './dailyrecord-read.ts';
 import type {PrestudyView} from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead';
@@ -300,23 +300,44 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     if(result.status!=='resolved')throw Error(result.reasonCode);
     return {studentId:result.studentKey,displayName:result.displayName};
   }
-  /** `DiagReportView`, `FaView`, `GaReportView` or `NaScoreResultView` of one student for academy_official_report_pdf_get:
-   * the student is found by name, and an explicit studentKey must be that student's (official_report_scope_conflict)
-   * before the view is requested with the resolved key. */
-  async readStudentReportView(input:{view:'DiagReportView'|'FaView'|'GaReportView'|'NaScoreResultView';displayName:string;studentKey?:string;testingNo:string;classNo:string;limitDate?:string}):Promise<{student:{studentId:string;displayName:string};raw:Record<string,unknown>}>{
+  /** Resolves a report student from `displayName` and/or `studentKey`: checks admission.students, else #wireSearch
+   * for displayName, or branch-wide `RegAppCommandServlet.getStudentList(search_type='1')` for studentKey-only
+   * (returning `displayName: null` when unlisted/graduated). */
+  async #resolveReportStudent(input:{displayName?:string;studentKey?:string},conflictCode='official_report_scope_conflict'):Promise<{studentId:string;displayName:string|null}>{
+    if(input.displayName!==undefined){
+      const student=await this.#studentByName(input.displayName);
+      if(input.studentKey!==undefined&&input.studentKey!==student.studentId)throw Error(conflictCode);
+      return student;
+    }
+    if(input.studentKey===undefined)throw Error('student_selector_required');
+    const listed=this.admission.students.find(s=>s.studentId===input.studentKey);
+    if(listed)return listed;
+    if(this.client.callDirectServlet){
+      await this.#authenticate();
+      const collegeKey=this.sessionBinding?.principal.collegeKey??this.admission.collegeKey??'';
+      try{
+        const answer=await this.client.callDirectServlet({servletPath:REG_APP_COMMAND_PATH,nameParam:'reqCmd',name:'getStudentList',method:'POST',
+          params:{pri_no:this.admission.teacherId,clg_no:collegeKey,search_type:'1'},expectedFormat:'json'}) as {student_list?:unknown};
+        const rows=Array.isArray(answer?.student_list)?answer.student_list as Record<string,unknown>[]:[];
+        const hit=rows.find(r=>String(r?.user_key??'')===input.studentKey);
+        if(hit&&typeof hit.user_name==='string'&&hit.user_name.trim()!=='')return {studentId:input.studentKey,displayName:hit.user_name.trim()};
+      }catch(error){if(error instanceof Error&&error.message==='authentication_required')throw error;}
+    }
+    return {studentId:input.studentKey,displayName:null};
+  }
+  /** `DiagReportView`, `FaView`, `GaReportView` or `NaScoreResultView` of one student for academy_official_report_get. */
+  async readStudentReportView(input:{view:'DiagReportView'|'FaView'|'GaReportView'|'NaScoreResultView';displayName?:string;studentKey?:string;testingNo:string;classNo:string;limitDate?:string}):Promise<{student:{studentId:string;displayName:string|null};raw:Record<string,unknown>}>{
     if(!this.client.readReportView)throw Error('report_view_source_port_unavailable');
-    const student=await this.#studentByName(input.displayName);
-    if(input.studentKey!==undefined&&input.studentKey!==student.studentId)throw Error('official_report_scope_conflict');
+    const student=await this.#resolveReportStudent({displayName:input.displayName,studentKey:input.studentKey});
     await this.#authenticate();
     const raw=await this.client.readReportView(input.view,{testingNo:input.testingNo,studentKey:student.studentId,classNo:input.classNo,...(input.limitDate!==undefined?{limitDate:input.limitDate}:{})});
     return {student,raw};
   }
-  /** `SmartBookReportView` of one student and book for academy_official_report_pdf_get, under the student rule of
+  /** `SmartBookReportView` of one student and book for academy_official_report_get, under the student rule of
    * readStudentReportView. */
-  async readSmartBookReportView(input:{displayName:string;studentKey?:string;bookCode:string}):Promise<{student:{studentId:string;displayName:string};raw:Record<string,unknown>}>{
+  async readSmartBookReportView(input:{displayName?:string;studentKey?:string;bookCode:string}):Promise<{student:{studentId:string;displayName:string|null};raw:Record<string,unknown>}>{
     if(!this.client.readReportView)throw Error('report_view_source_port_unavailable');
-    const student=await this.#studentByName(input.displayName);
-    if(input.studentKey!==undefined&&input.studentKey!==student.studentId)throw Error('official_report_scope_conflict');
+    const student=await this.#resolveReportStudent({displayName:input.displayName,studentKey:input.studentKey});
     await this.#authenticate();
     return {student,raw:await this.client.readReportView('SmartBookReportView',{bookCode:input.bookCode,studentKey:student.studentId})};
   }
@@ -723,31 +744,55 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
       observedAt:note.observedAt,indexBasis:'wrong_answer_note_only',bindingSource:'historical_key_registry',reportSummary,...choice.bookSelection,
       coverage:'historical_wrong_answer_note_and_course_book_report_only_all_correct_sections_omitted_from_wrong_note_index'};
   }
-  /** The official course-book report of one student's book for academy_official_report_pdf_get:
-   * explicit keys (all three, the student key the resolved student's), else the book the label
-   * selects, live list first and active memory bindings after it, as the section read chooses. */
-  async readCourseBookReportByName(input:{displayName:string;bookLabel?:string;courseKey?:string;bookNo?:string;studentKey?:string;preResolvedBindings?:readonly PreResolvedBinding[]}):Promise<
-    {kind:'report';student:{studentId:string;displayName:string};courseKey:string;bookNo:string;bindingSource?:'historical_key_registry'|'book_keys_cache'|'edu_academy_memory';report:CourseBookReport;bookSelection?:BookSelection}
-    |Extract<TextbookSectionResultsByNameObservation,{kind:'interview_required'}>>{
-    if(!this.client.readTextbookBindings)throw Error('textbook_binding_source_port_unavailable');
-    const student=await this.#studentByName(input.displayName);
-    if(input.studentKey!==undefined&&input.studentKey!==student.studentId)throw Error('historical_key_unverified');
+  /** The official course-book report of one student's book for academy_book_report_get:
+   * accepts displayName and/or studentKey; for unlisted studentKey-only students, requires GetMyCourseList
+   * courseKey ownership plus verifyCourseBookReport({allowUnlistedStudent:true}) and bookTitleAgrees. */
+  async readCourseBookReportByName(input:{displayName?:string;bookLabel?:string;courseKey?:string;bookNo?:string;studentKey?:string;preResolvedBindings?:readonly PreResolvedBinding[]}):Promise<
+    {kind:'report';student:{studentId:string;displayName:string|null};courseKey:string;bookNo:string;bindingSource?:'historical_key_registry'|'book_keys_cache'|'edu_academy_memory';report:CourseBookReport;bookSelection?:BookSelection}
+    |{kind:'interview_required';student:{studentId:string;displayName:string|null};bindings:{bookLabel:string;bookNo:string;hint?:string}[];reason:string;observedAt:string;bookSelection?:BookSelection}>{
+    const student=await this.#resolveReportStudent({displayName:input.displayName,studentKey:input.studentKey},'historical_key_unverified');
     await this.#authenticate();
-    const keyed=input.courseKey!==undefined||input.bookLabel!==undefined;
-    const bindings=await this.#liveBindings(student,keyed);
-    // Layers 1 to 4 (src/book-key-resolver.ts): explicit keys, live rows and the owner cache, forwarded memory bindings, GetMyCourseList.
     const preResolved=preResolvedBindingsSchema.parse(input.preResolvedBindings??[]);
+    const sources={explicit:'historical_key_registry',book_keys_cache:'book_keys_cache',edu_academy_memory:'edu_academy_memory'} as const;
+    if(student.displayName===null){
+      if(!this.client.callDirectServlet)throw Error('historical_source_port_unavailable');
+      const courseRows=await this.#courseRows(student);
+      const choice=await resolveBookKey(
+        {bookLabel:input.bookLabel,explicit:input.courseKey!==undefined?{courseKey:input.courseKey,bookNo:input.bookNo}:null,live:[]},
+        {cached:this.bookKeys?.read(student.studentId)??[],preResolved,courses:async()=>courseRows},
+      );
+      if(choice.kind==='interview')return {kind:'interview_required',student,bindings:choice.candidates.map(b=>({bookLabel:b.bookLabel,bookNo:b.bookNo})),reason:'multiple_book_bindings_select_one',observedAt:new Date().toISOString(),...choice.bookSelection};
+      const keys=choice.kind==='live'?{courseKey:choice.binding.courseKey,bookNo:choice.binding.bookNo}:{courseKey:choice.courseKey,bookNo:choice.bookNo};
+      const label=choice.kind==='live'?choice.binding.bookLabel:choice.label;
+      const matchedCourse=courseRows.find(c=>c.courseKey===keys.courseKey);
+      if(!matchedCourse)throw Error('historical_key_unverified');
+      let raw:Record<string,unknown>;
+      try{
+        raw=await this.client.callDirectServlet({
+          servletPath:COURSE_BOOK_REPORT_PATH,nameParam:'reqCmd',name:'getCourseBookReport',method:'POST',
+          params:{course_key:keys.courseKey,book_no:keys.bookNo,student_pri_no:student.studentId},expectedFormat:'enveloped_json',
+        }) as Record<string,unknown>;
+      }catch(error){if(error instanceof Error&&error.message==='authentication_required')throw error;throw Error('historical_key_unverified');}
+      const report=verifyCourseBookReport(raw,{studentKey:student.studentId,courseKey:keys.courseKey,bookNo:keys.bookNo},{allowUnlistedStudent:true});
+      if(!bookTitleAgrees(report.metadata.bookTitle,matchedCourse.courseName)||(label!==null&&!bookTitleAgrees(report.metadata.bookTitle,label)))
+        throw Error('historical_key_unverified');
+      return {kind:'report',student,...keys,...(choice.kind==='historical'?{bindingSource:sources[choice.source??'explicit']}:{}),report,...choice.bookSelection};
+    }
+    const namedStudent={studentId:student.studentId,displayName:student.displayName};
+    if(!this.client.readTextbookBindings)throw Error('textbook_binding_source_port_unavailable');
+    const keyed=input.courseKey!==undefined||input.bookLabel!==undefined;
+    const bindings=await this.#liveBindings(namedStudent,keyed);
+    // Layers 1 to 4 (src/book-key-resolver.ts): explicit keys, live rows and the owner cache, forwarded memory bindings, GetMyCourseList.
     const choice=keyed
       ?await resolveBookKey({bookLabel:input.bookLabel,explicit:input.courseKey!==undefined?{courseKey:input.courseKey,bookNo:input.bookNo}:null,live:bindings},
-        {cached:this.bookKeys?.read(student.studentId)??[],preResolved,courses:()=>this.#courseRows(student),
-          ...(this.historicalBindings?{memory:async()=>(await this.historicalBindings!.activeBindings(student.displayName,student.studentId)).filter(b=>directKey(b.bookNo)&&directKey(b.courseKey)&&b.bookLabel)}:{})})
-      :this.#chooseLiveBook(student,bindings,undefined);
-    if(choice.kind==='interview')return await this.#bookInterview(student,{...choice,hints:false}) as Extract<TextbookSectionResultsByNameObservation,{kind:'interview_required'}>;
+        {cached:this.bookKeys?.read(namedStudent.studentId)??[],preResolved,courses:()=>this.#courseRows(namedStudent),
+          ...(this.historicalBindings?{memory:async()=>(await this.historicalBindings!.activeBindings(namedStudent.displayName,namedStudent.studentId)).filter(b=>directKey(b.bookNo)&&directKey(b.courseKey)&&b.bookLabel)}:{})})
+      :this.#chooseLiveBook(namedStudent,bindings,undefined);
+    if(choice.kind==='interview')return await this.#bookInterview(namedStudent,{...choice,hints:false}) as Extract<TextbookSectionResultsByNameObservation,{kind:'interview_required'}>;
     const keys=choice.kind==='live'?{courseKey:choice.binding.courseKey,bookNo:choice.binding.bookNo}:{courseKey:choice.courseKey,bookNo:choice.bookNo};
     const label=choice.kind==='live'?choice.binding.bookLabel:choice.label;
-    const report=await this.#verifiedCourseBookReport(student,keys,label);
-    const sources={explicit:'historical_key_registry',book_keys_cache:'book_keys_cache',edu_academy_memory:'edu_academy_memory'} as const;
-    return {kind:'report',student:{studentId:student.studentId,displayName:student.displayName},...keys,
+    const report=await this.#verifiedCourseBookReport(namedStudent,keys,label);
+    return {kind:'report',student:namedStudent,...keys,
       ...(choice.kind==='historical'?{bindingSource:sources[choice.source??'explicit']}:{}),report,...choice.bookSelection};
   }
   /** Reverse trace: scan one registered textbook's section index and match

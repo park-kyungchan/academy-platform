@@ -218,16 +218,23 @@ describe('the replay server',()=>{
  },60000);
 
  test('eval_replay_pc_pdf_tools_are_refused_and_logged',async()=>{
-  // ER-R1: the three PC PDF tools are never recorded and never answered, whatever their arguments.
-  expect(pcPdfTools).toEqual(['academy_book_report_pdf_get','academy_official_report_pdf_get','academy_paper_print_pdf_get']);
+  // ER-R1 / R26: PC PDF print tool and report tools with renderPdf: true or outputPath are never recorded and never answered.
+  expect(pcPdfTools).toEqual(['academy_paper_print_pdf_get']);
   expect(pcPdfTools.some(tool=>recordedTools.includes(tool))).toBe(false);
   const log=join(S,'tool-pdf.jsonl'),replayed=await replay(recording,{log});
+  const pcCalls:[string,Record<string,unknown>][]=[
+   ['academy_paper_print_pdf_get',{studentName:'Invented Student'}],
+   ['academy_book_report_get',{studentName:'Invented Student',renderPdf:true}],
+   ['academy_book_report_get',{studentName:'Invented Student',outputPath:'out.pdf'}],
+   ['academy_official_report_get',{reportType:'cism',renderPdf:true}],
+   ['academy_official_report_get',{reportType:'cism',outputPath:'out.pdf'}],
+  ];
   try{
-   for(const tool of pcPdfTools)
-    expect({tool,...refusalOf(await replayed.client.callTool({name:tool,arguments:{studentName:'Invented Student'}}))}).toEqual({tool,isError:true,text:'{"code":"replay_write_refused"}'});
+   for(const [tool,args] of pcCalls)
+    expect({tool,...refusalOf(await replayed.client.callTool({name:tool,arguments:args}))}).toEqual({tool,isError:true,text:'{"code":"replay_write_refused"}'});
   }finally{await replayed.close();}
   const lines=readFileSync(log,'utf8').split('\n').filter(Boolean).map(l=>JSON.parse(l));
-  expect(lines.map(l=>[l.tool,l.answered])).toEqual(pcPdfTools.map(tool=>[tool,'replay_write_refused']));
+  expect(lines.map(l=>[l.tool,l.answered])).toEqual(pcCalls.map(([tool])=>[tool,'replay_write_refused']));
  },60000);
 
  test('eval_replay_invalid_arguments_answer_invalid_input',async()=>{

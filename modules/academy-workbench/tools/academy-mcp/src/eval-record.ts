@@ -7,13 +7,22 @@ import {isAbsolute,join,resolve} from 'node:path';
 // src/consolidated-tools.ts, which the call key plans with, imports nothing.
 
 /** Interface "Recorded tools": the closed list. A tool added to the surface later is off it. */
-export const recordedTools:readonly string[]=['academy_runtime_identity','academy_student_get','academy_textbook_results_get','academy_assessment_results_get',
- 'academy_paper_get','academy_item_info_get','academy_textbook_catalog_get','academy_prestudy_get','academy_dailyrecord_get','academy_cism_get','academy_attendance_get','academy_alimtalk_get'];
-/** R4: on the closed list; `academy_textbook_catalog_get` never with `downloadDocumentRef` (a PDF write). */
+export const recordedTools:readonly string[]=['academy_runtime_identity','academy_student_brief_get','academy_student_get','academy_textbook_results_get','academy_assessment_results_get',
+ 'academy_paper_get','academy_item_info_get','academy_textbook_catalog_get','academy_prestudy_get','academy_dailyrecord_get','academy_cism_get','academy_attendance_get','academy_alimtalk_get',
+ 'academy_book_report_get','academy_official_report_get'];
+const isObj=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
+/** R18 / R26: tools that render a PDF through the teacher's PC (they write files there); never recorded, never answered. */
+export const pcPdfTools:readonly string[]=['academy_paper_print_pdf_get'];
+export function isPcWriteCall(tool:string,args:unknown):boolean{
+ if(pcPdfTools.includes(tool))return true;
+ return (tool==='academy_book_report_get'||tool==='academy_official_report_get')&&isObj(args)&&(args.renderPdf===true||args.outputPath!==undefined);
+}
+/** R4: on the closed list; `academy_textbook_catalog_get` never with `downloadDocumentRef` (a PDF write); report tools never with `renderPdf` or `outputPath`. */
 export function recordable(tool:string,args:unknown):boolean{
  if(!recordedTools.includes(tool))return false;
+ if(isPcWriteCall(tool,args))return false;
  if(tool!=='academy_textbook_catalog_get')return true;
- return !(args&&typeof args==='object'&&(args as Record<string,unknown>).downloadDocumentRef!==undefined);
+ return !(isObj(args)&&args.downloadDocumentRef!==undefined);
 }
 
 /** Canonical arguments: object keys sorted at every depth. */
@@ -25,9 +34,6 @@ export function canonical(value:unknown):unknown{
 }
 /** The canonical text: sorted keys, no whitespace. */
 export const canonicalJson=(value:unknown)=>JSON.stringify(canonical(value));
-
-/** R18: the three tools that render a PDF through the teacher's PC (they write files there); never recorded, never answered. */
-export const pcPdfTools:readonly string[]=['academy_book_report_pdf_get','academy_official_report_pdf_get','academy_paper_print_pdf_get'];
 
 /** specs/academy-mcp/eval-replay.md, Interface "Defaults": a top-level member of a recorded read tool and the value src/ gives it when
  * it is missing. The surface has no selector member, so every default is flat and holds whatever the other members are; `source` is the
@@ -42,6 +48,9 @@ export const defaultMembers:readonly DefaultMember[]=[
  {tool:'academy_student_get',member:'branchWide',default:false,source:'src/entity-read-tools.ts',expression:'input.branchWide===true'},
  {tool:'academy_student_get',member:'includeReserved',default:false,source:'src/entity-read-tools.ts',expression:'input.includeReserved===true'},
  {tool:'academy_assessment_results_get',member:'includeAnswers',default:false,source:'src/entity-read-tools.ts',expression:'input.includeAnswers===true'},
+ {tool:'academy_student_brief_get',member:'assessmentDays',default:30,source:'src/entity-read-tools.ts',expression:'input.assessmentDays??30'},
+ {tool:'academy_book_report_get',member:'renderPdf',default:false,source:'src/official-report-pdf.ts',expression:'input.renderPdf===true'},
+ {tool:'academy_official_report_get',member:'renderPdf',default:false,source:'src/official-report-pdf.ts',expression:'input.renderPdf===true'},
 ];
 
 /** R17: free-text members of the top-level arguments that never take part in the key (the tool log keeps them). */

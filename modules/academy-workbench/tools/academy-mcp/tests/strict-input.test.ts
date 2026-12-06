@@ -37,7 +37,7 @@ function surfaceOf(options:{official?:unknown;paperPrint?:unknown}={}){
 
 describe('the published schemas are closed',()=>{
   test('u8_mj5_every_tool_of_surface_json_sets_additionalProperties_false_and_lists_no_bridge_set_member',()=>{
-    expect(surface.tools).toHaveLength(23);
+    expect(surface.tools).toHaveLength(24);
     for(const t of surface.tools){
       expect({tool:t.name,additionalProperties:t.inputSchema.additionalProperties}).toEqual({tool:t.name,additionalProperties:false});
       for(const bridgeSet of BRIDGE_SET_MEMBERS)expect({tool:t.name,listed:Object.keys(t.inputSchema.properties??{}).includes(bridgeSet)}).toEqual({tool:t.name,listed:false});
@@ -92,7 +92,7 @@ describe('an unknown member is refused invalid_input by name',()=>{
   });
   test('u8_mj5_the_bridge_set_preResolvedBindings_is_accepted_at_runtime_and_never_listed_as_a_valid_member',async()=>{
     const tools=surfaceOf();
-    for(const name of ['academy_textbook_results_get','academy_book_report_pdf_get']){
+    for(const name of ['academy_textbook_results_get','academy_book_report_get']){
       const tool=tools.find(t=>t.name===name)!;
       expect(Object.keys(tool.config.inputSchema.shape)).toContain('preResolvedBindings');
       expect(Object.keys(surface.tools.find(t=>t.name===name)!.inputSchema.properties)).not.toContain('preResolvedBindings');
@@ -130,7 +130,7 @@ describe('a precedence between members is a refusal, not a silent choice',()=>{
   test('u8_mj5_official_report_with_a_studentKey_and_a_conflicting_studentName_is_refused',async()=>{
     const calls:unknown[]=[];
     const tools=surfaceOf({official:{get:async(i:unknown)=>{calls.push(i);return {status:'rendered'};}}});
-    const official=tools.find(t=>t.name==='academy_official_report_pdf_get')!;
+    const official=tools.find(t=>t.name==='academy_official_report_get')!;
     const conflict=await official.handler({reportType:'diag',studentKey:KEY,studentName:OTHER_NAME,testingNo:'9'});
     expect(conflict.structuredContent).toMatchObject({status:'refused',causeClass:'invalid_input',reasonCode:'student_key_name_conflict'});
     expect(calls).toEqual([]);

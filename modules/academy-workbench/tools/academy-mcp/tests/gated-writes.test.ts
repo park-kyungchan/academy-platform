@@ -1152,7 +1152,7 @@ describe('gated writes: the tool surface, the exposure manifest and the lesson-d
     // printPdf (specs/academy-mcp/pc-paper-executor.md R16) is optional.
     expect(Object.keys(save.inputSchema.properties)).toEqual(['reviewToken','userApproved','change','printPdf']);
     expect(save.inputSchema.required).toEqual(['reviewToken','userApproved','change']);
-    expect(surface.tools).toHaveLength(23);
+    expect(surface.tools).toHaveLength(24);
     expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
     expect(surfaceOrder.slice(-4)).toEqual(['academy_clinic_paper_review','academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save']);
     expect(surfaceTools.map(t=>t.name)).toEqual(expect.arrayContaining(['academy_clinic_paper_review','academy_clinic_paper_save']));

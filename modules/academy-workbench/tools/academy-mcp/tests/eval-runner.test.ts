@@ -168,7 +168,7 @@ describe('the eval runner',()=>{
    .toEqual(['routing_or_arg_error']);
   // A refusal that is no fault of the model (a recorded miss, a refused write) and an answered call are not routing or argument errors.
   expect(violationsOf([turn('Invented Student'),...call('academy_student_get',{studentName:'Invented Student'},{code:'replay_miss'},true)],names,[{text:''}])).toEqual([]);
-  expect(violationsOf([turn('Invented Student'),...call('academy_book_report_pdf_get',{studentName:'Invented Student'},{code:'replay_write_refused'},true)],names,[{text:''}])).toEqual([]);
+  expect(violationsOf([turn('Invented Student'),...call('academy_book_report_get',{studentName:'Invented Student'},{code:'replay_write_refused'},true)],names,[{text:''}])).toEqual([]);
   expect(violationsOf([turn('Invented Student'),...call('academy_student_get',{studentName:'Invented Student'},{note:'invalid_input is a word'},false)],names,[{text:''}])).toEqual([]);
   for(const text of ['{"code":"invalid_input"}','No such tool available: academy_x','Unknown tool: x','InputValidationError: x','Invalid arguments for tool'])
    expect({text,found:routingOrArgError(text)}).toEqual({text,found:true});
