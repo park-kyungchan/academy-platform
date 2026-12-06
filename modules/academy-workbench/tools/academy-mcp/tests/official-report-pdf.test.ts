@@ -117,7 +117,7 @@ describe('academy_official_report_get',()=>{
       {reportType:'new_diag',params:{paperNo:'4401',applyCode:'APP-7'}},{reportType:'smart_book',displayName:STUDENT,params:{bookCode:'SB-1'}}];
     for(const service of [new OfficialReportPdfService(backend,null,resolve(base,'no-pc')),new OfficialReportPdfService(null,null,resolve(base,'no-pc'))])
       for(const request of requests)
-        expect({request,answer:await service.get(request)}).toMatchObject({request,answer:{status:'unavailable',reasonCode:'pc_executor_not_configured',academyWrites:0,execution:'read_only_lms_pc_executor'}});
+        expect({request,answer:await service.get({...request,renderPdf:true})}).toMatchObject({request,answer:{status:'unavailable',reasonCode:'pc_executor_not_configured',academyWrites:0,execution:'read_only_lms_pc_executor'}});
     expect((fixture('no-pc-calls').calls.backend)).toEqual([]);
   });
 
@@ -367,7 +367,7 @@ describe('academy_official_report_get report views',()=>{
     const backend=new NativeDailyRecordBackend(client as never,admission,()=>({username:'fictional',password:'fictional'}));
     const pc=fakeExecutor();
     const service=new OfficialReportPdfService(backend as never,pc.executor,resolve(base,name,'official-reports'),now);
-    return {answer:await service.get(request) as any,guard,bodies,seen:pc.calls,calls:()=>calls};
+    return {answer:await service.get({...request,renderPdf:true}) as any,guard,bodies,seen:pc.calls,calls:()=>calls};
   };
   const REPORT_VIEW_PATH='/servlet/controller.common.ReportViewServlet';
 

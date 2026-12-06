@@ -66,7 +66,7 @@ test('every tool of the 22-tool endpoint is forwarded by its own name to the end
   await withNeutralClient(async({events,client})=>{
     const surface=JSON.parse(await readFile(resolve(import.meta.dir,'../release/surface.json'),'utf8')) as {tools:{name:string}[]};
     const expected=surface.tools.map(t=>t.name).filter(n=>n!=='academy_runtime_identity');
-    expect(expected).toHaveLength(22);
+    expect(expected).toHaveLength(23);
     const listed=(await client.listTools()).tools.map(t=>t.name);
     expect([...listed].sort()).toEqual([...expected,'academy_runtime_identity'].sort());
     for(const name of expected){

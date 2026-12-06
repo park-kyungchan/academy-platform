@@ -137,7 +137,7 @@ describe('a precedence between members is a refusal, not a silent choice',()=>{
     // The pair that matches, and the name alone, still render.
     await official.handler({reportType:'diag',studentKey:KEY,studentName:NAME,testingNo:'9'});
     await official.handler({reportType:'diag',studentName:NAME,testingNo:'9'});
-    expect(calls).toEqual([{reportType:'diag',displayName:NAME,params:{testingNo:'9',classNo:'0'}},{reportType:'diag',displayName:NAME,params:{testingNo:'9',classNo:'0'}}]);
+    expect(calls).toEqual([{reportType:'diag',displayName:NAME,studentKey:KEY,params:{testingNo:'9',classNo:'0'}},{reportType:'diag',displayName:NAME,params:{testingNo:'9',classNo:'0'}}]);
   });
   test('u8_mj5_paper_print_with_paperNo_and_testingNo_is_refused_naming_both',async()=>{
     const calls:unknown[]=[];

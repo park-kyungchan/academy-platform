@@ -12,8 +12,8 @@ test('exact packaged owner/bridge graph identifies itself, revalidates per call,
   const identity=await f.client.callTool({name:'academy_runtime_identity',arguments:{}});expect(identity.structuredContent).toMatchObject({schemaVersion:'academy.mcp-release/2',bridgeSha256:f.bridge.sha256,loadedBridgeSha256:f.bridge.sha256,graphQualification:'artifact_pinned',endpointIdentities:[{manifestSha256:f.manifest.sha256}]});
   // Without a pinned surface the callable set is the bridge's own tool plus the registry: the identity names them and counts them.
   const registered=(JSON.parse(await readFile(f.release.registry.path,'utf8')) as {tool:{name:string}}[]).map(r=>r.tool.name);
-  expect(registered).toHaveLength(22);
-  expect(identity.structuredContent).toMatchObject({tools:['academy_runtime_identity',...registered],toolCount:23});
+  expect(registered).toHaveLength(23);
+  expect(identity.structuredContent).toMatchObject({tools:['academy_runtime_identity',...registered],toolCount:24});
   for(let i=0;i<2;i++)expect((await f.client.callTool({name:'academy_student_get',arguments:request})).structuredContent).toMatchObject({status:'observed',scope:{studentId:'77002',lessonDate:request.lessonDate}});
   let events=(await readFile(f.events,'utf8')).trim().split('\n').map(l=>JSON.parse(l));expect(events.filter(e=>e.op==='metadata')).toHaveLength(2);expect(new Set(events.filter(e=>e.op==='metadata').map(e=>e.pid)).size).toBe(2);
   const unknown=await f.client.callTool({name:'unknown_tool',arguments:{}});expect(unknown.structuredContent).toMatchObject({code:'unknown_tool',failure:{category:'endpoint_absence'}});
