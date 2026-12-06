@@ -1450,7 +1450,7 @@ describe('v3 governance: academy_alimtalk_get and colleague prestudy/CISM',()=>{
   test('academy_alimtalk_get_parses_filters_and_enforces_read_only',async()=>{
     const {alimtalkGet,parseAlimtalkList}=await import('../src/html-read-tools.ts');
     const html='<table><tr><th>일시</th><th>학생</th><th>템플릿</th><th>상태</th><th>발송자</th></tr><tr><td>2040-01-15 10:00</td><td>Invented Student</td><td>수업일지</td><td>성공</td><td>Teacher A</td></tr><tr><td>2040-01-10 09:00</td><td>Other Student</td><td>안내</td><td>성공</td><td>Teacher A</td></tr></table>';
-    const f=u3bPort({html});
+    const f=u3bPort({html:()=>html});
     const out:any=await alimtalkGet({startDate:'2040-01-12',endDate:'2040-01-20'},f.port);
     expect(out.status).toBe('observed');
     expect(out.totalCount).toBe(1);

@@ -539,7 +539,7 @@ test('direct_reads_r10_a_run_from_a_work_tree_refuses',async()=>{
 // R11
 test('direct_reads_r11_tools_list_names_no_probe_and_the_surface_sha256_is_unchanged',async()=>{
  // release/surface.json carries no direct_probe tool (its sha256 matches the current committed surface; U7b: unitCode and sectionKind were added to two inputs; textbook structure: the academy_textbook_catalog_get description names structure and 2-4-5).
- expect(sha(join(MODULE,'release/surface.json'))).toBe('c4adb10df0a9047980052c6bc8c57f01cfc37db6ffc43b0d85d09c5f55fc0982');
+ expect(sha(join(MODULE,'release/surface.json'))).toBe('dab4ee9e51fd3bfdad4ef53430bf59427d2d44c124901b0b610af9411c8a4995');
  const surface=JSON.parse(readFileSync(join(MODULE,'release/surface.json'),'utf8'));
  expect(surface.tools.filter((t:any)=>/probe|direct_read/i.test(t.name+' '+t.description))).toEqual([]);
  expect([...NON_MCP_ENDPOINTS]).toEqual(['direct_probe']);
@@ -778,6 +778,7 @@ test('direct_reads_college_key_params_are_filled_from_the_verified_login',async(
   '/servlet/controller.common.TestpageSelectExServlet getTestOption':[],
   '/servlet/controller.coursemanage.TextBookManageServlet getCourseBookReport':[],
   '/servlet/controller.common.ObjectSelectServlet getStudentList':[],
+  '/servlet/controller.first.RegAppCommandServlet appTestingAnswerInfo':[],
  };
  expect(Object.fromEntries(entries.map(e=>[e.servlet+' '+e.name,e.collegeKeyParams]))).toEqual(college);
  for(const e of entries)expect({name:e.name,inParams:e.params.filter(n=>['clg_no','school_key'].includes(n))}).toEqual({name:e.name,inParams:[]});
