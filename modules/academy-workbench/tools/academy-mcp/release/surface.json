@@ -107,6 +107,12 @@
      },
      "unitCode": {
       "type": "string"
+     },
+     "testingNo": {
+      "type": "string"
+     },
+     "paperNo": {
+      "type": "string"
      }
     },
     "additionalProperties": false
@@ -126,6 +132,12 @@
       "type": "string"
      },
      "testingNo": {
+      "type": "string"
+     },
+     "studentKey": {
+      "type": "string"
+     },
+     "studentName": {
       "type": "string"
      },
      "printCase": {
@@ -152,15 +164,6 @@
       "items": {
        "type": "string"
       }
-     },
-     "studentKey": {
-      "type": "string"
-     },
-     "studentName": {
-      "type": "string"
-     },
-     "bookLabel": {
-      "type": "string"
      }
     },
     "required": [
@@ -245,7 +248,7 @@
   {
    "name": "academy_dailyrecord_get",
    "title": "수업일지 조회",
-   "description": "DailyRecord (수업일지) of a student: fields of date (default today) or dates (up to 14), openAttempts[], authoringHandle.observationHandle for a write. teacherKey reads another teacher's record where the LMS allows.",
+   "description": "DailyRecord (수업일지) of a student: fields of date (default today) or dates (up to 14), openAttempts[], authoringHandle.observationHandle for a write when forWrite is true. teacherKey reads another teacher's record where the LMS allows.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -266,6 +269,9 @@
      },
      "teacherKey": {
       "type": "string"
+     },
+     "forWrite": {
+      "type": "boolean"
      }
     },
     "additionalProperties": false

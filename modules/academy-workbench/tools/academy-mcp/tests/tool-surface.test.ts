@@ -42,7 +42,7 @@ describe('the surface of release/surface.json',()=>{
   }
  });
  test('tool_surface_r2_flexible_student_key_or_name',()=>{
-  const studentScoped=['academy_student_get','academy_textbook_results_get','academy_assessment_results_get','academy_item_info_get','academy_prestudy_get',
+  const studentScoped=['academy_student_get','academy_textbook_results_get','academy_assessment_results_get','academy_paper_get','academy_prestudy_get',
    'academy_dailyrecord_get','academy_book_report_pdf_get','academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_clinic_paper_review'];
   for(const name of studentScoped){
    const t=surface.tools.find(x=>x.name===name)!;

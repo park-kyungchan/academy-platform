@@ -16,6 +16,7 @@ import {registerHtmlReadTools,type HtmlReadPort} from './html-read-tools.ts';
 import {dailyRecordEntityGet,dailyRecordEntityGetSchema,dailyRecordEntityGetDescription} from './dailyrecord-entity-read.ts';
 import type {DailyRecordService} from './dailyrecord.ts';
 import {dailyRecordReviewSchema,dailyRecordReconcileSchema} from './dailyrecord.ts';
+import {needsReconciliation,studentExecutions} from './dailyrecord-workflow.ts';
 import {preResolvedBindingsSchema} from './book-key-resolver.ts';
 import type {OfficialReportPdfService} from './official-report-pdf.ts';
 import type {PaperPrintPdfService} from './paper-print-pdf.ts';
@@ -42,9 +43,9 @@ export const studentGetSchema=z.object({...student,courseKey:text.optional(),inc
 /** `unitCode` ("4", "4-5") and `sectionKind` ("필수예제") filter the sections by their title; `preResolvedBindings` is bridge-set like the book report's. */
 export const textbookResultsSchema=z.object({...student,bookLabel:text.optional(),courseKey:text.optional(),bookNo:text.optional(),sourceTitles:z.array(text).max(64).optional(),
   unitCode:text.optional(),sectionKind:text.optional(),preResolvedBindings:preResolvedBindingsSchema.optional()});
-export const assessmentResultsSchema=z.object({...student,startDate:text.optional(),endDate:text.optional(),testType:z.enum(ASSESSMENT_TEST_TYPES).optional(),sortDate:text.optional(),unitCode:text.optional()});
-export const paperGetSchema=z.object({paperNo:text.optional(),paperCode:text.optional(),testingNo:text.optional(),printCase:z.enum(['teacher_paper','student_paper','answer_paper']).optional()});
-export const itemInfoSchema=z.object({labels:z.array(text).min(1).max(32),...student,bookLabel:text.optional()});
+export const assessmentResultsSchema=z.object({...student,startDate:text.optional(),endDate:text.optional(),testType:z.enum(ASSESSMENT_TEST_TYPES).optional(),sortDate:text.optional(),unitCode:text.optional(),testingNo:text.optional(),paperNo:text.optional()});
+export const paperGetSchema=z.object({paperNo:text.optional(),paperCode:text.optional(),testingNo:text.optional(),...student,printCase:z.enum(['teacher_paper','student_paper','answer_paper']).optional()});
+export const itemInfoSchema=z.object({labels:z.array(text).min(1).max(32)});
 /** `preResolvedBindings` is not a member of the published surface: the bridge sets it from `edu-academy-memory` (PC-R2) and drops any value a caller sends. */
 export const bookReportSchema=z.object({...student,bookLabel:text.optional(),courseKey:text.optional(),bookNo:text.optional(),outputPath:z.string().max(512).optional(),
   preResolvedBindings:preResolvedBindingsSchema.optional()});
@@ -96,9 +97,20 @@ export function registerEntitySurface(server:McpServer,deps:SurfaceDeps){
   registerHtmlReadTools(server,htmlPort);
   add(server,'academy_dailyrecord_get','DailyRecord (수업일지) of a student',dailyRecordEntityGetDescription,dailyRecordEntityGetSchema,
     async input=>deps.ports?dailyRecordEntityGet(input,{...deps.ports().html,
-      issueObservationHandle:async({studentKey,lessonDate,teacherKey})=>{
+      ...(deps.daily?.workflow?{listOpenAttempts:async({studentKey,dates,teacherKey})=>{
+        const dateSet=new Set(dates);
+        return studentExecutions(deps.daily.workflow!.store,{sourceNamespace:'academy.lms.dayrecord',teacherId:teacherKey,studentId:studentKey,lessonDate:dates[0]??'2000-01-01'})
+          .filter(e=>needsReconciliation(e.state)&&dateSet.has(e.record.scope.lessonDate))
+          .map(e=>({requestRef:e.record.requestRef,lessonDate:e.record.scope.lessonDate,field:e.record.field,effectRecordKey:e.record.effectRecordKey,executionState:e.state,recordedAt:e.record.recordedAt}));
+      }}:{}),
+      issueObservationHandle:async({studentKey,displayName,lessonDate,teacherKey})=>{
         try{
-          const context={schemaVersion:'academy.dailyrecord-user-context/1',purpose:'Owner-scoped DailyRecord authoring observation',currentRequestRef:'entity-read-'+randomUUID(),
+          const currentRequestRef='entity-read-'+randomUUID();
+          const backend=deps.daily.backend as unknown;
+          if(displayName&&backend&&typeof backend==='object'&&'registerResolvedStudent' in backend&&typeof (backend as {registerResolvedStudent?:unknown}).registerResolvedStudent==='function'){
+            (backend as {registerResolvedStudent:(ref:string,key:string,name:string,date?:string)=>void}).registerResolvedStudent(currentRequestRef,studentKey,displayName,lessonDate);
+          }
+          const context={schemaVersion:'academy.dailyrecord-user-context/1',purpose:'Owner-scoped DailyRecord authoring observation',currentRequestRef,
             scope:{sourceNamespace:'academy.lms.dayrecord',teacherId:teacherKey,studentId:studentKey,lessonDate},
             selectedFields:['progress','homework','lessonMemo','attendance','dailyTestAssessment','previousHomeworkAssessment'],memoAnswer:{kind:'not_supplied'},facts:[]};
           const intake=await deps.daily.intake({context}) as {observationHandle?:string|null;observationPersistence?:string};

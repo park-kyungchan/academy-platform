@@ -1,6 +1,6 @@
 import {CISM_PATH,parseCismReport,cismWriteParameters,cismWeek,type CismReport} from './cismWeeklyProtocol';
 import {JSDOM} from 'jsdom';
-import {TEXTBOOK_CATALOG_PATH,MAX_TEXTBOOK_CATALOG_BYTES,MAX_TEXTBOOK_SAMPLE_BYTES,MAX_TEXTBOOK_REFERENCE_BYTES,parseTextbookCatalog,boundedTextbookBody,qualifiedTextbookPdfUrl,textbookPdfDigest,type TextbookCatalogObservation,type TextbookPdfObservation,type TextbookSchoolLevel} from './textbookCatalogRead';
+import {TEXTBOOK_CATALOG_PATH,MAX_TEXTBOOK_CATALOG_BYTES,MAX_TEXTBOOK_SAMPLE_BYTES,MAX_TEXTBOOK_REFERENCE_BYTES,parseTextbookCatalog,boundedTextbookBody,qualifiedTextbookPdfUrl,textbookPdfDigest,persistTextbookPdf,type TextbookCatalogObservation,type TextbookPdfObservation,type TextbookSchoolLevel} from './textbookCatalogRead';
 import {PRESTUDY_PATH,PRESTUDY_SUMMARY_PATH,PRESTUDY_REPORT_PATH,TEXTBOOK_PROGRESS_PATH,PRESTUDY_VIEWS,PrestudyFormDrift,type PrestudyView,parsePrestudySearchForm,parsePrestudyList,parsePrestudySummary,prestudyRowsForStudent,parseTextbookBindings,parsePrestudyDetail,parsePrestudyReport,type PrestudyListRow,type PrestudySummaryRow,type TextbookBinding,type PrestudyReport} from './prestudyRead';
 import {LmsReadRefusal,readBoundedLmsPage,qualifyLmsScheduleInput,lmsScheduleRequest,parseLmsSchedule,type LmsScheduleInput,type LmsScheduleRead} from './lmsScheduleRead';
 import {
@@ -405,8 +405,8 @@ export class AcademyHttpClient {
     const bytes=await boundedTextbookBody(response,MAX_TEXTBOOK_CATALOG_BYTES,'catalog');
     return parseTextbookCatalog(new TextDecoder().decode(bytes),sourceDomParser.parseFromString,schoolLevel);
   }
-  async readTextbookPdf(input:{teacherLabel:string;documentRef:string;schoolLevel:TextbookSchoolLevel}):Promise<TextbookPdfObservation>{
-    if(!input||Object.keys(input).sort().join(',')!=='documentRef,schoolLevel,teacherLabel'||!/^[a-f0-9]{64}$/.test(input.documentRef))throw Error('textbook_pdf_input_rejected');
+  async readTextbookPdf(input:{teacherLabel:string;documentRef:string;schoolLevel:TextbookSchoolLevel;artifactDir?:string}):Promise<TextbookPdfObservation>{
+    if(!input||Object.keys(input).some(k=>!['artifactDir','documentRef','schoolLevel','teacherLabel'].includes(k))||!('documentRef' in input)||!('schoolLevel' in input)||!('teacherLabel' in input)||!/^[a-f0-9]{64}$/.test(input.documentRef))throw Error('textbook_pdf_input_rejected');
     const catalog=await this.readTextbookCatalog({teacherLabel:input.teacherLabel,schoolLevel:input.schoolLevel});
     const entry=catalog.entries.find(e=>e.documentRef===input.documentRef);if(!entry)throw Error('textbook_pdf_not_in_current_catalog');
     const url=qualifiedTextbookPdfUrl(entry.url);let response:Response;
@@ -414,8 +414,10 @@ export class AcademyHttpClient {
     catch{throw Error('textbook_pdf_transport_failed');}
     if(response.url&&response.url!==url.href)throw Error('textbook_pdf_response_url_rejected');
     const bytes=await boundedTextbookBody(response,entry.kind==='sample'?MAX_TEXTBOOK_SAMPLE_BYTES:MAX_TEXTBOOK_REFERENCE_BYTES,'pdf');
+    const sha256=textbookPdfDigest(bytes);
+    const artifactPath=input.artifactDir!==undefined?persistTextbookPdf(input.artifactDir,{bytes,sha256,filename:entry.filename}):undefined;
     return {schoolLevel:input.schoolLevel,kind:entry.kind,documentRef:entry.documentRef,filename:entry.filename,sourceUrl:entry.url,sourceLabels:entry.sourceLabels,catalogSha256:catalog.catalogSha256,
-      observedAt:new Date().toISOString(),sha256:textbookPdfDigest(bytes),byteLength:bytes.byteLength,bytes,sourceRequests:2};
+      observedAt:new Date().toISOString(),sha256,byteLength:bytes.byteLength,bytes,...(artifactPath!==undefined?{artifactPath}:{}),sourceRequests:2};
   }
   /** Prestudy video lists for one exact student. The waiting list proves an
    * upload awaiting teacher review; the completed list and the summary page

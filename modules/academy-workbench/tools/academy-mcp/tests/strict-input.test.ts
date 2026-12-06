@@ -105,6 +105,18 @@ describe('an unknown member is refused invalid_input by name',()=>{
       expect(refused.structuredContent.validMembers).not.toContain('preResolvedBindings');
     }
   });
+  test('h4_schema_wiring_on_assessment_paper_and_item_info',async()=>{
+    const tools=surfaceOf();
+    const assessment=tools.find(t=>t.name==='academy_assessment_results_get')!;
+    expect((await assessment.handler({testingNo:'101',paperNo:'202'})).structuredContent?.reasonCode).not.toBe('unknown_input_member');
+    const paper=tools.find(t=>t.name==='academy_paper_get')!;
+    expect((await paper.handler({paperNo:'202',studentKey:KEY,studentName:NAME})).structuredContent?.reasonCode).not.toBe('unknown_input_member');
+    const item=tools.find(t=>t.name==='academy_item_info_get')!;
+    for(const dead of ['studentKey','studentName','bookLabel']){
+      const r=await item.handler({labels:['1'],[dead]:'x'});
+      expect(r.structuredContent).toMatchObject({reasonCode:'unknown_input_member',unknownMembers:[dead],validMembers:['labels']});
+    }
+  });
   test('u8_mj5_objectMembers_reads_zod_objects_and_plain_shapes_only',()=>{
     expect(objectMembers(z.object({a:z.string()}).strict())).toEqual(['a']);
     expect(objectMembers({a:z.string(),b:z.number()})).toEqual(['a','b']);

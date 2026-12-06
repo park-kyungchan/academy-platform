@@ -13,7 +13,7 @@ import type {DailyRecordField} from './dailyrecord-context.ts';
 import {dailyRecordDateSchema,type DailyRecordScope} from './dailyrecord-context.ts';
 import {AcademyReadFailure} from './read-failure.ts';
 import {resolveStudentByName} from './student-resolver.ts';
-import type {TextbookCatalogObservation,TextbookPdfObservation,TextbookSchoolLevel} from '../../../../../apps/academy/dc-gang-a/src/lms/textbookCatalogRead';
+import {persistTextbookPdf,type TextbookCatalogObservation,type TextbookPdfObservation,type TextbookSchoolLevel} from '../../../../../apps/academy/dc-gang-a/src/lms/textbookCatalogRead';
 import {isTextbookBookLabel} from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead';
 import {itemAnswerLookupSchema} from './item-answer-lookup.ts';
 import {bookSelectionOf,chooseBookBinding,type BookSelection} from './read-input.ts';
@@ -257,7 +257,8 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     /** Owner session reuse for reads and reviews; null: every call authenticates fresh. */
     readonly sessionBinding:OwnerSessionBinding|null=null,
     /** The owner-private `book-keys-cache.json` of every `(student, course, book number, label)` seen active (PC-R2); null: not kept. */
-    readonly bookKeys:BookKeysCache|null=null){
+    readonly bookKeys:BookKeysCache|null=null,
+    readonly textbookPdfDir:string=resolve(nativeOwnerArtifactsRoot,'textbook-pdfs')){
     if(sessionBinding&&typeof client.hydrateSession==='function'&&typeof client.exportSessionCookie==='function')this.client=this.#sessionAware(client);
   }
   #hydrated=false;#reauthed=false;#readyCached:Promise<unknown>|undefined;
@@ -919,15 +920,16 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     const books={
       live:async(s:{studentKey:string;studentName:string|null})=>this.client.readTextbookBindings?await call(()=>this.#liveBindings({studentId:s.studentKey,displayName:s.studentName??''},true)):[],
       cached:(studentKey:string):readonly PreResolvedBinding[]=>this.bookKeys?.read(studentKey)??[],
-      ...(this.historicalBindings?{memory:async(s:{studentKey:string;studentName:string|null})=>(await this.historicalBindings!.activeBindings(s.studentName??'',s.studentKey)).filter(b=>directKey(b.bookNo)&&directKey(b.courseKey)&&b.bookLabel)}:{}),
+      ...(this.historicalBindings?{memory:async(s:{studentKey:string;studentName:string|null})=>(await this.historicalBindings!.activeBindings(s.studentName??undefined,s.studentKey)).filter(b=>directKey(b.bookNo)&&directKey(b.courseKey)&&b.bookLabel)}:{}),
     };
     return {
       entity:{reader:{callDirectServlet:direct},principal:{teacherKey,collegeKey},items,newDiag,books},
       html:{principal,parseHtml:(html:string,mime:DOMParserSupportedType)=>{if(!bundleParseHtml)throw Error('html_dom_parser_unavailable');return bundleParseHtml(html,mime);},direct:direct as never,html:(request:{path:string;method:'GET'|'POST';body?:string})=>call(()=>{
         if(!this.client.fetchReadPage)throw Error('read_page_transport_unavailable');return this.client.fetchReadPage(request);}),
         downloadTextbookPdf:async(input:{schoolLevel:TextbookSchoolLevel;documentRef:string})=>{
-          const pdf=await this.readTextbookPdf(input.schoolLevel,input.documentRef) as unknown as Record<string,unknown>;
-          return {documentRef:input.documentRef,filename:String(pdf.filename??''),sha256:String(pdf.sha256??''),byteLength:Number(pdf.byteLength??0),...(typeof pdf.artifactPath==='string'?{artifactPath:pdf.artifactPath}:{})};
+          const pdf=await this.readTextbookPdf(input.schoolLevel,input.documentRef);
+          const artifactPath=typeof pdf.artifactPath==='string'?pdf.artifactPath:persistTextbookPdf(this.textbookPdfDir,pdf);
+          return {documentRef:input.documentRef,filename:String(pdf.filename??''),sha256:String(pdf.sha256??''),byteLength:Number(pdf.byteLength??0),artifactPath};
         }},
     };
   }
@@ -1032,6 +1034,13 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
       if(this.#sourceResolved.size>32)this.#sourceResolved.delete(this.#sourceResolved.keys().next().value!);
     }
     return pairs;
+  }
+  registerResolvedStudent(requestRef:string,studentKey:string,displayName:string,lessonDate?:string):void{
+    const ref=requestRef.trim(),name=displayName.trim();
+    if(!ref||!name||name.length>200)throw Error('native_dailyrecord_scope_refused');
+    key.parse(studentKey);
+    this.#sourceResolved.set(ref,{studentId:studentKey,displayName:name,...(lessonDate?{lessonDate}:{}),at:Date.now()});
+    if(this.#sourceResolved.size>32)this.#sourceResolved.delete(this.#sourceResolved.keys().next().value!);
   }
   async readDailyRecord(scope:Readonly<DailyRecordScope>,requestRef?:string,subject?:{displayName:string}){
     const resolved=requestRef?this.#sourceResolved.get(requestRef):undefined;

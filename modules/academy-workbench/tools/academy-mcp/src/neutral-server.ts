@@ -33,9 +33,15 @@ const PRE_RESOLVED_TOOLS:ReadonlySet<string>=new Set(['academy_book_report_pdf_g
  * cannot be read or names the student twice forwards nothing: the endpoint then resolves from the live list, its cache and GetMyCourseList. */
 async function withPreResolvedBindings(name:string,args:Record<string,unknown>):Promise<Record<string,unknown>>{
  const {preResolvedBindings:_ignored,...payload}=args;
- if(!PRE_RESOLVED_TOOLS.has(name)||!memoryBindings||typeof payload.studentName!=='string')return payload;
+ if(!PRE_RESOLVED_TOOLS.has(name)||!memoryBindings)return payload;
+ const hasExplicitCourse=typeof payload.courseKey==='string'&&payload.courseKey.trim()!=='';
+ const hasExplicitBook=typeof payload.bookNo==='string'&&payload.bookNo.trim()!=='';
+ if(hasExplicitCourse&&hasExplicitBook)return payload;
+ const studentName=typeof payload.studentName==='string'&&payload.studentName.trim()!==''?payload.studentName:undefined;
+ const studentKey=typeof payload.studentKey==='string'&&payload.studentKey.trim()!==''?payload.studentKey:undefined;
+ if(!studentName&&!studentKey)return payload;
  try{
-  const rows=await memoryBindings.activeBindings(payload.studentName,typeof payload.studentKey==='string'?payload.studentKey:undefined);
+  const rows=await memoryBindings.activeBindings(studentName,studentKey);
   const parsed=preResolvedBindingsSchema.safeParse(rows.map(({courseKey,bookNo,bookLabel}):PreResolvedBinding=>({courseKey,bookNo,bookLabel})).filter(b=>/^[1-9][0-9]{0,15}$/.test(b.courseKey)&&/^[1-9][0-9]{0,15}$/.test(b.bookNo)&&b.bookLabel!==''));
   return parsed.success&&parsed.data.length?{...payload,preResolvedBindings:parsed.data}:payload;
  }catch{return payload;}

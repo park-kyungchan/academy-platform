@@ -156,7 +156,7 @@ describe('the replay server',()=>{
    ['prestudy','academy_prestudy_get',{studentName:name,status:'all'}],
    ['prestudy-all','academy_prestudy_get',{studentName:'Another Invented Student'}],
    ['prestudy-waiting','academy_prestudy_get',{studentName:name,status:'waiting'}],
-   ['catalog','academy_textbook_catalog_get',{query:'Invented',schoolLevel:'middle',documentKind:'all'}],
+   ['catalog','academy_textbook_catalog_get',{query:'Invented',documentKind:'all'}],
   ];
   const missing:[string,Record<string,unknown>][]=[
    // A member at a non-default value still distinguishes calls.
@@ -167,7 +167,7 @@ describe('the replay server',()=>{
    // A member with no default in the table stays in the key, spelled or not.
    ['academy_student_get',{studentName:name,courseKey:'1'}],
    // A nested member at a default value stays in the key.
-   ['academy_textbook_catalog_get',{query:'Invented',filter:{schoolLevel:'middle'}}],
+   ['academy_textbook_catalog_get',{query:'Invented',filter:{documentKind:'all'}}],
   ];
   const replayed=await replay(dir,{log});
   try{
@@ -255,7 +255,9 @@ describe('the replay server',()=>{
  test('eval_replay_key_has_no_route_condition',()=>{
   expect(callKey('academy_student_get',{studentName:'N',includeUnits:false,purpose:'x'})).toBe(callKey('academy_student_get',{studentName:'N'}));
   expect(callKey('academy_student_get',{studentName:'N',includeUnits:true})).not.toBe(callKey('academy_student_get',{studentName:'N'}));
-  expect(callKey('academy_textbook_catalog_get',{schoolLevel:'middle',documentKind:'all',book:'B'})).toBe(callKey('academy_textbook_catalog_get',{book:'B'}));
+  expect(callKey('academy_textbook_catalog_get',{documentKind:'all',book:'B'})).toBe(callKey('academy_textbook_catalog_get',{book:'B'}));
+  expect(callKey('academy_dailyrecord_get',{studentName:'N',forWrite:false})).toBe(callKey('academy_dailyrecord_get',{studentName:'N'}));
+  expect(callKey('academy_dailyrecord_get',{studentName:'N',forWrite:true})).not.toBe(callKey('academy_dailyrecord_get',{studentName:'N'}));
  });
 
  test('eval_replay_opens_no_network_connection',async()=>{

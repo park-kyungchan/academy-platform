@@ -122,7 +122,7 @@ const MAX_HISTORY_CONTROLS = 5000;
 
 export interface DayRecordHistoryFieldValue {field: DayRecordHistoryField; present: boolean; value: string | null; label?: string | null}
 export interface DayRecordHistoryRow {
-  studentKey: string | null; courseKey: string | null; recordKey: string; membershipKey: string;
+  studentKey: string | null; studentName?: string | null; courseKey: string | null; recordKey: string; membershipKey: string;
   fields: DayRecordHistoryFieldValue[];
 }
 export interface DayRecordHistoryPage {
@@ -189,11 +189,50 @@ export function parseDayRecordHistoryPage(html: string, parse: (html: string, mi
         if (args.length !== (nested ? 3 : 5)) throw new DayRecordHistoryDrift('source_drift');
         const [record, membership] = nested ? [args[0]!, args[1]!] : [args[3]!, args[4]!];
         if (!KEY_RE.test(record) || !KEY_RE.test(membership)) throw new DayRecordHistoryDrift('source_drift');
-        const row = rowFor(record, membership);
+        let row: DayRecordHistoryRow;
+        if (handler === 'openHomeWorkRate') {
+          let bound: DayRecordHistoryRow | null = null;
+          for (let tr = el.closest('tr'); tr; tr = tr.parentElement?.closest('tr') ?? null) {
+            const fiveArgKeys = new Set<string>();
+            for (const node of tr.querySelectorAll('[onchange],[onfocusout],[onclick]')) {
+              for (const attr of ['onchange', 'onfocusout', 'onclick']) {
+                const src = node.getAttribute(attr);
+                if (!src) continue;
+                for (const m of src.matchAll(HISTORY_CALL)) {
+                  const h = m[1]!;
+                  if (h === 'setDailyTest' || h === 'openHomeWorkRate') continue;
+                  const a = m[2]!.split(',').map(x => x.trim().replace(/^['"]|['"]$/g, ''));
+                  if (a.length === 5 && KEY_RE.test(a[3]!) && KEY_RE.test(a[4]!)) fiveArgKeys.add(a[3]! + ':' + a[4]!);
+                }
+              }
+            }
+            if (fiveArgKeys.size === 1) {
+              const [r, m] = [...fiveArgKeys][0]!.split(':') as [string, string];
+              bound = rowFor(r, m);
+              break;
+            }
+            if (fiveArgKeys.size > 1) break;
+          }
+          row = bound ?? rowFor(record, membership);
+        } else {
+          row = rowFor(record, membership);
+        }
         if (!nested) {
           if (!KEY_RE.test(args[2]!) || !KEY_RE.test(args[1]!)) throw new DayRecordHistoryDrift('source_drift');
           if (row.studentKey !== null && row.studentKey !== args[2]) throw new DayRecordHistoryDrift('source_drift');
           row.studentKey = args[2]!; row.courseKey = args[1]!;
+          if (!row.studentName) {
+            const outerTr = el.closest('tr');
+            if (outerTr) {
+              for (const n of outerTr.querySelectorAll('[onclick]')) {
+                const m = (n.getAttribute('onclick') ?? '').match(/\bonOpenDaysMain\s*\(\s*['"]?([1-9][0-9]{0,15})['"]?\s*\)/);
+                if (m && m[1] === args[2]) {
+                  const name = textOf(n.textContent);
+                  if (name) { row.studentName = name; break; }
+                }
+              }
+            }
+          }
         }
         const slot = row.fields.find(f => f.field === field)!;
         if (slot.present) continue;

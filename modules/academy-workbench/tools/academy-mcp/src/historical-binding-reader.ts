@@ -9,9 +9,9 @@ import {academyBusinessDate} from './read-input.ts';
 export interface HistoricalBinding {bookNo:string;courseKey:string;bookLabel:string}
 /** Read-only source of a student's active bindings (R7): it never binds, unbinds or writes. */
 export interface HistoricalBindingReader {
-  /** The active bindings of the one store student whose `name` is `displayName` and whose
+  /** The active bindings of the one store student whose `name` is `displayName` and/or whose
    * `student_id`, when the store holds one, is `studentId`; [] when no such student. */
-  activeBindings(displayName:string,studentId:string|undefined):Promise<HistoricalBinding[]>;
+  activeBindings(displayName:string|undefined,studentId:string|undefined):Promise<HistoricalBinding[]>;
 }
 
 /** The subcommands this reader may run: reads only. `bind`, `unbind`, `observed`, `note`,
@@ -39,7 +39,9 @@ export function memoryProcess(memoryBin:string,storePath:string,timeoutMs=15000)
 export class EduAcademyMemoryBindingReader implements HistoricalBindingReader {
   constructor(readonly run:MemoryRun,readonly today:()=>string=()=>academyBusinessDate(Date.now())){}
   /** `studentId` undefined (the bridge knows only the name): any stored id matches; the course-book report verifies the student later. */
-  async activeBindings(displayName:string,studentId:string|undefined):Promise<HistoricalBinding[]>{
+  async activeBindings(displayName:string|undefined,studentId:string|undefined):Promise<HistoricalBinding[]>{
+    const name=displayName?.trim()||undefined,id=studentId?.trim()||undefined;
+    if(!name&&!id)return [];
     const slugs=(await this.run(['roster'])).split('\n').map(line=>line.split('\t')[0]!.trim()).filter(Boolean);
     if(slugs.length>MAX_ROSTER||slugs.some(slug=>!slugPattern.test(slug)))throw Error('historical_binding_reader_failed');
     const matched:string[]=[];
@@ -49,9 +51,13 @@ export class EduAcademyMemoryBindingReader implements HistoricalBindingReader {
         const at=line.indexOf(': ');
         if(at>0&&!properties.has(line.slice(0,at)))properties.set(line.slice(0,at),line.slice(at+2));
       }
-      if(properties.get('name')!==displayName)continue;
       const stored=properties.get('student_id');
-      if(studentId!==undefined&&stored!==undefined&&stored!==''&&stored!=='-'&&stored!==studentId)continue;
+      if(name!==undefined){
+        if(properties.get('name')!==name)continue;
+        if(id!==undefined&&stored!==undefined&&stored!==''&&stored!=='-'&&stored!==id)continue;
+      }else{
+        if(stored===undefined||stored===''||stored==='-'||stored!==id)continue;
+      }
       matched.push(slug);
     }
     if(matched.length>1)throw Error('historical_binding_ambiguous');
