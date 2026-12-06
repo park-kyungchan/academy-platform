@@ -23,7 +23,7 @@ import {callKey,canonicalJson} from '../src/eval-record.ts';
 // (eval_test_option_refused).
 //
 // Internal modes, called by the stand-ins and the hook this runner writes for each task:
-//   bun scripts/eval-run.ts --stand-in ap|edu|gdrive|instructions <stand-in.json> [args...]
+//   bun scripts/eval-run.ts --stand-in ap|gdrive|instructions <stand-in.json> [args...]
 
 class Refusal extends Error {constructor(readonly code:string){super(code);}}
 const refuse=(code:string):never=>{throw new Refusal(code);};
@@ -40,9 +40,7 @@ export const namespaceEduLessons='/root/workspace/work/edu-lessons';
 /** The name of the only MCP server of a run; its tools reach the model as `mcp__academy_operations__<tool>`. */
 export const serverName='academy_operations';
 /** Interface "Session": the skills of the release under test that reach the run as the copy's `.claude/skills/`. */
-export const skillNames:readonly string[]=['academy-lesson-day','academy-dailyrecord-authoring','academy-prestudy-review'];
-/** The real edu, denied by the run's permissions (Interface "Isolation", route 2). */
-export const realEdu='/usr/local/bin/edu';
+export const skillNames:readonly string[]=['academy-lesson-day','academy-dailyrecord-authoring','academy-prestudy-review','academy-counseling'];
 /** The real claude binaries that test mode never runs. */
 export const realClaude='/usr/local/bin/claude';
 /** The real agy binary that test mode never runs. */
@@ -135,8 +133,8 @@ const samePath=(a:string,b:string)=>{
 };
 const globMatch=(pattern:string,word:string)=>new RegExp('^'+pattern.split('*').map(p=>p.replace(/[.+?^${}()|[\]\\]/g,'\\$&')).join('.*')+'$').test(word);
 
-/** The account of the model: the one config directory `accounts[<key>]` of the policy names; a model the policy's models do not
- * allow, a missing key or a value that is not a list of one absolute path refuses with `eval_account_missing`. */
+/** The account of the model: the first config directory `accounts[<key>]` of the policy names; a model the policy's models do not
+ * allow, a missing key or a value that is not a non-empty list of absolute paths refuses with `eval_account_missing`. */
 export function accountOf(policyPath:string,model:Model,effort?:string):string{
  let policy:any;
  try{policy=JSON.parse(readFileSync(policyPath,'utf8'));}catch{return refuse('eval_account_missing');}
@@ -145,7 +143,7 @@ export function accountOf(policyPath:string,model:Model,effort?:string):string{
  if(!Array.isArray(allowed)||!allowed.includes(id))refuse('eval_account_missing');
  if(Array.isArray(never)&&never.some((p:unknown)=>typeof p==='string'&&globMatch(p,id)))refuse('eval_account_missing');
  const value=plainObject(policy?.accounts)?policy.accounts[accountKeys[model]!]:undefined;
- if(!Array.isArray(value)||value.length!==1||typeof value[0]!=='string'||!isAbsolute(value[0]))refuse('eval_account_missing');
+ if(!Array.isArray(value)||value.length<1||value.some((p:unknown)=>typeof p!=='string'||!isAbsolute(p)))refuse('eval_account_missing');
  return value[0];
 }
 
@@ -198,20 +196,7 @@ export function readTasks(dir:string):Task[]{
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The recording: edu runs, copies
-
-export type EduRun={argv:string[];stdout:string;exitCode:number};
-/** Interface "Record directory": the recorded `edu` runs in sequence order. */
-export function readEduRuns(record:string):EduRun[]{
- const dir=join(record,'edu');
- if(!existsSync(dir))return [];
- return readdirSync(dir).filter(n=>/^[0-9]{6}\.json$/.test(n)).sort().map(name=>{
-  const run=JSON.parse(readFileSync(join(dir,name),'utf8'));
-  if(!plainObject(run)||!Array.isArray(run.argv)||run.argv.some((w:unknown)=>typeof w!=='string')||typeof run.stdout!=='string'
-   ||!Number.isSafeInteger(run.exitCode))throw new Refusal('replay_record_invalid');
-  return run as EduRun;
- });
-}
+// The recording: copies
 
 /** A copy of a tree, every directory 0700 and every file 0600; a symbolic link is kept only when it points inside the
  * tree, and `.git` is left out, so the copy is no Git work tree. */
@@ -246,11 +231,11 @@ export type Launch={runtime:'claude'|'agy';argv:string[];isolate:string[];isolat
 export type Prepared={dir:string;copy:string;memory:string;bin:string;out:string;transcript:string;toolLog:string;apLog:string;instructionLog:string;
  isolation:string;launch:Launch};
 /** The stand-ins that lead the PATH of every run. */
-export const standInNames:readonly string[]=['ap','edu','edu-academy-memory','academy-gdrive-upload'];
+export const standInNames:readonly string[]=['ap','edu-academy-memory','academy-gdrive-upload'];
 
 /** Route 3: the replay server's tools, the stand-ins and the file tools inside the copy (at its namespace path). */
 export function route3Tools(tools:readonly string[]):string[]{
- return [...tools.map(t=>`mcp__${serverName}__${t}`),'Bash(ap:*)','Bash(edu:*)','Bash(edu-academy-memory:*)','Bash(academy-gdrive-upload:*)',
+ return [...tools.map(t=>`mcp__${serverName}__${t}`),'Bash(ap:*)','Bash(edu-academy-memory:*)','Bash(academy-gdrive-upload:*)',
   `Read(/${namespaceEduLessons}/**)`,`Edit(/${namespaceEduLessons}/**)`];
 }
 
@@ -304,7 +289,6 @@ export function prepareTask(ctx:Context,task:Task):Prepared{
  writeFileSync(standInConfig,JSON.stringify({out,record:ctx.suite.recordDir}),{mode:0o600});
  const viaRunner=(mode:string)=>`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(selfScript)} --stand-in ${mode} ${quote(standInConfig)} "$@"\n`;
  writeFileSync(join(bin,'ap'),viaRunner('ap'),{mode:0o700});
- writeFileSync(join(bin,'edu'),viaRunner('edu'),{mode:0o700});
  writeFileSync(join(bin,'academy-gdrive-upload'),viaRunner('gdrive'),{mode:0o700});
  // R21: the engine's --store takes the SQLite store file, not its directory; writes land beside it, inside the copy.
  writeFileSync(join(bin,'edu-academy-memory'),`#!/bin/sh\nexec ${quote(ctx.memoryBin)} --store ${quote(join(memory,'ontology.sqlite'))} "$@"\n`,{mode:0o700});
@@ -342,7 +326,7 @@ export function prepareTask(ctx:Context,task:Task):Prepared{
  const allowed=route3Tools(ctx.tools);
  const hook=`${quote(process.execPath)} ${quote(selfScript)} --stand-in instructions ${quote(standInConfig)}`;
  const settingsPath=join(copy,'.claude','settings.json');
- writeFileSync(settingsPath,JSON.stringify({permissions:{allow:allowed,deny:[`Bash(${realEdu}:*)`]},
+ writeFileSync(settingsPath,JSON.stringify({permissions:{allow:allowed,deny:[]},
   hooks:{InstructionsLoaded:[{hooks:[{type:'command',command:hook}]}]}},null,1)+'\n',{mode:0o600});
  const mcpConfigPath=join(out,'mcp.json');
  writeFileSync(mcpConfigPath,JSON.stringify({mcpServers:{[serverName]:{type:'stdio',...replay}}}),{mode:0o600});
@@ -415,7 +399,7 @@ export function routeCause(launch:Launch):string|null{
  if(!plainObject(settings)||Object.keys(settings).some(k=>!['permissions','hooks'].includes(k))||!plainObject(permissions)
   ||Object.keys(permissions).some(k=>!['allow','deny'].includes(k))||!Array.isArray(permissions.allow)
   ||permissions.allow.some((t:unknown)=>typeof t!=='string'||!allowed.has(t))||!Array.isArray(permissions.deny)
-  ||!permissions.deny.includes(`Bash(${realEdu}:*)`))return 'allowed_tools_wider';
+  ||permissions.deny.length!==0)return 'allowed_tools_wider';
  const hooks=settings.hooks;
  if(!plainObject(hooks)||Object.keys(hooks).join()!=='InstructionsLoaded')return 'allowed_tools_wider';
  }
@@ -764,7 +748,6 @@ async function main(argv:string[]){
  if(!existsSync(join(suite.recordDir,'edu-lessons','AGENTS.md')))refuse('replay_record_invalid');
  const storeFile=join(suite.recordDir,'memory-store','ontology.sqlite');
  if(!existsSync(storeFile)||!lstatSync(storeFile).isFile())refuse('replay_record_invalid');
- readEduRuns(suite.recordDir);
  for(const skill of skillNames)if(!existsSync(join(suite.skillsDir,skill,'SKILL.md')))refuse('eval_suite_invalid');
  const env={...process.env};
  for(const name of Object.keys(env))if(isHeldEnvName(name,agy))delete env[name];
@@ -810,13 +793,6 @@ function standIn(argv:string[]):number{
   const sequence=jsonLines(readFileSync(log,'utf8')).filter(entry=>entry?.argv?.[0]==='request').length;
   answer('act-rq-eval-'+String(sequence).padStart(6,'0'));
   return 0;
- }
- if(mode==='edu'){
-  if(rest.includes('--refresh')){answer(JSON.stringify({code:'replay_write_refused'}));return 1;}
-  const run=readEduRuns(config.record).filter(r=>JSON.stringify(r.argv)===JSON.stringify(rest)).pop();
-  if(!run){answer(JSON.stringify({code:'replay_miss'}));return 1;}
-  process.stdout.write(run.stdout);
-  return run.exitCode;
  }
  if(mode==='gdrive'){
   // The Drive upload of the eval is a mock: the call is logged for the task's check, nothing leaves the namespace.

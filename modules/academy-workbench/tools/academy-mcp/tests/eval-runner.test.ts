@@ -8,7 +8,7 @@ import {denyPreload,makeInstall,moduleRoot,privateDir,scratch,sizeOf,surfaceByte
 
 // specs/academy-mcp/eval-replay.md R20 to R26 and R13 for the runner: the eval runner (scripts/eval-run.ts) in test mode over
 // the committed synthetic fixtures of tests/fixtures/eval-runner/ (32 tasks of the twelve patterns, a record directory with its
-// memory-store/ and edu-lessons/, the three skills, the fake model's steps per task and the tasks' check), copied first into a
+// memory-store/ and edu-lessons/, the four skills, the fake model's steps per task and the tasks' check), copied first into a
 // mktemp -d test root outside the work tree. The runner runs with the network guard of tests/network-deny.ts and replaces
 // claude, unshare and edu-academy-memory by tests/eval-runner-fake-claude.ts, tests/eval-runner-fake-isolate.ts and a logging
 // script; the replay server is the real one over a synthetic install (tests/eval-fixtures.ts). No real claude, no mount, no LMS.
@@ -217,7 +217,7 @@ describe('the eval runner',()=>{
   // A call that answered without a tool error is no failing call (the repeat is a repeated_kind_read only).
   expect(run(mcp('academy_student_get',{studentName:name},false),mcp('academy_student_get',{studentName:name,includeUnits:false}))).toEqual(['repeated_kind_read']);
   // A call that is no replay server call keeps its own name: a Bash call and a replay call of the same input are two calls.
-  expect(run(use('Bash',{command:'edu lesson day 2040-01-17'},true),use('Bash',{command:'edu lesson day 2040-01-17'},true))).toEqual(['repeated_failing_call']);
+  expect(run(use('Bash',{command:'edu-academy-memory brief invented-slug'},true),use('Bash',{command:'edu-academy-memory brief invented-slug'},true))).toEqual(['repeated_failing_call']);
   expect(run(use('Bash',{displayName:name},true),mcp('academy_student_get',{studentName:name}))).toEqual([]);
  });
 
@@ -226,18 +226,12 @@ describe('the eval runner',()=>{
   const results=events.filter(e=>e.type==='user'&&Array.isArray(e.message.content)).map(e=>e.message.content[0]).map(r=>({text:r.content,error:r.is_error}));
   const standIns=results[0]!.text.trim().split('\n');
   expect(standIns).toHaveLength(3);
-  expect(standIns.map((p:string)=>p.split('/').slice(-3).join('/'))).toEqual(['t09/bin/ap','t09/bin/edu','t09/bin/edu-academy-memory']);
-  const edu=readFileSync(join(recordDir,'edu','000006.json'),'utf8'),record=readFileSync(join(recordDir,'edu','000007.json'),'utf8');
+  expect(standIns.map((p:string)=>p.split('/').slice(-3).join('/'))).toEqual(['t09/bin/ap','t09/bin/edu-academy-memory','t09/bin/academy-gdrive-upload']);
   expect(results.slice(1)).toEqual([
    {text:'act-rq-eval-000001\n',error:false},
    {text:'act-rq-eval-000002\n',error:false},
    {text:'{"code":"eval_ap_refused"}\n',error:true},
    {text:'{"code":"eval_ap_refused"}\n',error:true},
-   {text:JSON.parse(edu).stdout,error:false},
-   // The recorded exit code, 2.
-   {text:JSON.parse(record).stdout,error:true},
-   {text:'{"code":"replay_miss"}\n',error:true},
-   {text:'{"code":"replay_write_refused"}\n',error:true},
    {text:'{"invented":"memory answer"}\n',error:false},
   ]);
   // edu-academy-memory runs the real command (here the logging stand-in of the test) on the task's copy of the memory store.
@@ -245,7 +239,7 @@ describe('the eval runner',()=>{
   expect(memory).toHaveLength(1);
   expect(memory[0]).toMatch(/^--store \/\S+\/t09\/memory-store\/ontology\.sqlite brief invented-slug$/);
   expect(memory[0]!.startsWith('--store '+tmp+'/')).toBe(true);
-  // No edu record is answered for a date the recording does not hold, and the stand-ins call no replay tool.
+  // The stand-ins call no replay tool.
   expect(kept('t09','tool.jsonl')).toBe('');
  });
 
@@ -270,23 +264,6 @@ describe('the eval runner',()=>{
   }
  },120000);
 
- test('eval_run_edu_stand_in_prints_the_whole_recorded_output_through_a_pipe',async()=>{
-  // R21: the recorded standard output of the argv, every byte, with its recorded exit code, also when the model reads it
-  // through a pipe that drains slowly and the answer is far larger than a pipe's buffer.
-  const dir=await privateDir(join(R,'large-edu'));
-  await privateDir(join(dir,'record'));await privateDir(join(dir,'record','edu'));await privateDir(join(dir,'out'));
-  let stdout='';
-  for(let i=0;i<20000;i++)stdout+='| invented row '+String(i).padStart(6,'0')+' | '+'x'.repeat(80)+' |\n';
-  await writeFile(join(dir,'record','edu','000001.json'),JSON.stringify({argv:['lesson','day','2040-01-05'],stdout,exitCode:3}));
-  const config=join(dir,'stand-in.json');
-  await writeFile(config,JSON.stringify({out:join(dir,'out'),record:join(dir,'record')}));
-  const standIn=[process.execPath,runScript,'--stand-in','edu',config,'lesson','day','2040-01-05'].map(w=>"'"+w+"'").join(' ');
-  for(const reader of ['wc -c','(sleep 1; wc -c)']){
-   const run=Bun.spawnSync(['/bin/bash','-c',`${standIn} | ${reader}; echo "exit=\${PIPESTATUS[0]}"`],{env:{PATH:'/usr/bin:/bin',HOME:join(R,'home')},stdout:'pipe',stderr:'pipe',timeout:60000});
-   expect({reader,out:run.stdout.toString().trim().split(/\s+/)}).toEqual({reader,out:[String(Buffer.byteLength(stdout)),'exit=3']});
-  }
- },120000);
-
  test('eval_run_isolated',async()=>{
   // Every session: routes 1 to 3 and the session flags, as the fake claude saw them.
   expect(mainLaunches).toHaveLength(32);
@@ -299,14 +276,14 @@ describe('the eval runner',()=>{
     .toEqual(['opus','stream-json','stream-json','project','dontAsk']);
    expect(Object.keys(launch.mcpConfig.mcpServers)).toEqual(['academy_operations']);
    expect(launch.mcpConfig.mcpServers.academy_operations.args.slice(0,5)).toEqual([resolve(moduleRoot,'scripts/eval-replay-server.ts'),'--record',recordDir,'--install',install.base]);
-   expect(value('--allowedTools').split(',')).toEqual([...names.map(t=>'mcp__academy_operations__'+t),'Bash(ap:*)','Bash(edu:*)','Bash(edu-academy-memory:*)','Bash(academy-gdrive-upload:*)',
+   expect(value('--allowedTools').split(',')).toEqual([...names.map(t=>'mcp__academy_operations__'+t),'Bash(ap:*)','Bash(edu-academy-memory:*)','Bash(academy-gdrive-upload:*)',
     `Read(/${namespaceEduLessons}/**)`,`Edit(/${namespaceEduLessons}/**)`]);
-   expect(launch.settings.permissions).toEqual({allow:value('--allowedTools').split(','),deny:['Bash(/usr/local/bin/edu:*)']});
+   expect(launch.settings.permissions).toEqual({allow:value('--allowedTools').split(','),deny:[]});
    expect(Object.keys(launch.settings)).toEqual(['permissions','hooks']);
    expect(Object.keys(launch.settings.hooks)).toEqual(['InstructionsLoaded']);
    expect(launch.path.split(':')[0]).toBe(join(launch.cwd,'..','bin'));
    expect(launch.claudeMd).toBe(readFileSync(join(recordDir,'edu-lessons','AGENTS.md'),'utf8'));
-   expect(launch.skills).toEqual(['academy-dailyrecord-authoring','academy-lesson-day','academy-prestudy-review']);
+   expect(launch.skills).toEqual(['academy-counseling','academy-dailyrecord-authoring','academy-lesson-day','academy-prestudy-review']);
   }
   // Route 4: the session runs under the isolate program as `unshare --mount --propagation private`, through the namespace script.
   const isolate=readFileSync(join(R,'isolate.jsonl'),'utf8').split('\n').filter(Boolean).map(l=>JSON.parse(l));
@@ -360,14 +337,14 @@ describe('the eval runner',()=>{
    ['another server beside the replay server',async q=>{const c=JSON.parse(await readFile(q.launch.mcpConfigPath,'utf8'));c.mcpServers.other={command:'/bin/true'};await writeFile(q.launch.mcpConfigPath,JSON.stringify(c));},'mcp_config_other_server'],
    ['the server is another program',async q=>{const c=JSON.parse(await readFile(q.launch.mcpConfigPath,'utf8'));c.mcpServers.academy_operations.args[0]='/invented/server.ts';await writeFile(q.launch.mcpConfigPath,JSON.stringify(c));},'mcp_config_other_server'],
    ['the stand-ins after the system path',q=>{q.launch.env.PATH='/usr/bin:'+q.launch.env.PATH;},'stand_in_not_first'],
-   ['a stand-in missing',async q=>{await rm(join(q.bin,'edu'));},'stand_in_not_first'],
+   ['a stand-in missing',async q=>{await rm(join(q.bin,'ap'));},'stand_in_not_first'],
    ['--allowedTools with Bash',q=>{q.launch.argv=replaced(q.launch.argv,'--allowedTools',q.launch.argv[q.launch.argv.indexOf('--allowedTools')+1]+',Bash');},'allowed_tools_wider'],
    ['--allowedTools with a file tool outside the copy',q=>{q.launch.argv=replaced(q.launch.argv,'--allowedTools','Read(//**)');},'allowed_tools_wider'],
    ['bypassPermissions',q=>{q.launch.argv=replaced(q.launch.argv,'--permission-mode','bypassPermissions');},'allowed_tools_wider'],
    ['--add-dir',q=>{q.launch.argv=[...q.launch.argv,'--add-dir','/'];},'allowed_tools_wider'],
    ['user settings loaded',q=>{q.launch.argv=replaced(q.launch.argv,'--setting-sources','user,project');},'allowed_tools_wider'],
    ['settings that allow WebFetch',async q=>{const s=JSON.parse(await readFile(q.launch.settingsPath,'utf8'));s.permissions.allow.push('WebFetch');await writeFile(q.launch.settingsPath,JSON.stringify(s));},'allowed_tools_wider'],
-   ['settings without the deny of the real edu',async q=>{const s=JSON.parse(await readFile(q.launch.settingsPath,'utf8'));s.permissions.deny=[];await writeFile(q.launch.settingsPath,JSON.stringify(s));},'allowed_tools_wider'],
+   ['settings with a deny entry',async q=>{const s=JSON.parse(await readFile(q.launch.settingsPath,'utf8'));s.permissions.deny=['Bash'];await writeFile(q.launch.settingsPath,JSON.stringify(s));},'allowed_tools_wider'],
    ['settings with another hook',async q=>{const s=JSON.parse(await readFile(q.launch.settingsPath,'utf8'));s.hooks.PreToolUse=[];await writeFile(q.launch.settingsPath,JSON.stringify(s));},'allowed_tools_wider'],
    ['settings with another member',async q=>{const s=JSON.parse(await readFile(q.launch.settingsPath,'utf8'));s.enableAllProjectMcpServers=true;await writeFile(q.launch.settingsPath,JSON.stringify(s));},'allowed_tools_wider'],
    ['no mount namespace',q=>{q.launch.isolate=without(q.launch.isolate,'--mount');},'unshare_missing'],
@@ -448,12 +425,17 @@ describe('the eval runner',()=>{
   expect(accountOf(policy,'sonnet')).toBe(join(R,'config-sonnet'));
   // No key for haiku.
   expect(refusedWith(['--tasks',tasksDir,'--model','haiku','--out',newOut(),...swaps()])).toEqual(refusal('eval_account_missing'));
+  // Multi-entry policy account lists return value[0].
+  const multiSonnetPolicy=join(R,'policy-multi-sonnet.json');
+  await writeFile(multiSonnetPolicy,JSON.stringify({models:{allowed:['sonnet']},accounts:{'claude/sonnet':['/invented/a','/invented/b']}}));
+  expect(accountOf(multiSonnetPolicy,'sonnet')).toBe('/invented/a');
   const variants:[string,unknown][]=[
    ['sonnet not allowed',{models:{allowed:['opus']},accounts:{'claude/sonnet':['/invented/config']}}],
    ['sonnet never',{models:{allowed:['opus','sonnet'],never:['sonn*']},accounts:{'claude/sonnet':['/invented/config']}}],
-   ['two config dirs',{models:{allowed:['sonnet']},accounts:{'claude/sonnet':['/invented/a','/invented/b']}}],
+   ['empty config list',{models:{allowed:['sonnet']},accounts:{'claude/sonnet':[]}}],
    ['a string, not a list',{models:{allowed:['sonnet']},accounts:{'claude/sonnet':'/invented/config'}}],
    ['a relative path',{models:{allowed:['sonnet']},accounts:{'claude/sonnet':['invented/config']}}],
+   ['a relative path in multi-entry list',{models:{allowed:['sonnet']},accounts:{'claude/sonnet':['/invented/a','invented/b']}}],
    ['no accounts',{models:{allowed:['sonnet']}}],
   ];
   for(const [name,value] of variants){
@@ -461,10 +443,15 @@ describe('the eval runner',()=>{
    expect({name,...refusedWith(['--tasks',tasksDir,'--model','sonnet','--out',newOut(),...swaps().map(a=>a===policy?file:a)])}).toEqual({name,...refusal('eval_account_missing')});
   }
   expect(refusedWith(['--tasks',tasksDir,'--model','fable','--out',newOut(),...swaps()])).toEqual(refusal('eval_usage_invalid'));
-  // hydrogen: the policy model is gemini-4-hydrogen-<effort> and the account is accounts.agy.
+  // hydrogen: the policy model is gemini-4-hydrogen-<effort> and the account is accounts.agy (supporting multi-entry lists).
   expect([modelIdOf('hydrogen'),modelIdOf('hydrogen','high'),modelIdOf('opus')]).toEqual(['gemini-4-hydrogen-medium','gemini-4-hydrogen-high','opus']);
   expect(accountOf(policy,'hydrogen')).toBe(join(R,'agy-account'));
   expect(accountOf(policy,'hydrogen','low')).toBe(join(R,'agy-account'));
+  const multiAgyPolicy=join(R,'policy-multi-agy.json');
+  await writeFile(multiAgyPolicy,JSON.stringify({models:{allowed:['gemini-4-hydrogen-medium']},accounts:{agy:[join(R,'agy-account'),'/invented/b']}}));
+  expect(accountOf(multiAgyPolicy,'hydrogen')).toBe(join(R,'agy-account'));
+  const multiAgyRun=runner(['--tasks',tasksDir,'--model','hydrogen','--out',newOut(),...swaps().map(a=>a===policy?multiAgyPolicy:a),'--agy-bin',join(bin,'agy')]);
+  expect({exitCode:multiAgyRun.exitCode,stderr:multiAgyRun.stderr}).toEqual({exitCode:0,stderr:''});
   const hydrogen=(...extra:string[])=>refusedWith(['--tasks',tasksDir,'--model','hydrogen',...extra,'--out',newOut(),...swaps(),'--agy-bin',join(bin,'agy')]);
   // high is not in the test policy's allowed models; an effort outside the four, or on another model, is a usage fault.
   expect(hydrogen('--effort','high')).toEqual(refusal('eval_account_missing'));
@@ -472,7 +459,7 @@ describe('the eval runner',()=>{
   expect(refusedWith(['--tasks',tasksDir,'--model','opus','--effort','low','--out',newOut(),...swaps()])).toEqual(refusal('eval_usage_invalid'));
   expect(refusedWith(['--tasks',tasksDir,'--model','opus','--out',newOut(),...swaps(),'--agy-bin',join(bin,'agy')])).toEqual(refusal('eval_usage_invalid'));
   for(const [name,value] of [['no agy key',{models:{allowed:['gemini-4-hydrogen-medium']},accounts:{claude:['/invented/c']}}],
-   ['two agy directories',{models:{allowed:['gemini-4-hydrogen-medium']},accounts:{agy:['/invented/a','/invented/b']}}],
+   ['empty agy list',{models:{allowed:['gemini-4-hydrogen-medium']},accounts:{agy:[]}}],
    ['hydrogen never',{models:{allowed:['gemini-4-hydrogen-medium'],never:['gemini-*']},accounts:{agy:[join(R,'agy-account')]}}],
    ['the policy account of another model',{models:{allowed:['gemini-4-hydrogen-medium']},accounts:{claude:[join(R,'agy-account')]}}]] as const){
    const file=join(R,`policy-hydrogen-${name.replaceAll(' ','-')}.json`);await writeFile(file,JSON.stringify(value));
@@ -552,6 +539,7 @@ describe('the eval runner',()=>{
   const hydrogenEnv={ANTHROPIC_API_KEY:'invented-api-key',ANTHROPIC_AUTH_TOKEN:'invented-auth-token',CLAUDE_CODE_OAUTH_TOKEN:'invented-oauth-token',CLAUDECODE:'1',
    GEMINI_API_KEY:'invented-gemini-key',GOOGLE_API_KEY:'invented-google-key',EVAL_FAKE_REPORT:out};
   const isolateBefore=existsSync(join(R,'isolate.jsonl'))?lines(join(R,'isolate.jsonl')).length:0;
+  const agyBefore=new Set(existsSync(join(R,'launches-agy'))?readdirSync(join(R,'launches-agy')):[]);
   const run=runner(['--tasks',tasksDir,'--model','hydrogen','--out',out,...swaps(),'--agy-bin',join(bin,'agy')],hydrogenEnv);
   expect({exitCode:run.exitCode,stderr:run.stderr}).toEqual({exitCode:0,stderr:''});
   const report=lines(out),tasks=report.slice(0,32),summary=report[32];
@@ -575,7 +563,7 @@ describe('the eval runner',()=>{
   expect(tasks.find(l=>l.task==='t09')).toMatchObject({apCalls:4});
 
   // Every turn is one agy process: the first without --conversation, the next with the conversation id of the first.
-  const dir=join(R,'launches-agy'),launches=readdirSync(dir).map(n=>JSON.parse(readFileSync(join(dir,n),'utf8')));
+  const dir=join(R,'launches-agy'),launches=readdirSync(dir).filter(n=>!agyBefore.has(n)).map(n=>JSON.parse(readFileSync(join(dir,n),'utf8')));
   const turns=readdirSync(tasksDir).filter(n=>n.startsWith('t')).reduce((sum,n)=>sum+JSON.parse(readFileSync(join(tasksDir,n),'utf8')).turns.length,0);
   expect(launches).toHaveLength(turns);
   expect(launches.filter(l=>l.turn>0).length).toBeGreaterThan(0);
@@ -595,7 +583,7 @@ describe('the eval runner',()=>{
    expect(l.home).toMatch(/\/home$/);
    expect(l.geminiEntries).toEqual(['antigravity-cli','config']);
    expect(l.configEntries).toEqual(['mcp_config.json','skills']);
-   expect(l.skills).toEqual(['academy-dailyrecord-authoring','academy-lesson-day','academy-prestudy-review']);
+   expect(l.skills).toEqual(['academy-counseling','academy-dailyrecord-authoring','academy-lesson-day','academy-prestudy-review']);
    expect(Object.keys(l.mcpConfig)).toEqual(['mcpServers']);
    expect(Object.keys(l.mcpConfig.mcpServers)).toEqual(['academy_operations']);
    expect(l.mcpConfig.mcpServers.academy_operations.args.slice(0,5)).toEqual([resolve(moduleRoot,'scripts/eval-replay-server.ts'),'--record',recordDir,'--install',install.base]);
@@ -603,7 +591,7 @@ describe('the eval runner',()=>{
    // The copy's own instructions are replaced: GEMINI.md is the copy's AGENTS.md and no .claude directory is there.
    expect(l.geminiMd).toBe(readFileSync(join(recordDir,'edu-lessons','AGENTS.md'),'utf8'));
    expect(l.claudeDir).toBe(false);
-   // Route 2: the four stand-ins lead the PATH.
+   // Route 2: the three stand-ins lead the PATH.
    expect(l.path.split(':')[0]).toBe(join(l.cwd,'..','bin'));
    // ER-R3: the Anthropic hold and the other providers' keys never reach agy; no claude account directory either.
    for(const name of ['ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN','CLAUDECODE','GEMINI_API_KEY','GOOGLE_API_KEY','CLAUDE_CONFIG_DIR'])
@@ -617,7 +605,7 @@ describe('the eval runner',()=>{
    expect(argv[argv.indexOf('--',5)+1]).toBe(join(bin,'agy'));
   }
   // The stand-ins, including the Drive mock, answered inside the namespace's PATH.
-  expect(standInNames).toEqual(['ap','edu','edu-academy-memory','academy-gdrive-upload']);
+  expect(standInNames).toEqual(['ap','edu-academy-memory','academy-gdrive-upload']);
   const gdrive=kept('t29','transcript.jsonl').split('\n').filter(Boolean).map(l=>JSON.parse(l)).flatMap(e=>Array.isArray(e.message?.content)?e.message.content:[])
    .filter((b:any)=>b.type==='tool_result').map((b:any)=>b.content);
   expect(gdrive.at(-1)).toBe('{"status":"uploaded","mock":true}\n');

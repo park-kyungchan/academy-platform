@@ -250,14 +250,7 @@ dependencies = [
 name = "edu"
 version = "0.0.0"
 dependencies = [
- "edu-academy-core",
- "edu-academy-ontology",
- "edu-academy-sources",
- "ont",
- "rustix",
- "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]

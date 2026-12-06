@@ -61,15 +61,16 @@ describe('academy skills content',()=>{
     const text=skillMd.find(s=>s.dir==='academy-lesson-day')!.text;
     for(const word of ['academy_book_report_get','academy-gdrive-upload','--config /root/.config/rclone/rclone.conf','[gdrive-academy]','01-학원/01-리포트/01-교재 학습','<configured-drive-folder-id>','/root/.config/academy-mcp/gdrive-folders.json','gdrive_folders_config_missing','교재 학습 리포트 <학생이름> <교재명> <기간> (<버전/날짜>).pdf','`Size`','completed','Google Drive connector'])expect(text).toContain(word);
   });
-  test('u7b_lesson_day_skill_reads_the_dailyrecord_with_academy_dailyrecord_get_and_names_the_blocked_edu_lesson',()=>{
+  test('u7b_lesson_day_skill_reads_the_dailyrecord_with_academy_dailyrecord_get_and_drops_edu_lesson',()=>{
     const text=skillMd.find(s=>s.dir==='academy-lesson-day')!.text;
     expect(text).toContain('### DailyRecord reads');
     expect(text).toMatch(/A lesson's DailyRecord is read with `academy_dailyrecord_get`, the primary path/);
-    expect(text).toMatch(/\| `dailyrecord` \|[^\n]*`academy_dailyrecord_get`[^\n]*the primary read[^\n]*owner_shared_account_path_refused/);
-    for(const term of ['owner_shared_account_path_refused','lead-edu-lesson-day-owner-root-refused'])expect({term,found:text.includes(term)}).toEqual({term,found:true});
-    // No section tells the session to start a lesson with edu lesson: the primary row never names `edu lesson record` as the way.
-    expect(text).not.toContain('DailyRecord through `edu lesson`');
-    for(const other of skillMd.filter(s=>s.dir!=='academy-lesson-day'))expect({dir:other.dir,found:other.text.includes('DailyRecord through `edu lesson`')}).toEqual({dir:other.dir,found:false});
+    expect(text).toMatch(/\| `dailyrecord` \|[^\n]*`academy_dailyrecord_get`[^\n]*the primary read/);
+    for(const skill of skillMd){
+      for(const term of ['edu lesson','owner_shared_account_path_refused','lead-edu-lesson-day-owner-root-refused']){
+        expect({dir:skill.dir,term,found:skill.text.includes(term)}).toEqual({dir:skill.dir,term,found:false});
+      }
+    }
   });
   test('u7b_lesson_day_skill_names_the_drive_folder_of_each_kind_the_lesson_order_and_the_clinic_filters',()=>{
     const text=skillMd.find(s=>s.dir==='academy-lesson-day')!.text;
