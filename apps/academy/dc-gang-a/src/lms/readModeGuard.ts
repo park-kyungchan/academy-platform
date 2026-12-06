@@ -17,6 +17,7 @@ export const READ_PAGE_ROUTES:readonly {path:string;operation:string;method:'GET
   {path:'/servlet/controller.coursemanage.CourseManageServlet',operation:'GaStudyAnswer',method:'GET'},
   {path:'/servlet/controller.coursemanage.CourseManageServlet',operation:'TeacherPrestudySummary',method:'GET'},
   {path:'/app-ui/solution_common/prestudy/prestudy_ai_report.jsp',operation:'',method:'GET'},
+  {path:'/servlet/controller.appui.alimtalk.AlimtalkServlet',operation:'AlimtalkList',method:'GET'},
 ];
 /** The dispatch members of an LMS servlet request: every one of them is classified, not the first one found. */
 export const DISPATCH_KEYS=['reqCmd','p_process'] as const;

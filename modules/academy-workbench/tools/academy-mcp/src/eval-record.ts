@@ -8,7 +8,7 @@ import {isAbsolute,join,resolve} from 'node:path';
 
 /** Interface "Recorded tools": the closed list. A tool added to the surface later is off it. */
 export const recordedTools:readonly string[]=['academy_runtime_identity','academy_student_get','academy_textbook_results_get','academy_assessment_results_get',
- 'academy_paper_get','academy_item_info_get','academy_textbook_catalog_get','academy_prestudy_get','academy_dailyrecord_get','academy_cism_get','academy_attendance_get'];
+ 'academy_paper_get','academy_item_info_get','academy_textbook_catalog_get','academy_prestudy_get','academy_dailyrecord_get','academy_cism_get','academy_attendance_get','academy_alimtalk_get'];
 /** R4: on the closed list; `academy_textbook_catalog_get` never with `downloadDocumentRef` (a PDF write). */
 export function recordable(tool:string,args:unknown):boolean{
  if(!recordedTools.includes(tool))return false;
@@ -39,6 +39,9 @@ export const defaultMembers:readonly DefaultMember[]=[
  {tool:'academy_prestudy_get',member:'status',default:'all',source:'src/html-read-tools.ts',expression:"status:z.enum(['all','waiting','completed']).default('all')"},
  {tool:'academy_textbook_catalog_get',member:'documentKind',default:'all',source:'src/html-read-tools.ts',expression:"documentKind default 'all'"},
  {tool:'academy_dailyrecord_get',member:'forWrite',default:false,source:'src/dailyrecord-entity-read.ts',expression:'input.forWrite===true'},
+ {tool:'academy_student_get',member:'branchWide',default:false,source:'src/entity-read-tools.ts',expression:'input.branchWide===true'},
+ {tool:'academy_student_get',member:'includeReserved',default:false,source:'src/entity-read-tools.ts',expression:'input.includeReserved===true'},
+ {tool:'academy_assessment_results_get',member:'includeAnswers',default:false,source:'src/entity-read-tools.ts',expression:'input.includeAnswers===true'},
 ];
 
 /** R17: free-text members of the top-level arguments that never take part in the key (the tool log keeps them). */

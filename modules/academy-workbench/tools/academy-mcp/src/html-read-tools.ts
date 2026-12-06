@@ -5,7 +5,7 @@ import {coverageNotice,publicReadFailure,structuredFailure,type CauseClass,type 
 import {readOnlyAnnotations} from './contracts.ts';
 import {toolResult} from './tool-result.ts';
 import {lookupTextbookToc} from './textbook-toc.ts';
-import {attendanceWindows,LMS_DIRECT_KEY,parseAttendance,type LmsOption} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsScheduleRead';
+import {attendanceWindows,isLmsLoginPage,LMS_DIRECT_KEY,parseAttendance,type LmsOption} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsScheduleRead';
 import {
   COURSE_DMANAGE_PATH,parsePrestudyReport,parsePrestudySummary,prestudyAiReportPath,prestudyDirectDetail,prestudyDirectRows,PRESTUDY_SUMMARY_PATH,prestudyRowsForStudent,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead';
@@ -20,6 +20,7 @@ import {parseTextbookCatalog,TEXTBOOK_CATALOG_PATH,TEXTBOOK_SCHOOL_LEVELS,type T
 export const OBJECT_SELECT_PATH='/servlet/controller.common.ObjectSelectServlet';
 export const DAY_RECORD_PATH='/servlet/controller.cct.tutor.DayRecordServlet';
 export const ATTENDANCE_PATH='/servlet/controller.cct.tutor.AttendanceServlet';
+export const ALIMTALK_PATH='/servlet/controller.appui.alimtalk.AlimtalkServlet';
 const COURSE_MANAGE_PATH='/servlet/controller.coursemanage.CourseManageServlet';
 
 export interface HtmlReadPrincipal {teacherKey:string;teacherLabel:string;collegeKey:string}
@@ -59,6 +60,7 @@ export const HTML_READ_ROUTES:readonly HtmlRoute[]=Object.freeze([
   {path:COURSE_MANAGE_PATH,operation:'GaStudyAnswer',methods:['GET']},
   {path:COURSE_MANAGE_PATH,operation:'TeacherPrestudySummary',methods:['GET']},
   {path:'/app-ui/solution_common/prestudy/prestudy_ai_report.jsp',operation:'',methods:['GET']},
+  {path:ALIMTALK_PATH,operation:'AlimtalkList',methods:['GET']},
 ]);
 export function isHtmlReadRoute(request:HtmlPageRequest):boolean{
   let url:URL;
@@ -161,6 +163,7 @@ export const prestudyGetSchema=z.object({
   studentKey:keySchema.optional(),studentName:nameSchema.optional(),
   status:z.enum(['all','waiting','completed']).optional(),
   prestudyKey:keySchema.optional(),analysisKey:keySchema.optional(),
+  teacherKey:keySchema.optional(),
 });
 export type PrestudyGetInput=z.infer<typeof prestudyGetSchema>;
 export const prestudyGetDescription='Read prestudy (예습영상) records. Give prestudyKey or analysisKey for one record: {detail, aiReport:{scores,sections}}. Otherwise lists: waiting[] and completed[] of the teacher, studentPrestudy[] of the student (with teacherKey, analysisKey), summary[]. Every member is optional; none excludes another. No video URL is returned.';
@@ -199,10 +202,13 @@ export async function prestudyGet(rawInput:unknown,port:HtmlReadPort){
     if(student)rows.studentPrestudy=prestudyDirectRows(await directRead(port,{...PRESTUDY_COMMAND,name:'GetMyPreStudyList',params:{school_key:port.principal.collegeKey,user_key:student.studentKey,type:'2'}}),'prestudy_list');
     const mine=student?new Set((rows.studentPrestudy??[]).map(r=>String(r.prestudyKey))):null;
     const forStudent=(list:Record<string,unknown>[])=>!student?list:list.filter(r=>mine!.has(String(r.prestudyKey))||(student.displayName!==null&&r.name===student.displayName));
-    if(status!=='completed')rows.waiting=forStudent(prestudyDirectRows(await directRead(port,{...PRESTUDY_COMMAND,name:'GetUnPreStudyListInfo',params:{teacher_pri_no:port.principal.teacherKey,condition:'0'}}),'unprestudy_list_info'));
-    if(status!=='waiting')rows.completed=forStudent(prestudyDirectRows(await directRead(port,{...PRESTUDY_COMMAND,name:'GetCtPreStudyListInfo',params:{teacher_pri_no:port.principal.teacherKey,condition:'0'}}),'ctprestudy_list_info'));
+    const targetTeacher=input.teacherKey??port.principal.teacherKey;
+    const colleagueMode=targetTeacher!==port.principal.teacherKey;
+    if(status!=='completed')rows.waiting=forStudent(prestudyDirectRows(await directRead(port,{...PRESTUDY_COMMAND,name:'GetUnPreStudyListInfo',params:{teacher_pri_no:targetTeacher,condition:'0'}}),'unprestudy_list_info'));
+    if(status!=='waiting')rows.completed=forStudent(prestudyDirectRows(await directRead(port,{...PRESTUDY_COMMAND,name:'GetCtPreStudyListInfo',params:{teacher_pri_no:targetTeacher,condition:'0'}}),'ctprestudy_list_info'));
     let summary:unknown[]|null=null;
-    if(student&&student.displayName===null)omissions.push('summary_needs_studentName');
+    if(colleagueMode)omissions.push('summary_principal_only_skipped_for_colleague');
+    else if(student&&student.displayName===null)omissions.push('summary_needs_studentName');
     else{
       try{
         const all=parsePrestudySummary(await fetchHtmlReadPage(port,{path:PRESTUDY_SUMMARY_PATH,method:'GET'}),port.parseHtml);
@@ -255,16 +261,18 @@ export async function attendanceGet(rawInput:unknown,port:HtmlReadPort){
 }
 
 // ---- academy_cism_get -------------------------------------------------------------------------------------------------
-export const cismGetSchema=z.object({date:academyDateInputSchema.optional(),month:z.string().trim().regex(/^20\d{2}-(0[1-9]|1[0-2])$/,'month_must_be_yyyy_mm').optional()});
+export const cismGetSchema=z.object({date:academyDateInputSchema.optional(),month:z.string().trim().regex(/^20\d{2}-(0[1-9]|1[0-2])$/,'month_must_be_yyyy_mm').optional(),teacherKey:keySchema.optional()});
 export type CismGetInput=z.infer<typeof cismGetSchema>;
-export const cismGetDescription='Read the weekly CISM report (주간 교무회의): date (default today) reads that week, month (YYYY-MM) reads every week of that month. Returns every field of the page (narratives, class mode, think note, week test).';
-const cismPath=(port:HtmlReadPort,date:string)=>CISM_PATH+'?'+new URLSearchParams({reqCmd:'CismChartMain',tutor_pri_no:port.principal.teacherKey,the_date:date});
+export const cismGetDescription='Read the weekly CISM report (주간 교무회의): date (default today) reads that week, month (YYYY-MM) reads every week of that month. Optional teacherKey reads a colleague\'s CISM report. Returns every field of the page (narratives, class mode, think note, week test).';
+const cismPath=(teacherKey:string,date:string)=>CISM_PATH+'?'+new URLSearchParams({reqCmd:'CismChartMain',tutor_pri_no:teacherKey,the_date:date});
 export async function cismGet(rawInput:unknown,port:HtmlReadPort){
   return guardedHtmlRead(['CismChartMain'],async()=>{
     const input=cismGetSchema.parse(rawInput);
     const omissions:string[]=[];
-    const teacher={teacherKey:port.principal.teacherKey,teacherLabel:port.principal.teacherLabel};
-    const read=async(date:string)=>parseCismReport(await fetchHtmlReadPage(port,{path:cismPath(port,date),method:'GET'}),port.parseHtml,date,teacher);
+    const targetTeacher=input.teacherKey??port.principal.teacherKey;
+    const colleagueMode=targetTeacher!==port.principal.teacherKey;
+    const teacher={teacherKey:targetTeacher,teacherLabel:colleagueMode?'':port.principal.teacherLabel};
+    const read=async(date:string)=>parseCismReport(await fetchHtmlReadPage(port,{path:cismPath(targetTeacher,date),method:'GET'}),port.parseHtml,date,teacher,colleagueMode?{colleagueMode:true}:undefined);
     if(input.month!==undefined){
       if(input.date!==undefined)omissions.push('date_ignored_month_given');
       const monthReports=[];
@@ -333,8 +341,83 @@ export async function textbookCatalogGet(rawInput:unknown,port:HtmlReadPort){
   });
 }
 
+// ---- academy_alimtalk_get ---------------------------------------------------------------------------------------------
+export const alimtalkGetSchema=z.object({
+  studentKey:keySchema.optional(),studentName:nameSchema.optional(),
+  startDate:academyDateInputSchema.optional(),endDate:academyDateInputSchema.optional(),
+});
+export type AlimtalkGetInput=z.infer<typeof alimtalkGetSchema>;
+export const alimtalkGetDescription='Read-only Alimtalk (알림톡) send history (AlimtalkServlet?p_process=AlimtalkList). Optional studentKey/studentName and startDate..endDate filter rows. Never sends messages.';
+export interface AlimtalkRow {sentAt:string|null;studentName:string|null;templateTitle:string|null;status:string|null;sender:string|null;cells:string[]}
+const ALIMTALK_MAX_BYTES=2*1024*1024;
+const ALIMTALK_MAX_ROWS=1000;
+const ALIMTALK_NO_DATA=/^(?:조회된\s*데이터가\s*없습니다|데이터가\s*없습니다|검색\s*결과가\s*없습니다|내역이\s*없습니다|no\s*data)\.?$/i;
+const cleanAlimtalkCell=(raw:string):string=>raw.replace(/https?:\/\/\S+/gi,'').replace(/\b(?:jsessionid|cookie|user_jumin)\s*[=:]\s*\S+/gi,'').replace(/\s+/g,' ').trim().slice(0,500);
+export function parseAlimtalkList(html:string,parse:HtmlDomParser):AlimtalkRow[]{
+  if(Buffer.byteLength(html,'utf8')>ALIMTALK_MAX_BYTES)throw Error('source_rejected');
+  if(isLmsLoginPage(html))throw Error('authentication_required');
+  const doc=parse(html,'text/html');
+  const tables=[...doc.querySelectorAll('table')];
+  if(tables.length===0)throw Error('source_drift');
+  const rows:AlimtalkRow[]=[];
+  for(const table of tables){
+    const trs=[...table.querySelectorAll('tr')];
+    for(const tr of trs){
+      const tds=[...tr.querySelectorAll('td')];
+      if(tds.length===0)continue;
+      if(tds.length===1){
+        const colspan=Number(tds[0]!.getAttribute('colspan')??'1');
+        const txt=cleanAlimtalkCell(tds[0]!.textContent??'');
+        if(colspan>1||!txt||ALIMTALK_NO_DATA.test(txt))continue;
+      }
+      const cells=tds.map(td=>cleanAlimtalkCell(td.textContent??''));
+      if(cells.every(c=>!c))continue;
+      if(rows.length>=ALIMTALK_MAX_ROWS)throw Error('source_rejected');
+      const sentAt=cells.find(c=>/\b20\d{2}[-./]\d{2}[-./]\d{2}\b/.test(c))??null;
+      const studentName=cells[1]??null;
+      const templateTitle=cells[2]??null;
+      const status=cells[3]??null;
+      const sender=cells[4]??null;
+      rows.push({sentAt,studentName:studentName||null,templateTitle:templateTitle||null,status:status||null,sender:sender||null,cells});
+    }
+  }
+  return rows;
+}
+export async function alimtalkGet(rawInput:unknown,port:HtmlReadPort){
+  return guardedHtmlRead(['AlimtalkServlet'],async()=>{
+    const input=alimtalkGetSchema.parse(rawInput);
+    const resolve=(v:string)=>{try{return resolveAcademyDate(v,nowOf(port));}catch(error){throw new HtmlReadInputError(error instanceof Error?error.message:'date_invalid');}};
+    const startDate=input.startDate!==undefined?resolve(input.startDate):undefined;
+    const endDate=input.endDate!==undefined?resolve(input.endDate):undefined;
+    if(startDate!==undefined&&endDate!==undefined&&startDate>endDate)throw new HtmlReadInputError('date_range_from_after_to',['startDate','endDate']);
+    const omissions:string[]=[];
+    const student=await resolveStudentRef(port,input);
+    if(student&&student.displayName===null)omissions.push('student_filter_needs_studentName');
+    const html=await fetchHtmlReadPage(port,{path:ALIMTALK_PATH+'?p_process=AlimtalkList',method:'GET'});
+    let rows=parseAlimtalkList(html,port.parseHtml);
+    if(student?.displayName){
+      const name=student.displayName;
+      rows=rows.filter(r=>r.studentName===name||r.cells.some(c=>c.includes(name)));
+    }
+    if(startDate!==undefined||endDate!==undefined){
+      let undated=0;
+      rows=rows.filter(r=>{
+        const m=/(20\d{2})[-./](\d{2})[-./](\d{2})/.exec(r.sentAt??'');
+        if(!m){undated++;return true;}
+        const day=`${m[1]}-${m[2]}-${m[3]}`;
+        if(startDate!==undefined&&day<startDate)return false;
+        if(endDate!==undefined&&day>endDate)return false;
+        return true;
+      });
+      if(undated>0)omissions.push(`${undated} alimtalk row(s) without a readable date were kept unfiltered`);
+    }
+    return {status:'observed' as const,...(student?{student}:{}),...(startDate!==undefined||endDate!==undefined?{period:{startDate:startDate??null,endDate:endDate??null}}:{}),
+      rows,totalCount:rows.length,coverage:coverageNotice('alimtalk_history_read_only',omissions),observedAt:observedAt(port)};
+  });
+}
+
 // ---- registration ------------------------------------------------------------------------------------------------------
-/** Registers the four tools of this module on a server. `getPort` answers null while no LMS backend is configured. */
+/** Registers the five tools of this module on a server. `getPort` answers null while no LMS backend is configured. */
 export function registerHtmlReadTools(server:McpServer,getPort:()=>HtmlReadPort|null){
   const unavailable=()=>toolResult({...structuredFailure({status:'unavailable',causeClass:'system_error',reasonCode:'lms_backend_not_configured',checked:['lms_backend'],
     nextAction:'Configure the owner LMS backend, then retry.'}),contract:'academy.read-failure/1'});
@@ -346,6 +429,7 @@ export function registerHtmlReadTools(server:McpServer,getPort:()=>HtmlReadPort|
   add('academy_attendance_get','Read the monthly attendance log',attendanceGetDescription,attendanceGetSchema,attendanceGet);
   add('academy_cism_get','Read the weekly CISM report',cismGetDescription,cismGetSchema,cismGet);
   add('academy_textbook_catalog_get','Read textbook TOC and PDF catalog',textbookCatalogGetDescription,textbookCatalogGetSchema,textbookCatalogGet);
+  add('academy_alimtalk_get','Read Alimtalk send history',alimtalkGetDescription,alimtalkGetSchema,alimtalkGet);
 }
 export type {CoverageNotice};
 export {LMS_DIRECT_KEY};

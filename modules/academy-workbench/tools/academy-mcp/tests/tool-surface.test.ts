@@ -15,9 +15,9 @@ const root=resolve(import.meta.dir,'..');
 const surface=JSON.parse(readFileSync(resolve(root,'release/surface.json'),'utf8')) as {schemaVersion:string;tools:{name:string;title?:string;description:string;inputSchema:any}[]};
 const names=surface.tools.map(t=>t.name);
 
-const TWENTY_TWO=['academy_runtime_identity','academy_student_get','academy_textbook_results_get','academy_assessment_results_get','academy_paper_get','academy_item_info_get',
+const TWENTY_THREE=['academy_runtime_identity','academy_student_get','academy_textbook_results_get','academy_assessment_results_get','academy_paper_get','academy_item_info_get',
  'academy_textbook_catalog_get','academy_prestudy_get','academy_dailyrecord_get','academy_dailyrecord_review','academy_dailyrecord_save','academy_cism_get',
- 'academy_cism_weekly_review','academy_cism_weekly_save','academy_attendance_get','academy_book_report_pdf_get','academy_official_report_pdf_get',
+ 'academy_cism_weekly_review','academy_cism_weekly_save','academy_attendance_get','academy_alimtalk_get','academy_book_report_pdf_get','academy_official_report_pdf_get',
  'academy_paper_print_pdf_get','academy_clinic_paper_review','academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save'];
 
 describe('the surface of release/surface.json',()=>{
@@ -25,10 +25,10 @@ describe('the surface of release/surface.json',()=>{
   expect(readFileSync(resolve(root,'release/surface.json'),'utf8')).toBe(surfaceText());
   expect(surface.schemaVersion).toBe('academy.mcp-surface/1');
  });
- test('tool_surface_r1_22_entity_tools_and_30kb_cap',()=>{
-  expect(names).toEqual(TWENTY_TWO);
-  expect(surfaceOrder).toEqual(TWENTY_TWO);
-  expect(new Set(names).size).toBe(22);
+ test('tool_surface_r1_23_entity_tools_and_30kb_cap',()=>{
+  expect(names).toEqual(TWENTY_THREE);
+  expect(surfaceOrder).toEqual(TWENTY_THREE);
+  expect(new Set(names).size).toBe(23);
   expect(Buffer.byteLength(JSON.stringify(surface.tools),'utf8')).toBeLessThanOrEqual(30000);
   for(const t of surface.tools)expect(t.name).toMatch(/^academy_[a-z0-9_]+$/);
  });
@@ -43,7 +43,7 @@ describe('the surface of release/surface.json',()=>{
  });
  test('tool_surface_r2_flexible_student_key_or_name',()=>{
   const studentScoped=['academy_student_get','academy_textbook_results_get','academy_assessment_results_get','academy_paper_get','academy_prestudy_get',
-   'academy_dailyrecord_get','academy_book_report_pdf_get','academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_clinic_paper_review'];
+   'academy_dailyrecord_get','academy_alimtalk_get','academy_book_report_pdf_get','academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_clinic_paper_review'];
   for(const name of studentScoped){
    const t=surface.tools.find(x=>x.name===name)!;
    expect(Object.keys(t.inputSchema.properties)).toEqual(expect.arrayContaining(['studentKey','studentName']));
@@ -108,7 +108,7 @@ describe('the entity tools registered on the dailyrecord endpoint',()=>{
  registerEntitySurface(fake,{ports:null,daily:{} as never,official:{} as never,paperPrint:{} as never});
  test('tool_surface_r1_endpoint_serves_each_flat_read_by_its_own_name',()=>{
   const expected=['academy_student_get','academy_textbook_results_get','academy_assessment_results_get','academy_paper_get','academy_item_info_get',
-   'academy_textbook_catalog_get','academy_prestudy_get','academy_dailyrecord_get','academy_cism_get','academy_attendance_get','academy_dailyrecord_review',
+   'academy_textbook_catalog_get','academy_prestudy_get','academy_dailyrecord_get','academy_cism_get','academy_attendance_get','academy_alimtalk_get','academy_dailyrecord_review',
    'academy_book_report_pdf_get','academy_official_report_pdf_get','academy_paper_print_pdf_get'];
   expect(registered.map(r=>r.name).sort()).toEqual([...expected].sort());
   for(const r of registered)expect(names).toContain(r.name);

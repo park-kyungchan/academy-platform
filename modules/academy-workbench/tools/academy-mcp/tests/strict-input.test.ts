@@ -37,7 +37,7 @@ function surfaceOf(options:{official?:unknown;paperPrint?:unknown}={}){
 
 describe('the published schemas are closed',()=>{
   test('u8_mj5_every_tool_of_surface_json_sets_additionalProperties_false_and_lists_no_bridge_set_member',()=>{
-    expect(surface.tools).toHaveLength(22);
+    expect(surface.tools).toHaveLength(23);
     for(const t of surface.tools){
       expect({tool:t.name,additionalProperties:t.inputSchema.additionalProperties}).toEqual({tool:t.name,additionalProperties:false});
       for(const bridgeSet of BRIDGE_SET_MEMBERS)expect({tool:t.name,listed:Object.keys(t.inputSchema.properties??{}).includes(bridgeSet)}).toEqual({tool:t.name,listed:false});

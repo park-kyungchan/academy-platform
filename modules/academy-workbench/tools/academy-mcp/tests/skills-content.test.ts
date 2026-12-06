@@ -27,8 +27,8 @@ const sandbox=()=>{
 };
 
 describe('academy skills content',()=>{
-  test('skills_cite_only_tools_of_the_22_tool_surface',()=>{
-    expect(names.size).toBe(22);
+  test('skills_cite_only_tools_of_the_23_tool_surface',()=>{
+    expect(names.size).toBe(23);
     expect(skillMd.length).toBeGreaterThanOrEqual(4);
     for(const {dir,text} of skillMd){
       const words=new Set(text.match(/\b(?:class2_)?academy_[a-z0-9_]+\b/g)??[]);

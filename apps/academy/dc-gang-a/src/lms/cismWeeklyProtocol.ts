@@ -34,10 +34,13 @@ function cismBlockData(d:Document,week:string):CismBlockData{
 export function cismDate(date:string){const d=new Date(date+'T00:00:00Z');if(!/^20\d{2}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(+d)||d.toISOString().slice(0,10)!==date)throw Error('cism_date_rejected');return d;}
 export function cismWeek(date:string){const d=cismDate(date);d.setUTCDate(d.getUTCDate()-d.getUTCDay());const periodStart=d.toISOString().slice(0,10);d.setUTCDate(d.getUTCDate()+6);return {periodStart,periodEnd:d.toISOString().slice(0,10)};}
 export function cismMonthDates(month:string){if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))throw Error('cism_month_rejected');const first=month+'-01',dates=[first],d=cismDate(first);d.setUTCDate(d.getUTCDate()+(7-d.getUTCDay()));while(d.toISOString().slice(0,7)===month){dates.push(d.toISOString().slice(0,10));d.setUTCDate(d.getUTCDate()+7);}return dates;}
-export function parseCismReport(html:string,parse:(s:string,m:DOMParserSupportedType)=>Document,date:string,teacher:{teacherKey:string;teacherLabel:string}):CismReport{
+export function parseCismReport(html:string,parse:(s:string,m:DOMParserSupportedType)=>Document,date:string,teacher:{teacherKey:string;teacherLabel:string},options?:{colleagueMode?:boolean}):CismReport{
  cismDate(date);if(Buffer.byteLength(html)>2000000)throw Error('cism_body_rejected');const d=parse(html,'text/html'),value=(id:string)=>(d.getElementById(id) as HTMLInputElement|null)?.value;
  if(d.querySelector('input[type=password]')||!d.querySelector('h1')?.textContent?.includes('주간 교무회의 CISM 작성'))throw Error('cism_document_rejected');
- if(value('the_date')!==date||value('tutor_pri_no')!==teacher.teacherKey||value('teacher_name')!==teacher.teacherLabel||d.querySelector('#theDateForm [name=reqCmd]')?.getAttribute('value')!=='CismChartMain')throw Error('cism_scope_conflict');
+ const parsedName=(value('teacher_name')??'').trim();
+ const nameOk=options?.colleagueMode?parsedName.length>0:value('teacher_name')===teacher.teacherLabel;
+ if(value('the_date')!==date||value('tutor_pri_no')!==teacher.teacherKey||!nameOk||d.querySelector('#theDateForm [name=reqCmd]')?.getAttribute('value')!=='CismChartMain')throw Error('cism_scope_conflict');
+ const resolvedTeacherLabel=options?.colleagueMode?parsedName:teacher.teacherLabel;
  const wire=['setCismData','onTextareaFocusOut'].map(n=>selectSourceFunction(html.replaceAll('\r\n','\n'),n));
  if(wire.some(x=>!x)||createHash('sha256').update(wire.join('\n')).digest('hex')!==CISM_WIRE_SHA256)throw Error('cism_wire_drift');
  const period=cismWeek(date),start=cismDate(period.periodStart),end=cismDate(period.periodEnd),weekLabel=d.querySelector('#theDateForm label')?.textContent?.trim()??'';
@@ -58,7 +61,7 @@ export function parseCismReport(html:string,parse:(s:string,m:DOMParserSupported
   fields.push({fieldRef:cismHash([kind,source]),kind,label:kind==='class_mode'?'이번주 반 수업 분위기':kind==='think_note'?'풀이노트작성':'주간테스트',value:(node as HTMLInputElement).value,studentName:kind==='class_mode'?null:node.closest('tr')?.cells[0]?.textContent?.trim()??null,groupName,source});
  }
  if(fields.length<8||fields.length>200||new Set(fields.map(f=>f.fieldRef)).size!==fields.length)throw Error('cism_fields_unqualified');
- return {date,...period,weekLabel,teacherLabel:teacher.teacherLabel,teacherKey:teacher.teacherKey,wireSha256:CISM_WIRE_SHA256,reportSha256:cismHash([period,teacher.teacherKey,CISM_WIRE_SHA256,fields]),observedAt:new Date().toISOString(),fields,sourceMode:'live_source',pdfGenerated:false,
+ return {date,...period,weekLabel,teacherLabel:resolvedTeacherLabel,teacherKey:teacher.teacherKey,wireSha256:CISM_WIRE_SHA256,reportSha256:cismHash([period,teacher.teacherKey,CISM_WIRE_SHA256,fields]),observedAt:new Date().toISOString(),fields,sourceMode:'live_source',pdfGenerated:false,
   blockData:cismBlockData(d,label[3]+'월'+label[4]+'일~'+label[5]+'월'+label[6]+'일')};
 }
 export function cismWriteParameters(report:CismReport,field:CismField,after:string){

@@ -62,11 +62,11 @@ test('a flat read reaches its endpoint in one upstream lifetime under its own na
     expect((await readFile(events,'utf8')).match(/get/g)).toHaveLength(1);
   });
 },20000);
-test('every tool of the 21-tool endpoint is forwarded by its own name to the endpoint dailyrecord, with its arguments unchanged',async()=>{
+test('every tool of the 22-tool endpoint is forwarded by its own name to the endpoint dailyrecord, with its arguments unchanged',async()=>{
   await withNeutralClient(async({events,client})=>{
     const surface=JSON.parse(await readFile(resolve(import.meta.dir,'../release/surface.json'),'utf8')) as {tools:{name:string}[]};
     const expected=surface.tools.map(t=>t.name).filter(n=>n!=='academy_runtime_identity');
-    expect(expected).toHaveLength(21);
+    expect(expected).toHaveLength(22);
     const listed=(await client.listTools()).tools.map(t=>t.name);
     expect([...listed].sort()).toEqual([...expected,'academy_runtime_identity'].sort());
     for(const name of expected){

@@ -1,4 +1,4 @@
-/** The 22-tool entity surface served by the `dailyrecord` endpoint (specs/academy-mcp/tool-surface.md R1 to R23): registers the
+/** The 23-tool entity surface served by the `dailyrecord` endpoint (specs/academy-mcp/tool-surface.md R1 to R23): registers the
  * flat entity reads of U3a/U3b over the owner backend's ports, the review of a DailyRecord (with reconcile), and the flat
  * PDF tools that map their flat members onto the existing PC-executor services. No tool takes a selector (`view`, `scope`,
  * `kind`, `family`, `source`, `include`): modes are inferred from the members present, and a member that does not apply is ignored. */
@@ -39,11 +39,11 @@ const invalid=(reasonCode:string,checked:string[],nextAction:string)=>result({..
 const text=z.string().trim().min(1).max(200);
 const student={studentKey:text.optional(),studentName:text.optional()};
 
-export const studentGetSchema=z.object({...student,courseKey:text.optional(),includeUnits:z.boolean().optional()});
+export const studentGetSchema=z.object({...student,courseKey:text.optional(),includeUnits:z.boolean().optional(),teacherKey:text.optional(),branchWide:z.boolean().optional(),includeReserved:z.boolean().optional()});
 /** `unitCode` ("4", "4-5") and `sectionKind` ("필수예제") filter the sections by their title; `preResolvedBindings` is bridge-set like the book report's. */
 export const textbookResultsSchema=z.object({...student,bookLabel:text.optional(),courseKey:text.optional(),bookNo:text.optional(),sourceTitles:z.array(text).max(64).optional(),
   unitCode:text.optional(),sectionKind:text.optional(),preResolvedBindings:preResolvedBindingsSchema.optional()});
-export const assessmentResultsSchema=z.object({...student,startDate:text.optional(),endDate:text.optional(),testType:z.enum(ASSESSMENT_TEST_TYPES).optional(),sortDate:text.optional(),unitCode:text.optional(),testingNo:text.optional(),paperNo:text.optional()});
+export const assessmentResultsSchema=z.object({...student,startDate:text.optional(),endDate:text.optional(),testType:z.enum(ASSESSMENT_TEST_TYPES).optional(),sortDate:text.optional(),unitCode:text.optional(),testingNo:text.optional(),paperNo:text.optional(),teacherKey:text.optional(),includeAnswers:z.boolean().optional()});
 export const paperGetSchema=z.object({paperNo:text.optional(),paperCode:text.optional(),testingNo:text.optional(),...student,printCase:z.enum(['teacher_paper','student_paper','answer_paper']).optional()});
 export const itemInfoSchema=z.object({labels:z.array(text).min(1).max(32)});
 /** `preResolvedBindings` is not a member of the published surface: the bridge sets it from `edu-academy-memory` (PC-R2) and drops any value a caller sends. */
@@ -77,13 +77,13 @@ export function registerEntitySurface(server:McpServer,deps:SurfaceDeps){
   };
   const unavailableData=()=>unavailable().structuredContent;
   add(server,'academy_student_get','Student, courses and teachers',
-    'Roster (no student given) or one student: courses (active and completed, with teacherKey and teacherName), workbooks, class status, optional units. studentKey and/or studentName.',
+    'Roster (no student given; optional teacherKey, branchWide, includeReserved) or one student: courses (active and completed, with teacherKey and teacherName), workbooks, class status, optional units. studentKey and/or studentName.',
     studentGetSchema,withCtx((ctx,i)=>readStudentGet(ctx,i)));
   add(server,'academy_textbook_results_get','Textbook section results (O/X) and wrong items',
     'Per-section scores, O/X items (with difficulty) and wrongItems/clinicEligible of one student book. bookLabel resolves the book (live, cache, memory, course list); courseKey+bookNo address an archived book. unitCode (4, 4-5) and sectionKind (필수예제) filter sections.',
     textbookResultsSchema,withCtx((ctx,i)=>readTextbookResults(ctx,i)));
   add(server,'academy_assessment_results_get','DA/FA/NA/DailyTest/new diagnosis results',
-    'Test results of one student or the teacher: startDate..endDate (default last 90 days), testType all|da|fa|na|dailytest|new_diag; unitCode (4-4, or elementary 2-4-4) filters by title.',
+    'Test results of one student or teacher (optional teacherKey): startDate..endDate (default last 90 days), testType all|da|fa|na|dailytest|new_diag; unitCode (4-4, 2-4-4) filters by title; includeAnswers with student+testingNo+paperNo adds answer sheet.',
     assessmentResultsSchema,withCtx((ctx,i)=>readAssessmentResults(ctx,i)));
   add(server,'academy_paper_get','Exam paper items, scores and attempt',
     'One paper by paperNo or printed paperCode (#...): items and score weights; testingNo adds that attempt.',

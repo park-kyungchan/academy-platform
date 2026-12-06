@@ -258,6 +258,11 @@ describe('the replay server',()=>{
   expect(callKey('academy_textbook_catalog_get',{documentKind:'all',book:'B'})).toBe(callKey('academy_textbook_catalog_get',{book:'B'}));
   expect(callKey('academy_dailyrecord_get',{studentName:'N',forWrite:false})).toBe(callKey('academy_dailyrecord_get',{studentName:'N'}));
   expect(callKey('academy_dailyrecord_get',{studentName:'N',forWrite:true})).not.toBe(callKey('academy_dailyrecord_get',{studentName:'N'}));
+  expect(callKey('academy_student_get',{branchWide:false,includeReserved:false})).toBe(callKey('academy_student_get',{}));
+  expect(callKey('academy_student_get',{branchWide:true})).not.toBe(callKey('academy_student_get',{}));
+  expect(callKey('academy_student_get',{includeReserved:true})).not.toBe(callKey('academy_student_get',{}));
+  expect(callKey('academy_assessment_results_get',{studentName:'N',includeAnswers:false})).toBe(callKey('academy_assessment_results_get',{studentName:'N'}));
+  expect(callKey('academy_assessment_results_get',{studentName:'N',includeAnswers:true})).not.toBe(callKey('academy_assessment_results_get',{studentName:'N'}));
  });
 
  test('eval_replay_opens_no_network_connection',async()=>{

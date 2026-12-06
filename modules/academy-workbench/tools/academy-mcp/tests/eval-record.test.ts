@@ -174,10 +174,10 @@ describe('the bridge records with ACADEMY_MCP_RECORD_DIR set',()=>{
   await check();
  },60000);
 
- test('eval_record_closed_list_is_the_eleven_read_tools_of_the_surface',()=>{
-  // ER-R1: 11 recordable reads; no review, save or PC PDF tool; the surface holds every one of them.
+ test('eval_record_closed_list_is_the_twelve_read_tools_of_the_surface',()=>{
+  // ER-R1: 12 recordable reads; no review, save or PC PDF tool; the surface holds every one of them.
   const surface=(JSON.parse(surfaceBytes()).tools as {name:string}[]).map(t=>t.name);
-  expect(recordedTools).toHaveLength(11);
+  expect(recordedTools).toHaveLength(12);
   expect(recordedTools.every(t=>surface.includes(t)&&/_get$|_identity$/.test(t)&&!pcPdfTools.includes(t))).toBe(true);
   expect(surface.filter(t=>/_(review|save)$/.test(t))).toHaveLength(8);
   for(const tool of [...surface.filter(t=>/_(review|save)$/.test(t)),...pcPdfTools])expect({tool,recordable:recordable(tool,{})}).toEqual({tool,recordable:false});

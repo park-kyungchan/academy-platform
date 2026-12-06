@@ -14,7 +14,7 @@
   {
    "name": "academy_student_get",
    "title": "학생·수강·담당 교사",
-   "description": "No student: the teacher roster. With studentKey and/or studentName: the student, teachers, courses (active and completed: courseKey, courseStatus, teacherKey, teacherName), workbooks, class status; courseKey or includeUnits adds course units.",
+   "description": "No student: teacher/colleague roster (teacherKey, branchWide, includeReserved). With studentKey/studentName: student, teachers, courses (active/completed), workbooks, class status; courseKey or includeUnits adds units.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -28,6 +28,15 @@
       "type": "string"
      },
      "includeUnits": {
+      "type": "boolean"
+     },
+     "teacherKey": {
+      "type": "string"
+     },
+     "branchWide": {
+      "type": "boolean"
+     },
+     "includeReserved": {
       "type": "boolean"
      }
     },
@@ -75,7 +84,7 @@
   {
    "name": "academy_assessment_results_get",
    "title": "DA·FA·NA·DT·신입진단 결과",
-   "description": "Test results with score, teacher, class, paperNo, testingNo. startDate..endDate (YYYY-MM-DD, default last 90 days); testType all (default), da, fa, na, dailytest or new_diag (sortDate); unitCode (4-4, 2-4-4) filters by title. No student: the teacher's tests.",
+   "description": "Test results with score, teacher, class, paperNo, testingNo. startDate..endDate (default 90d), testType all|da|fa|na|dailytest|new_diag, unitCode, teacherKey, includeAnswers (with student+testingNo+paperNo). No student: teacher tests.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -113,6 +122,12 @@
      },
      "paperNo": {
       "type": "string"
+     },
+     "teacherKey": {
+      "type": "string"
+     },
+     "includeAnswers": {
+      "type": "boolean"
      }
     },
     "additionalProperties": false
@@ -217,7 +232,7 @@
   {
    "name": "academy_prestudy_get",
    "title": "예습영상·AI 리포트",
-   "description": "Prestudy videos: waiting[], completed[], summary[]; status all|waiting|completed. prestudyKey or analysisKey gives that video's detail and AI report (scores, sections).",
+   "description": "Prestudy videos: waiting[], completed[], summary[]; status all|waiting|completed; optional teacherKey for colleague queues. prestudyKey or analysisKey gives detail and AI report (scores, sections).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -239,6 +254,9 @@
       "type": "string"
      },
      "analysisKey": {
+      "type": "string"
+     },
+     "teacherKey": {
       "type": "string"
      }
     },
@@ -373,7 +391,7 @@
   {
    "name": "academy_cism_get",
    "title": "주간·월별 CISM",
-   "description": "Weekly CISM report of the week containing date (default today): report.reportSha256, fields[]; month (YYYY-MM) gives every week of the month and the empty field count.",
+   "description": "Weekly CISM report of the week containing date (default today): reportSha256, fields[]; month (YYYY-MM) gives every week of the month. Optional teacherKey reads a colleague's CISM report.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -381,6 +399,9 @@
       "type": "string"
      },
      "month": {
+      "type": "string"
+     },
+     "teacherKey": {
       "type": "string"
      }
     },
@@ -469,6 +490,29 @@
       "type": "string"
      },
      "groupKey": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "academy_alimtalk_get",
+   "title": "알림톡 발송 내역",
+   "description": "Read-only Alimtalk send history (AlimtalkList). Optional studentKey/studentName and startDate..endDate filter rows. Never sends messages.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "studentKey": {
+      "type": "string"
+     },
+     "studentName": {
+      "type": "string"
+     },
+     "startDate": {
+      "type": "string"
+     },
+     "endDate": {
       "type": "string"
      }
     },

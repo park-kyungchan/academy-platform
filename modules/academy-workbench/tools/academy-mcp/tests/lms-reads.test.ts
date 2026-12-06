@@ -900,7 +900,7 @@ describe('lms-reads: the tool surface and the lesson-day skill',()=>{
   test('lms_reads_surface_replaces_the_schedule_multiplexer_by_single_purpose_tools',()=>{
     // U4: the 4-view multiplexer is retired (TS-R3); attendance, CISM, prestudy, student and assessment reads are flat tools.
     expect(surface.tools.find(t=>t.name==='academy_lms_schedule_get')).toBeUndefined();
-    expect(surface.tools).toHaveLength(22);
+    expect(surface.tools).toHaveLength(23);
     expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
     const attendance=surface.tools.find(t=>t.name==='academy_attendance_get')!;
     expect(Object.keys(attendance.inputSchema.properties)).toEqual(['date','startDate','endDate','groupKey']);
@@ -1420,7 +1420,7 @@ describe('lms-reads U3b: no write request and the retired HTML routes (LR-R1, SH
   test('student_history_sh5_zero_write_forbidden_and_no_secrets',async()=>{
     // Every route of the table is classed read by the fixture's own route table, and a write route is refused before the port.
     for(const route of HTML_READ_ROUTES){
-      const q=route.operation?(route.path.includes('DayRecordServlet')?'':'?'+(route.path.includes('Attendance')?'p_process':'reqCmd')+'='+route.operation):'';
+      const q=route.operation?(route.path.includes('DayRecordServlet')?'':'?'+(route.path.includes('Attendance')||route.path.includes('Alimtalk')?'p_process':'reqCmd')+'='+route.operation):'';
       const body=route.path.includes('DayRecordServlet')?'p_process=Main':undefined;
       const method=route.methods[0]!;
       expect({route:route.path+route.operation,ok:isHtmlReadRoute({path:route.path+q,method,...(body?{body}:{})})}).toEqual({route:route.path+route.operation,ok:true});
@@ -1443,5 +1443,21 @@ describe('lms-reads U3b: no write request and the retired HTML routes (LR-R1, SH
       for(const secret of [SESSION,'JSESSIONID','user_jumin','password'])expect({secret,found:text.includes(secret)}).toEqual({secret,found:false});
       expect(guarded.sent).toHaveLength(0);
     });
+  });
+});
+
+describe('v3 governance: academy_alimtalk_get and colleague prestudy/CISM',()=>{
+  test('academy_alimtalk_get_parses_filters_and_enforces_read_only',async()=>{
+    const {alimtalkGet,parseAlimtalkList}=await import('../src/html-read-tools.ts');
+    const html='<table><tr><th>일시</th><th>학생</th><th>템플릿</th><th>상태</th><th>발송자</th></tr><tr><td>2040-01-15 10:00</td><td>Invented Student</td><td>수업일지</td><td>성공</td><td>Teacher A</td></tr><tr><td>2040-01-10 09:00</td><td>Other Student</td><td>안내</td><td>성공</td><td>Teacher A</td></tr></table>';
+    const f=u3bPort({html:()=>html});
+    const out:any=await alimtalkGet({startDate:'2040-01-12',endDate:'2040-01-20'},f.port);
+    expect(out.status).toBe('observed');
+    expect(out.totalCount).toBe(1);
+    expect(out.rows[0]).toMatchObject({sentAt:'2040-01-15 10:00',studentName:'Invented Student',templateTitle:'수업일지',status:'성공',sender:'Teacher A'});
+    expect(f.roles()).toEqual(['read']);
+    expect(()=>parseAlimtalkList('<div>no table</div>',f.port.parseHtml)).toThrow('source_drift');
+    const badRange:any=await alimtalkGet({startDate:'2040-01-20',endDate:'2040-01-10'},f.port);
+    expect(badRange).toMatchObject({status:'refused',causeClass:'invalid_input',reasonCode:'date_range_from_after_to'});
   });
 });

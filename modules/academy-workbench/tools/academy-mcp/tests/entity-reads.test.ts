@@ -102,7 +102,10 @@ describe('academy_textbook_results_get',()=>{
   test('explicit_keys_return_full_wrong_note_rows_sections_and_coverage',async()=>{
     const h=harness({...studentHandlers(),getWrongAnswerNoteResult:(p)=>{
       expect(JSON.parse(p.answerNoteResult!)).toEqual({courseKeyList:['502'],bookNoList:['2558'],userKeyList:['77001']});
-      return noteRows();},getStudyResultSingleTestingSingleUser:(p)=>{
+      return noteRows();},getStudyResultMultiTestingMultiUser:(p)=>{
+      const c=JSON.parse(p.condition!);expect(c.score.create).toBe(1);expect(c.incorrect.create).toBe(0);expect(c.report.create).toBe(0);
+      return ok({print_list:[{pri_no:Number(KEY),student_name:'S',examset_title:'Invented Section A',score:80,exam_list:[{exam_no:1,scoring_result:'0',pat_name:'P',lecture_key:11,outer_lecture_key:12,difficulty:'2'}]},{pri_no:Number(KEY),student_name:'S',examset_title:'Invented Section B',score:80,exam_list:[{exam_no:1,scoring_result:'0',pat_name:'P',lecture_key:11,outer_lecture_key:12,difficulty:'2'}]}]});
+    },getStudyResultSingleTestingSingleUser:(p)=>{
       const c=JSON.parse(p.condition!);expect(c.score.create).toBe(1);expect(c.incorrect.create).toBe(0);return detail();}});
     const r:any=await readTextbookResults(h.ctx,{studentKey:KEY,courseKey:'502',bookNo:'2558'});
     expect(r.status).toBe('ok');expect(r.wrongNoteRows).toHaveLength(2);expect(r.sections[0]).toMatchObject({sourceTitle:'Invented Section A',score:80});
@@ -277,6 +280,10 @@ describe('U7b B: wrongItems, unscoredItems, wrongCount and clinicEligible of a t
   const view=(exams:Record<string,unknown>[])=>ok({print_list:[{pri_no:Number(KEY),student_name:'S',score:50,exam_list:exams}]});
   test('x_is_wrong_o_is_correct_and_every_other_value_is_unscored_and_never_correct',async()=>{
     const h=harness({...studentHandlers(),getWrongAnswerNoteResult:()=>ok({noteResultList:[row(1,'[필수예제] [가우스] 4-5 Invented'),row(2,'[필수예제] [가우스] 4-6 Invented')]}),
+      getStudyResultMultiTestingMultiUser:()=>ok({print_list:[
+        {pri_no:Number(KEY),student_name:'S',examset_title:'[필수예제] [가우스] 4-5 Invented',score:50,exam_list:[exam(1,'O'),exam(2,'X'),exam(3,'O'),exam(4,'X'),exam(5,''),exam(6,'?'),exam(7)]},
+        {pri_no:Number(KEY),student_name:'S',examset_title:'[필수예제] [가우스] 4-6 Invented',score:50,exam_list:[exam(1,'O'),exam(2,'O')]},
+      ]}),
       getStudyResultSingleTestingSingleUser:(p)=>JSON.parse(p.condition!).testing_no===401
         ?view([exam(1,'O'),exam(2,'X'),exam(3,'O'),exam(4,'X'),exam(5,''),exam(6,'?'),exam(7)])
         :view([exam(1,'O'),exam(2,'O')])});
@@ -356,7 +363,15 @@ describe('U7b B: the caps of the section details',()=>{
   const many=(n:number)=>Array.from({length:n},(_,i)=>({cls_no:1,apply_date:'12-01',p_no:1000+i,name:'S',testing_name:`[필수예제] [가우스] 4-${(i%9)+1} Invented ${i}`,testing_no:2000+i,pri_no:Number(KEY)}));
   const harnessFor=(n:number)=>{
     let reads=0;
-    const h=harness({...studentHandlers(),getWrongAnswerNoteResult:()=>ok({noteResultList:many(n)}),getStudyResultSingleTestingSingleUser:()=>{reads++;return ok({print_list:[{pri_no:Number(KEY),score:80,exam_list:[{exam_no:1,scoring_result:'X'}]}]});}});
+    const rows=many(n);
+    const byNo=new Map(rows.map(r=>[r.testing_no,r.testing_name]));
+    const h=harness({...studentHandlers(),getWrongAnswerNoteResult:()=>ok({noteResultList:rows}),
+      getStudyResultMultiTestingMultiUser:(p)=>{
+        const list=JSON.parse(p.condition!).user_list[0].testing_list as {testing_no:number}[];
+        reads+=list.length;
+        return ok({print_list:list.map(t=>({pri_no:Number(KEY),examset_title:byNo.get(t.testing_no),score:80,exam_list:[{exam_no:1,scoring_result:'X'}]}))});
+      },
+      getStudyResultSingleTestingSingleUser:()=>{reads++;return ok({print_list:[{pri_no:Number(KEY),score:80,exam_list:[{exam_no:1,scoring_result:'X'}]}]});}});
     return {h,reads:()=>reads};
   };
   test('an_unfiltered_call_reads_20_sections_in_detail_and_names_every_other_section_in_coverage_omissions',async()=>{
@@ -383,6 +398,10 @@ describe('U7b D: unitCode and sectionKind of academy_textbook_results_get',()=>{
   const titles=['[필수예제] [가우스] 4-5 Invented A','[유형다지기] 4-4 Invented B','[대단원총괄평가] [가우스] 4 Invented C','[필수예제] [가우스] 5-1 Invented D','[필수예제] [가우스] 4-50 Invented E','Untitled Section'];
   const rows=()=>ok({noteResultList:titles.map((t,i)=>({cls_no:1,apply_date:'12-01',p_no:300+i,name:'S',testing_name:t,testing_no:400+i,pri_no:Number(KEY)}))});
   const run=(input:Record<string,unknown>)=>readTextbookResults(harness({...studentHandlers(),getWrongAnswerNoteResult:rows,
+    getStudyResultMultiTestingMultiUser:(p)=>{
+      const list=JSON.parse(p.condition!).user_list[0].testing_list as {testing_no:number}[];
+      return ok({print_list:list.map(t=>({pri_no:Number(KEY),examset_title:titles[t.testing_no-400],score:90,exam_list:[{exam_no:1,scoring_result:'O',difficulty:'4'}]}))});
+    },
     getStudyResultSingleTestingSingleUser:()=>ok({print_list:[{pri_no:Number(KEY),score:90,exam_list:[{exam_no:1,scoring_result:'O',difficulty:'4'}]}]})}).ctx,{studentKey:KEY,courseKey:'502',bookNo:'2558',...input}) as Promise<any>;
   test('title_parser_reads_the_elementary_and_middle_gauss_patterns',()=>{
     expect(parseSectionTitle('[필수예제] [가우스] 4-5 Invented')).toEqual({sectionKind:'필수예제',unit:'4',subunit:'5',unitCode:'4-5'});
@@ -445,5 +464,83 @@ describe('U7b E: numeric difficulty of academy_item_info_get',()=>{
     const r:any=await readItemInfo(harness({},{items:{lectureList:async()=>({result:'OK',rows})}}).ctx,{labels:['11','12']});
     expect(r.answers.map((a:any)=>a.difficulty)).toEqual([3,5]);
     expect(r.answers.every((a:any)=>typeof a.difficulty==='number'&&typeof a.playSeconds==='number')).toBe(true);
+  });
+});
+
+describe('v3 governance & batch O/X (DR-R7, DR-R9, SH-R9)',()=>{
+  test('student_get_supports_colleague_teacherKey_branchWide_and_includeReserved',async()=>{
+    let lastRosterParams:Record<string,string>={};
+    let lastReservedParams:Record<string,string>={};
+    const h=harness({
+      GetTodayClassStudentList:()=>ok({total_today_student_list:[]}),
+      getStudentList:(p)=>{lastRosterParams=p;return ok({student_list:[{user_key:77001,user_name:'S1'}]});},
+      GetReservedStudentList:(p)=>{lastReservedParams=p;return ok({reserved_student_list:[{student_pri_no:77001,student_name:'S1'}]});},
+    });
+    const r:any=await readStudentGet(h.ctx,{teacherKey:'99002',branchWide:true,includeReserved:true});
+    expect(r.status).toBe('ok');
+    expect(lastRosterParams).toMatchObject({pri_no:'99002',search_type:'1'});
+    expect(lastReservedParams).toMatchObject({tutor_pri_no:'99002'});
+    expect(r.teacherKey).toBe('99002');
+    expect(r.branchWide).toBe(true);
+    expect(r.reservedStudents).toHaveLength(1);
+    const bad:any=await readStudentGet(h.ctx,{teacherKey:'abc'});
+    expect(bad).toMatchObject({status:'refused',causeClass:'invalid_input',reasonCode:'teacher_key_invalid'});
+  });
+
+  test('batch_ox_chunks_normalizes_titles_falls_back_on_mismatch_and_propagates_auth_error',async()=>{
+    const {MAX_BATCH_SECTIONS,normalizeBatchTitle}=await import('../src/entity-read-tools.ts');
+    expect(MAX_BATCH_SECTIONS).toBe(10);
+    expect(normalizeBatchTitle('  [필수예제]   4-1  ')).toBe('[필수예제] 4-1');
+    // Fallback on count mismatch
+    let singles=0;
+    const hMismatch=harness({
+      ...studentHandlers(),
+      getWrongAnswerNoteResult:()=>ok({noteResultList:[
+        {cls_no:1,apply_date:'12-01',p_no:301,name:'S',testing_name:'Sec A',testing_no:401,pri_no:Number(KEY)},
+        {cls_no:1,apply_date:'12-02',p_no:302,name:'S',testing_name:'Sec B',testing_no:402,pri_no:Number(KEY)},
+      ]}),
+      getStudyResultMultiTestingMultiUser:()=>ok({print_list:[{pri_no:Number(KEY),examset_title:'Sec A',score:80,exam_list:[]}]}),
+      getStudyResultSingleTestingSingleUser:()=>{singles++;return ok({print_list:[{pri_no:Number(KEY),score:80,exam_list:[{exam_no:1,scoring_result:'O'}]}]});},
+    });
+    const rMismatch:any=await readTextbookResults(hMismatch.ctx,{studentKey:KEY,courseKey:'502',bookNo:'2558'});
+    expect(rMismatch.status).toBe('ok');
+    expect(singles).toBe(2);
+    expect(rMismatch.coverage.omissions).toContain('batch_ox_fallback:count_mismatch:chunk_0');
+    // Auth error propagates without fallback
+    let authSingles=0;
+    const hAuth=harness({
+      ...studentHandlers(),
+      getWrongAnswerNoteResult:()=>ok({noteResultList:[
+        {cls_no:1,apply_date:'12-01',p_no:301,name:'S',testing_name:'Sec A',testing_no:401,pri_no:Number(KEY)},
+        {cls_no:1,apply_date:'12-02',p_no:302,name:'S',testing_name:'Sec B',testing_no:402,pri_no:Number(KEY)},
+      ]}),
+      getStudyResultMultiTestingMultiUser:()=>{throw Error('authentication_required');},
+      getStudyResultSingleTestingSingleUser:()=>{authSingles++;return ok({print_list:[]});},
+    });
+    const rAuth:any=await readTextbookResults(hAuth.ctx,{studentKey:KEY,courseKey:'502',bookNo:'2558'});
+    expect(rAuth).toMatchObject({causeClass:'system_error',reasonCode:'authentication_required'});
+    expect(authSingles).toBe(0);
+  });
+
+  test('assessment_results_unifies_ass_no_1005_colleague_teacherKey_and_includeAnswers',async()=>{
+    let examParams:Record<string,string>={};
+    let answerCalled=false;
+    const h=harness({
+      ...studentHandlers(),
+      getStudentExamResult:(p)=>{examParams=p;return ok({exam_result_list:[{ass_no:1005,p_no:301,pri_no:Number(KEY),testing_no:401,testing_name:'4-1 DT',apply_date:'2026-11-20',score:90}]});},
+      appTestingList:()=>ok({data:{testing_list:[]}}),
+      actTestingSearchList:()=>ok({testing_result_list:[]}),
+      actTestingResultDetail:()=>ok({detail:[]}),
+      appTestingAnswerInfo:(p)=>{answerCalled=true;expect(p).toMatchObject({pri_no:KEY,p_no:'301',testing_no:'401'});return ok({answer_list:[{exam_no:1,user_answer:'3',correct_answer:'3'}]});},
+    });
+    const r:any=await readAssessmentResults(h.ctx,{studentKey:KEY,testType:'dailytest',teacherKey:'99002',testingNo:'401',paperNo:'301',includeAnswers:true});
+    expect(r.status).toBe('ok');
+    expect(examParams).toMatchObject({teacher_pri_no:'99002',ass_no_list:'1005'});
+    expect(answerCalled).toBe(true);
+    expect(r.answerInfo).toBeDefined();
+    // includeAnswers without testingNo/paperNo omits instead of refusing
+    const rOmit:any=await readAssessmentResults(h.ctx,{studentKey:KEY,testType:'dailytest',includeAnswers:true});
+    expect(rOmit.status).toBe('ok');
+    expect(rOmit.coverage.omissions).toContain('answerInfo requires student, testingNo and paperNo');
   });
 });

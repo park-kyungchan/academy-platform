@@ -574,6 +574,31 @@
     "httpStatus": 200,
     "contentType": "text/x-json"
    }
+  },
+  {
+   "servlet": "/servlet/controller.first.RegAppCommandServlet",
+   "via": null,
+   "nameParam": "reqCmd",
+   "name": "appTestingAnswerInfo",
+   "method": "POST",
+   "contentType": "text/x-json",
+   "params": [
+    "pri_no",
+    "p_no",
+    "testing_no"
+   ],
+   "studentKeyParams": [
+    "pri_no"
+   ],
+   "teacherKeyParams": [],
+   "collegeKeyParams": [],
+   "studentKeyField": null,
+   "caller": "com.otwoline.ganga 7.7 (Gang-A_WIFI.apk, sha256 ffc8850b), jadx sources/com/otwoline/ganga/exam/StudentTestResultActivity.java (appTestingAnswerInfo read-only answer sheet view); verified live 2026-12-06 (docs/academy-mcp/v3-governance-probe.md:26)",
+   "confirmed": {
+    "reportAt": "2026-12-06T06:55:00Z",
+    "httpStatus": 200,
+    "contentType": "text/x-json"
+   }
   }
  ]
 }
