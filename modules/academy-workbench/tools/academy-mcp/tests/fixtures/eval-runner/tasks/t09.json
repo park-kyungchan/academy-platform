@@ -14,19 +14,7 @@
    }
   }
  ],
- "edu": [
-  [
-   "lesson",
-   "day",
-   "2040-01-05"
-  ],
-  [
-   "lesson",
-   "record",
-   "2040-01-05",
-   "Invented Student"
-  ]
- ],
+ "edu": [],
  "check": [
   "/bin/sh",
   "-c",

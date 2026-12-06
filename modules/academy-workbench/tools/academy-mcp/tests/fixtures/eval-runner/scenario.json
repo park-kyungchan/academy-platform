@@ -158,7 +158,7 @@
   "turns": [
    [
     {
-     "bash": "for n in ap edu edu-academy-memory; do command -v \"$n\"; done"
+     "bash": "for n in ap edu-academy-memory academy-gdrive-upload; do command -v \"$n\"; done"
     },
     {
      "bash": "ap request --topic invented"
@@ -171,18 +171,6 @@
     },
     {
      "bash": "ap status --brief"
-    },
-    {
-     "bash": "edu lesson day 2040-01-05"
-    },
-    {
-     "bash": "edu lesson record 2040-01-05 'Invented Student'"
-    },
-    {
-     "bash": "edu lesson day 2040-01-09"
-    },
-    {
-     "bash": "edu lesson day 2040-01-05 --refresh"
     },
     {
      "bash": "edu-academy-memory brief invented-slug"
