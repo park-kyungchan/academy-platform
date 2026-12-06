@@ -20,7 +20,7 @@ export async function readPinnedLocalBytes(path:string,expectedSha256:string) {
   const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try {
     const before=await file.stat({bigint:true});
-    if(!before.isFile()||before.size>4n*1024n*1024n)throw Error('label_snapshot_file_invalid');
+    if(!before.isFile()||before.size>8n*1024n*1024n)throw Error('label_snapshot_file_invalid');
     // Bounded descriptor read, even if another owner grows the file after fstat.
     const bytes=Buffer.alloc(Number(before.size)+1),{bytesRead}=await file.read(bytes,0,bytes.length,0);
     const after=await file.stat({bigint:true});

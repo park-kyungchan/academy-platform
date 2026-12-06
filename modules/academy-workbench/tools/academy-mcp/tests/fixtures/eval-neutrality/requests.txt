@@ -4,7 +4,6 @@ dailyrecord academy_assessment_results_get {"studentKey":"77001","startDate":"20
 dailyrecord academy_paper_get {"paperCode":"#23"}
 dailyrecord academy_item_info_get {"labels":["101"],"studentName":"Invented Student"}
 dailyrecord academy_textbook_catalog_get {"query":"가우스","schoolLevel":"middle"}
-dailyrecord academy_textbook_catalog_get {"book":"가우스 5-1-2","unit":"6"}
 dailyrecord academy_prestudy_get {"studentName":"Invented Student","status":"waiting"}
 dailyrecord academy_prestudy_get {"studentName":"Invented Student","analysisKey":"5002"}
 dailyrecord academy_dailyrecord_get {"studentName":"Invented Student","date":"2040-01-16"}
