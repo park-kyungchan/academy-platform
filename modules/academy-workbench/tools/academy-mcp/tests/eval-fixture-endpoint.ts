@@ -42,6 +42,7 @@ const lmsRoutes:Record<string,string|null>={
  academy_cism_weekly_review:servlet+'cct.common.CourseCommonServlet?reqCmd=CismChartMain',
  academy_cism_weekly_save:servlet+'cct.common.CourseCommonServlet?reqCmd=SetCismContentData',
  academy_attendance_get:servlet+'cct.tutor.AttendanceServlet?p_process=Main',
+ academy_alimtalk_get:servlet+'appui.alimtalk.AlimtalkServlet?p_process=AlimtalkList',
  academy_clinic_paper_save:servlet+'common.TestpageSelectServlet?p_process=SaveMunhang',
  academy_exam_paper_save:servlet+'tutor.fa.TestPageRegServlet?p_process=Save',
 };

@@ -1118,13 +1118,13 @@ export const CLINIC_READ_ROUTES: readonly {id: string; path: string; param: 'p_p
 export const TESTPAGE_SELECT_EX_PATH = '/servlet/controller.common.TestpageSelectExServlet';
 const TESTPAGE_ALWAYS_READ = ['getWrongAnswerNoteResult', 'getTestExamList'] as const;
 const TESTPAGE_CONDITION_OPERATIONS = ['getStudyResultSingleTestingSingleUser', 'getStudyResultSingleTestingMultiUser', 'getStudyResultMultiTestingMultiUser'] as const;
-const TESTPAGE_CREATE_FLAGS = ['incorrect', 'similar', 'advance'] as const;
+const TESTPAGE_CREATE_FLAGS = ['incorrect', 'similar', 'advance', 'report'] as const;
 
 /**
  * The class of one POST of `TestpageSelectExServlet` (specs/academy-mcp/gated-writes.md "Request classes").
  * The score view and the paper-creation request share an operation name and differ in the `create` flags of
  * the `condition` form member: the request is `read` only when `condition` parses to a JSON object and none
- * of `incorrect.create`, `similar.create`, `advance.create` equals 1; any such flag equal to 1, or an absent
+ * of `incorrect.create`, `similar.create`, `advance.create`, `report.create` equals 1; any such flag equal to 1, or an absent
  * or malformed `condition`, is `write`. `getWrongAnswerNoteResult` and `getTestExamList` are always `read`;
  * an operation this function does not name is `write`. `body` is the form body as a string or a
  * URLSearchParams.
@@ -1228,7 +1228,7 @@ export interface DirectReadServletCommand {
 }
 
 export const DIRECT_READ_SERVLET_COMMANDS: readonly DirectReadServletCommand[] = [
-  // first.RegAppCommandServlet (9 verified read commands)
+  // first.RegAppCommandServlet (10 verified read commands)
   {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'getStudentList', method: 'POST', responseFormat: 'JSON', reason: 'Teacher student roster (direct RegAppCommandServlet; read)'},
   {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'getStudentExamResult', method: 'POST', responseFormat: 'JSON', reason: 'Student assessment score history across date range (direct RegAppCommandServlet; read)'},
   {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'actTestingSearchList', method: 'POST', responseFormat: 'JSON', reason: 'Teacher exam search list (direct RegAppCommandServlet; read)'},
@@ -1238,6 +1238,7 @@ export const DIRECT_READ_SERVLET_COMMANDS: readonly DirectReadServletCommand[] =
   {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'actTestTypeList', method: 'POST', responseFormat: 'JSON', reason: 'Assessment test type list by ass_no (direct RegAppCommandServlet; read)'},
   {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'actExamofScoreList', method: 'POST', responseFormat: 'JSON', reason: 'Per-question point weights by p_no (direct RegAppCommandServlet; read)'},
   {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'getCourseLastInfo', method: 'POST', responseFormat: 'JSON', reason: 'Last unit key for a student course (direct RegAppCommandServlet; read)'},
+  {path: REG_APP_COMMAND_PATH, nameParam: 'reqCmd', operation: 'appTestingAnswerInfo', method: 'POST', responseFormat: 'JSON', reason: 'Per-question student answer and official key info (direct RegAppCommandServlet; read)'},
   // coursemanage.CourseDManageServlet (10 verified read commands)
   {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetTodayClassStudentList', method: 'POST', responseFormat: 'JSON', reason: 'Teacher today class student queue (direct CourseDManageServlet; read)'},
   {path: COURSE_D_MANAGE_PATH, nameParam: 'reqCmd', operation: 'GetMyCourseList', method: 'POST', responseFormat: 'JSON', reason: 'Student active/completed courses and teacher list (direct CourseDManageServlet; read)'},

@@ -1073,11 +1073,11 @@ describe('exam writes: the answer parsers',()=>{
 describe('exam writes: the surface and the skills',()=>{
   const surface=JSON.parse(readFileSync(resolve(root,'release/surface.json'),'utf8')) as {tools:{name:string;title:string;description:string;inputSchema:any}[]};
   const bytes=(v:unknown)=>Buffer.byteLength(JSON.stringify(v),'utf8');
-  test('exam_writes_the_surface_holds_the_two_tools_within_22_tools_and_30000_bytes',()=>{
+  test('exam_writes_the_surface_holds_the_two_tools_within_23_tools_and_30000_bytes',()=>{
     const names=surface.tools.map(t=>t.name);
     expect(names).toContain('academy_exam_paper_review');
     expect(names).toContain('academy_exam_paper_save');
-    expect(surface.tools.length).toBe(22);
+    expect(surface.tools.length).toBe(23);
     expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
     const review=surface.tools.find(t=>t.name==='academy_exam_paper_review')!;
     const save=surface.tools.find(t=>t.name==='academy_exam_paper_save')!;

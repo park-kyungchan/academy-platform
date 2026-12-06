@@ -931,9 +931,9 @@ test('direct_reads_dr3_act_testing_search_list_uses_teacher_key',async()=>{
 
 test('direct_reads_dr4_confirmed_entries_loaded',()=>{
  expect(committed.schemaVersion).toBe('academy.direct-reads-allowlist/2');
- expect(entries.length).toBe(24);
+ expect(entries.length).toBe(25);
  for(const name of ['actTestTypeList','actExamofScoreList','getCourseLastInfo','GetReservedStudentList','getGradeInfo',
-  'getWrongAnswerNoteResult','getTestExamList','getTestOption','getCourseBookReport']){
+  'getWrongAnswerNoteResult','getTestExamList','getTestOption','getCourseBookReport','appTestingAnswerInfo']){
   const e=entries.find(x=>x.name===name);
   expect(e).toBeDefined();
   expect(e!.confirmed).not.toBeNull();

@@ -101,17 +101,17 @@ async function direct(ctx:EntityReadContext,servletPath:string,nameParam:'reqCmd
   if(typeof result!=='string'||!okValues.includes(result))fail('parser_drift','direct_result_not_ok',[name],'Report the drift; the server answered a non-OK result.');
   return answer;
 }
-const rosterOf=async(ctx:EntityReadContext)=>arr((await direct(ctx,REG_APP_COMMAND_PATH,'reqCmd','getStudentList',{pri_no:ctx.principal.teacherKey,clg_no:ctx.principal.collegeKey,search_type:'0'})).student_list);
+const rosterOf=async(ctx:EntityReadContext,opts:{teacherKey?:string;branchWide?:boolean}={})=>arr((await direct(ctx,REG_APP_COMMAND_PATH,'reqCmd','getStudentList',{pri_no:opts.teacherKey??ctx.principal.teacherKey,clg_no:ctx.principal.collegeKey,search_type:opts.branchWide?'1':'0'})).student_list);
 
 // ---- student resolution (SH-R1, F01: no roster pre-gate) ---------------------------------------------
 
 export interface StudentSelector {studentKey?:string;studentName?:string}
 export interface ResolvedStudent {studentKey:string;studentName:string|null;onRoster:boolean;source:'roster'|'name_search'|'explicit_key'}
-export async function resolveStudent(ctx:EntityReadContext,input:StudentSelector):Promise<ResolvedStudent>{
+export async function resolveStudent(ctx:EntityReadContext,input:StudentSelector,rosterOpts:{teacherKey?:string;branchWide?:boolean}={}):Promise<ResolvedStudent>{
   const {studentKey,studentName}=input;
   if(studentKey===undefined&&(studentName===undefined||studentName===''))fail('invalid_input','student_selector_required',['studentKey','studentName'],'Pass studentKey, studentName or both.');
   if(studentKey!==undefined&&!KEY.test(studentKey))fail('invalid_input','student_key_invalid',['studentKey'],'studentKey is a decimal LMS key.');
-  const roster=await rosterOf(ctx);
+  const roster=await rosterOf(ctx,rosterOpts);
   const byKey=studentKey===undefined?undefined:roster.find(r=>keyStr(r.user_key)===studentKey);
   if(studentKey!==undefined){
     const name=typeof byKey?.user_name==='string'?byKey.user_name:null;
@@ -129,22 +129,31 @@ export async function resolveStudent(ctx:EntityReadContext,input:StudentSelector
 
 // ---- academy_student_get ------------------------------------------------------------------------------
 
-export interface StudentGetInput extends StudentSelector {courseKey?:string;includeUnits?:boolean}
+export interface StudentGetInput extends StudentSelector {courseKey?:string;includeUnits?:boolean;teacherKey?:string;branchWide?:boolean;includeReserved?:boolean}
 const COURSE_MAP={course_key:'courseKey',user_course_key:'userCourseKey',course_name:'courseName',course_status:'courseStatus',teacher_pri_no:'teacherKey',teacher_name:'teacherName',grade_no:'gradeNo',regist_datetime:'registDatetime',last_sunit_key:'lastUnitKey'};
 const MAX_UNIT_COURSES=8;
 export function readStudentGet(ctx:EntityReadContext,input:StudentGetInput){
-  const checked=['RegAppCommandServlet.getStudentList','ObjectSelectServlet.getStudentList','GetTodayClassStudentList','GetMyCourseList','getUserWorkBookList','GetStudentClassStatusList','GetMyCourseUnitList'];
+  const checked=['RegAppCommandServlet.getStudentList','ObjectSelectServlet.getStudentList','GetTodayClassStudentList','GetReservedStudentList','GetMyCourseList','getUserWorkBookList','GetStudentClassStatusList','GetMyCourseUnitList'];
   return guarded(checked,async()=>{
     if(input.courseKey!==undefined&&!KEY.test(input.courseKey))fail('invalid_input','course_key_invalid',['courseKey'],'courseKey is a decimal LMS key.');
+    if(input.teacherKey!==undefined&&!KEY.test(input.teacherKey))fail('invalid_input','teacher_key_invalid',['teacherKey'],'teacherKey is a decimal LMS key.');
+    const targetTeacher=input.teacherKey??ctx.principal.teacherKey;
+    const branchWide=input.branchWide===true;
+    const includeReserved=input.includeReserved===true;
     const today:Row[]=await (async()=>{
-      const answer=await direct(ctx,COURSE_D_MANAGE_PATH,'reqCmd','GetTodayClassStudentList',{teacher_pri_no:ctx.principal.teacherKey,clg_no:ctx.principal.collegeKey,user_id:ctx.principal.teacherKey});
+      const answer=await direct(ctx,COURSE_D_MANAGE_PATH,'reqCmd','GetTodayClassStudentList',{teacher_pri_no:targetTeacher,clg_no:ctx.principal.collegeKey,user_id:targetTeacher});
       return arr(answer.total_today_student_list).flatMap(g=>arr(g.today_class_student_list).map(s=>stripSensitive({...s,groupName:s.group_name})));
     })();
-    if(input.studentKey===undefined&&!input.studentName){
-      const roster=(await rosterOf(ctx)).map(r=>stripSensitive(r));
-      return {students:roster,totalCount:roster.length,todayClass:today,observedAt:observedAt(ctx),coverage:coverageNotice('teacher roster and today class queue')};
+    let reservedStudents:Row[]|undefined;
+    if(includeReserved){
+      const reservedAnswer=await direct(ctx,COURSE_D_MANAGE_PATH,'reqCmd','GetReservedStudentList',{tutor_pri_no:targetTeacher});
+      reservedStudents=arr(reservedAnswer.reserved_student_list??reservedAnswer.student_list??rec(reservedAnswer.data).reserved_student_list).map(r=>stripSensitive(r));
     }
-    const student=await resolveStudent(ctx,input);
+    if(input.studentKey===undefined&&!input.studentName){
+      const roster=(await rosterOf(ctx,{teacherKey:targetTeacher,branchWide})).map(r=>stripSensitive(r));
+      return {students:roster,totalCount:roster.length,teacherKey:targetTeacher,branchWide,todayClass:today,...(reservedStudents!==undefined?{reservedStudents}:{}),observedAt:observedAt(ctx),coverage:coverageNotice(branchWide?'branch-wide roster and today class queue':'teacher roster and today class queue')};
+    }
+    const student=await resolveStudent(ctx,input,{teacherKey:targetTeacher,branchWide});
     const sk=student.studentKey,clg=ctx.principal.collegeKey;
     const courseAnswer=rec((await direct(ctx,COURSE_D_MANAGE_PATH,'reqCmd','GetMyCourseList',{student_pri_no:sk,clg_no:clg})).data);
     const teachers:Row[]=arr(courseAnswer.teacher_list).map(t=>({...mapRow(t,{teacher_pri_no:'teacherKey',teacher_name:'teacherName'}),isLoggedInTeacher:keyStr(t.teacher_pri_no)===ctx.principal.teacherKey}));
@@ -166,7 +175,7 @@ export function readStudentGet(ctx:EntityReadContext,input:StudentGetInput){
         courseUnits.push(stripSensitive({courseKey:ck,userCourseKey:uck,reservedStatus:units.reserved_status,reservedSeq:units.reserved_seq,userSunitList:rec(units.data).user_sunit_list??[],userStepList:rec(units.data).user_step_list??[],lastUnitKey:last.last_sunit_key}));
       }
     }
-    return {student,teachers,priorTeachers:teachers.filter(t=>!t.isLoggedInTeacher),courses,workbooks,classStatus,...(courseUnits?{courseUnits}:{}),todayClass:today.filter(s=>keyStr(s.student_pri_no)===sk),observedAt:observedAt(ctx),
+    return {student,teachers,priorTeachers:teachers.filter(t=>!t.isLoggedInTeacher),courses,workbooks,classStatus,...(courseUnits?{courseUnits}:{}),todayClass:today.filter(s=>keyStr(s.student_pri_no)===sk),...(reservedStudents!==undefined?{reservedStudents:reservedStudents.filter(s=>[s.student_pri_no,s.pri_no,s.user_key].some(v=>keyStr(v)===sk))}:{}),observedAt:observedAt(ctx),
       coverage:coverageNotice('student enrollment, books and class status (active and completed courses)',omitted)};
   });
 }
@@ -177,6 +186,8 @@ export interface TextbookResultsInput extends StudentSelector {bookLabel?:string
 /** Sections read in detail when no filter narrows the list (one `getStudyResultSingleTestingSingleUser` each); a filtered call reads every match up to `MAX_FILTERED_SECTION_DETAILS`. A cut is always named in `coverage.omissions`. */
 export const MAX_SECTION_DETAILS=20;
 export const MAX_FILTERED_SECTION_DETAILS=64;
+export const MAX_BATCH_SECTIONS=10;
+export const normalizeBatchTitle=(title:unknown):string=>typeof title==='string'?title.trim().replace(/\s+/g,' '):'';
 
 /** `[sectionKind] ([가우스] )?<대단원>(-<소단원>)? <title>` of a textbook section title (measured: `[필수예제] [가우스] 4-5 ...`, `[유형다지기] 4-4 ...`, `[대단원총괄평가] [가우스] 4 ...`). */
 const SECTION_TITLE=/^\s*\[([^\]]+)\]\s*(?:\[[^\]]+\]\s*)?([0-9]{1,3})(?:-([0-9]{1,3}))?(?=\s|$)/;
@@ -220,7 +231,7 @@ export function classifyScoring(items:readonly Record<string,unknown>[]){
 }
 
 export function readTextbookResults(ctx:EntityReadContext,input:TextbookResultsInput){
-  const checked=['GetMyCourseList','getTextBookProgress','getUserWorkBookList','TestpageSelectExServlet.getWrongAnswerNoteResult','getStudyResultSingleTestingSingleUser'];
+  const checked=['GetMyCourseList','getTextBookProgress','getUserWorkBookList','TestpageSelectExServlet.getWrongAnswerNoteResult','getStudyResultMultiTestingMultiUser','getStudyResultSingleTestingSingleUser'];
   return guarded(checked,async()=>{
     const student=await resolveStudent(ctx,input);
     const sk=student.studentKey;
@@ -277,17 +288,67 @@ export function readTextbookResults(ctx:EntityReadContext,input:TextbookResultsI
       if(before!==rows.length&&rows.length===0)omitted.push('no section matches unitCode/sectionKind');
     }
     const limit=filtered?MAX_FILTERED_SECTION_DETAILS:MAX_SECTION_DETAILS;
-    const sections:Record<string,unknown>[]=[];
+    const sections:Record<string,unknown>[]=new Array(rows.length);
+    const eligible:{index:number;row:Row;testingNo:string;base:Record<string,unknown>}[]=[];
     for(const [index,row] of rows.entries()){
       const testingNo=keyStr(row.testing_no);
       const parsed=parseSectionTitle(row.testing_name);
       const base={sourceTitle:row.testing_name,testingNo:row.testing_no,paperNo:row.p_no,applyDate:row.apply_date,clsNo:row.cls_no,name:row.name,sectionKind:parsed?.sectionKind??null,unitCode:parsed?.unitCode??null,row};
-      if(!testingNo||index>=limit){if(testingNo)omitted.push(`score detail of section ${String(row.testing_no)} (beyond the first ${limit} ${filtered?'matching':'unfiltered'} sections; narrow with sourceTitles, unitCode or sectionKind)`);sections.push(base);continue;}
-      const view=clinicReadbackFields({studentKey:sk,testingNo});
-      const detail=rec(await direct(ctx,TESTPAGE_SELECT_EX_PATH,'p_process','getStudyResultSingleTestingSingleUser',{condition:view.condition!}));
-      const print=arr(detail.print_list)[0];
+      if(!testingNo||index>=limit){if(testingNo)omitted.push(`score detail of section ${String(row.testing_no)} (beyond the first ${limit} ${filtered?'matching':'unfiltered'} sections; narrow with sourceTitles, unitCode or sectionKind)`);sections[index]=base;continue;}
+      eligible.push({index,row,testingNo,base});
+    }
+    const isAuthOrWriteError=(error:unknown):boolean=>{
+      const message=error instanceof Error?error.message:'';
+      const name=error instanceof Error?error.constructor.name:'';
+      return name==='StaleSessionError'||message==='authentication_required'||/^direct_(stale_session|http_auth_failure|session_result_code)$/.test(message)||message==='write_forbidden_direct_read'||message==='direct_mobile_redirect_forbidden';
+    };
+    const buildSection=(base:Record<string,unknown>,print:Row|undefined)=>{
       const items=arr(print?.exam_list).map(e=>numericDifficulty(mapRow(e,{exam_no:'ordinal',scoring_result:'scoring',pat_name:'patName',lecture_key:'lectureKey',outer_lecture_key:'outerLectureKey',difficulty:'difficulty'})));
-      sections.push({...base,score:print?.score,items,...classifyScoring(items),printMeta:print?Object.fromEntries(Object.entries(stripSensitive(print)).filter(([k])=>k!=='exam_list')):undefined});
+      return {...base,score:print?.score,items,...classifyScoring(items),printMeta:print?Object.fromEntries(Object.entries(stripSensitive(print)).filter(([k])=>k!=='exam_list')):undefined};
+    };
+    const readSingle=async(entry:{index:number;testingNo:string;base:Record<string,unknown>})=>{
+      const view=clinicReadbackFields({studentKey:sk,testingNo:entry.testingNo});
+      const detail=rec(await direct(ctx,TESTPAGE_SELECT_EX_PATH,'p_process','getStudyResultSingleTestingSingleUser',{condition:view.condition!}));
+      sections[entry.index]=buildSection(entry.base,arr(detail.print_list)[0]);
+    };
+    for(let chunkIndex=0;chunkIndex*MAX_BATCH_SECTIONS<eligible.length;chunkIndex++){
+      const chunk=eligible.slice(chunkIndex*MAX_BATCH_SECTIONS,(chunkIndex+1)*MAX_BATCH_SECTIONS);
+      if(chunk.length===1){await readSingle(chunk[0]!);continue;}
+      const titles=chunk.map(e=>normalizeBatchTitle(e.row.testing_name));
+      if(titles.some(t=>!t)||new Set(titles).size!==chunk.length){
+        omitted.push(`batch_ox_fallback:duplicate_or_missing_title:chunk_${chunkIndex}`);
+        for(const entry of chunk)await readSingle(entry);
+        continue;
+      }
+      let fallbackReason:string|null=null;
+      try{
+        const condition=JSON.stringify({score:{create:1},incorrect:{create:0},similar:{create:0},advance:{create:0},report:{create:0},user_list:[{pri_no:Number(sk),student_name:'',testing_list:chunk.map(e=>({testing_no:Number(e.testingNo)}))}]});
+        const detail=rec(await direct(ctx,TESTPAGE_SELECT_EX_PATH,'p_process','getStudyResultMultiTestingMultiUser',{condition}));
+        const prints=arr(detail.print_list);
+        if(prints.length!==chunk.length)fallbackReason='count_mismatch';
+        else{
+          const byTitle=new Map<string,Row>();
+          for(const p of prints){
+            if(p.pri_no!==undefined&&keyStr(p.pri_no)!==sk){fallbackReason='student_mismatch';break;}
+            const pt=normalizeBatchTitle(p.examset_title);
+            if(!pt||byTitle.has(pt)){fallbackReason='title_mismatch';break;}
+            byTitle.set(pt,p);
+          }
+          if(!fallbackReason){
+            if(titles.some(t=>!byTitle.has(t)))fallbackReason='title_mismatch';
+            else{
+              for(let i=0;i<chunk.length;i++)sections[chunk[i]!.index]=buildSection(chunk[i]!.base,byTitle.get(titles[i]!));
+            }
+          }
+        }
+      }catch(error){
+        if(isAuthOrWriteError(error))throw error;
+        fallbackReason='batch_error';
+      }
+      if(fallbackReason){
+        omitted.push(`batch_ox_fallback:${fallbackReason}:chunk_${chunkIndex}`);
+        for(const entry of chunk)await readSingle(entry);
+      }
     }
     if(rows.length===0&&!omitted.length)omitted.push('no wrong-note rows for this course/book/student');
     return {student,selectedBook:{courseKey,bookNo,bookLabel,bindingSource},books:{courses,workbooks},wrongNoteRows:rows,sections,observedAt:observedAt(ctx),
@@ -304,23 +365,25 @@ export const ASS_NO_BY_TYPE:Readonly<Record<'da'|'fa'|'na',string>>={da:'1000',f
 /** A DailyTest row of `appTestingList`: not a DA, FA or NA row (`ass_no` 1000, 1001, 1002) and an `ass_name` that names a daily test (`DailyTest`/`Daily Test`/`daily`, whole-word `DT`, or 데일리). */
 const DAILYTEST_NAME=/(?<![A-Za-z])(?:daily(?:[\s_-]*test)?|dt)(?![A-Za-z])|데일리/i;
 export function isDailyTestRow(row:Record<string,unknown>):boolean{
-  return !Object.values(ASS_NO_BY_TYPE).includes(String(row.assNo))&&DAILYTEST_NAME.test(String(row.assName??''));
+  return String(row.assNo)==='1005'||(!Object.values(ASS_NO_BY_TYPE).includes(String(row.assNo))&&DAILYTEST_NAME.test(String(row.assName??'')));
 }
-export interface AssessmentResultsInput extends StudentSelector {startDate?:string;endDate?:string;testType?:AssessmentTestType;sortDate?:string;testingNo?:string;paperNo?:string;unitCode?:string}
+export interface AssessmentResultsInput extends StudentSelector {startDate?:string;endDate?:string;testType?:AssessmentTestType;sortDate?:string;testingNo?:string;paperNo?:string;unitCode?:string;teacherKey?:string;includeAnswers?:boolean}
 const EXAM_MAP={ass_no:'assNo',p_no:'paperNo',testing_no:'testingNo',testing_name:'testingName',apply_date:'applyDate',score:'score',exam_play_type:'examPlayType',pri_no:'studentKey'};
 const APP_MAP={date:'applyDate',teacher_name:'teacherName',cls_name:'className',subject_name:'subjectName',ass_no:'assNo',ass_name:'assName',grade_no:'gradeNo',score:'score',questions:'questions',o_questions:'oQuestions',s_questions:'sQuestions',apply_flg:'applyFlg',exam_play_type:'examPlayType',p_no:'paperNo',testing_no:'testingNo',testing_name:'testingName'};
 export function readAssessmentResults(ctx:EntityReadContext,input:AssessmentResultsInput){
-  const checked=['getStudentExamResult','appTestingList','actTestingSearchList','actTestingResultDetail','DiagnostManageServlet.TestResultList'];
+  const checked=['getStudentExamResult','appTestingList','actTestingSearchList','actTestingResultDetail','appTestingAnswerInfo','DiagnostManageServlet.TestResultList'];
   return guarded(checked,async()=>{
     const testType=input.testType??'all';
     if(!(ASSESSMENT_TEST_TYPES as readonly string[]).includes(testType))fail('invalid_input','test_type_invalid',['testType'],`testType is one of ${ASSESSMENT_TEST_TYPES.join(', ')}.`);
+    if(input.teacherKey!==undefined&&!KEY.test(input.teacherKey))fail('invalid_input','teacher_key_invalid',['teacherKey'],'teacherKey is a decimal LMS key.');
+    const targetTeacher=input.teacherKey??ctx.principal.teacherKey;
     const endDate=dateOf(ctx,input.endDate,'today');
     const startDate=dateOf(ctx,input.startDate,addDays(endDate,-90));
     if(startDate>endDate)fail('invalid_input','date_range_inverted',['startDate','endDate'],'startDate must not be after endDate.');
     const omitted:string[]=[];
     let newDiag:Record<string,unknown>[]|undefined;
     const hasStudent=input.studentKey!==undefined||!!input.studentName;
-    const student=hasStudent?await resolveStudent(ctx,input):undefined;
+    const student=hasStudent?await resolveStudent(ctx,input,{teacherKey:targetTeacher}):undefined;
     if(testType==='new_diag'||(testType==='all'&&ctx.newDiag)){
       if(!ctx.newDiag){
         if(testType==='new_diag')fail('system_error','new_diag_reader_unavailable',['DiagnostManageServlet.TestResultList'],'The HTML-only new_diag reader is not wired in this runtime.');
@@ -343,11 +406,11 @@ export function readAssessmentResults(ctx:EntityReadContext,input:AssessmentResu
       merged.set(id,prev?{...prev,...Object.fromEntries(Object.entries(row).filter(([k,v])=>v!==undefined&&(k!=='score'||prev.score===undefined))),sources:[...(prev.sources as string[]),source]}:{...row,sources:[source]});
     };
     if(student){
-      const assList=testType==='da'||testType==='fa'||testType==='na'?ASS_NO_BY_TYPE[testType]:Object.values(ASS_NO_BY_TYPE).join(',');
-      const exam=await direct(ctx,REG_APP_COMMAND_PATH,'reqCmd','getStudentExamResult',{teacher_pri_no:ctx.principal.teacherKey,clg_no:ctx.principal.collegeKey,student_pri_no:student.studentKey,ass_no_list:assList,start_date:startDate,end_date:endDate});
+      const assList=testType==='da'||testType==='fa'||testType==='na'?ASS_NO_BY_TYPE[testType]:testType==='dailytest'?'1005':'1000,1001,1002,1005';
+      const exam=await direct(ctx,REG_APP_COMMAND_PATH,'reqCmd','getStudentExamResult',{teacher_pri_no:targetTeacher,clg_no:ctx.principal.collegeKey,student_pri_no:student.studentKey,ass_no_list:assList,start_date:startDate,end_date:endDate});
       for(const r of arr(exam.exam_result_list)){
         if(['da','fa','na'].includes(testType)&&String(r.ass_no)!==ASS_NO_BY_TYPE[testType as 'da'|'fa'|'na'])continue;
-        if(testType==='dailytest')continue;
+        if(testType==='dailytest'&&String(r.ass_no)!=='1005')continue;
         mergeRow(mapRow(r,EXAM_MAP),'getStudentExamResult');
       }
       const app=await direct(ctx,REG_APP_COMMAND_PATH,'reqCmd','appTestingList',{pri_no:student.studentKey,date:startDate});
@@ -369,7 +432,7 @@ export function readAssessmentResults(ctx:EntityReadContext,input:AssessmentResu
       if((claimed!==undefined&&claimed>arr(appData.testing_list).length)||appData.has_more===true||appData.hasMore===true||(typeof appData.next_page==='number'&&appData.next_page>0))
         omitted.push(`appTestingList answered ${arr(appData.testing_list).length} row(s) and says more exist (no paging argument is available); narrow startDate`);
     }else omitted.push('student-scoped results (no student given)');
-    const search=await direct(ctx,REG_APP_COMMAND_PATH,'reqCmd','actTestingSearchList',{pri_no:ctx.principal.teacherKey,clg_no:ctx.principal.collegeKey,ass_no:testType==='da'||testType==='fa'||testType==='na'?ASS_NO_BY_TYPE[testType]:'',test_type:'',grade_no:'',start_date:startDate,end_date:endDate,test_name:''});
+    const search=await direct(ctx,REG_APP_COMMAND_PATH,'reqCmd','actTestingSearchList',{pri_no:targetTeacher,clg_no:ctx.principal.collegeKey,ass_no:testType==='da'||testType==='fa'||testType==='na'?ASS_NO_BY_TYPE[testType]:testType==='dailytest'?'1005':'',test_type:'',grade_no:'',start_date:startDate,end_date:endDate,test_name:''});
     const teacherTestings=arr(search.testing_result_list).map(r=>mapRow(r,{p_no:'paperNo',testing_no:'testingNo',testing_name:'testingName',grade_name:'gradeName',hang_date:'hangDate',ass_no:'assNo',test_type:'testType',apply_member:'applyMember',total_member:'totalMember',marking_member:'markingMember',multiple_count:'multipleCount',subjective_count:'subjectiveCount',descriptive_count:'descriptiveCount'}));
     let results=[...merged.values()];
     if(input.unitCode!==undefined){
@@ -387,8 +450,14 @@ export function readAssessmentResults(ctx:EntityReadContext,input:AssessmentResu
       attemptDetail=stripSensitive(await direct(ctx,REG_APP_COMMAND_PATH,'reqCmd','actTestingResultDetail',{p_no:input.paperNo,testing_no:input.testingNo,multiple_count:multiple,subjective_count:subjective}));
       results=results.filter(r=>String(r.testingNo)===input.testingNo);
     }
+    let answerInfo:unknown;
+    if(input.includeAnswers===true){
+      if(student&&input.testingNo&&input.paperNo){
+        answerInfo=stripSensitive(await direct(ctx,REG_APP_COMMAND_PATH,'reqCmd','appTestingAnswerInfo',{pri_no:student.studentKey,p_no:input.paperNo,testing_no:input.testingNo}));
+      }else omitted.push('answerInfo requires student, testingNo and paperNo');
+    }
     results.sort((a,b)=>String(b.applyDate??'').localeCompare(String(a.applyDate??'')));
-    return {...(student?{student}:{}),period:{startDate,endDate},results,totalCount:results.length,teacherTestings,...(attemptDetail?{attemptDetail}:{}),...(newDiag?{newDiag}:{}),observedAt:observedAt(ctx),
+    return {...(student?{student}:{}),period:{startDate,endDate},results,totalCount:results.length,teacherTestings,...(attemptDetail?{attemptDetail}:{}),...(answerInfo!==undefined?{answerInfo}:{}),...(newDiag?{newDiag}:{}),observedAt:observedAt(ctx),
       coverage:coverageNotice(`assessment results ${startDate}..${endDate}, testType=${testType}`,omitted)};
   });
 }

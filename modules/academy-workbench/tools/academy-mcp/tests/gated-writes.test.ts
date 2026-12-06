@@ -79,6 +79,8 @@ describe('gated writes: pinned wire values and request classes',()=>{
       [single,form(single,flags()),'read'],['getStudyResultSingleTestingMultiUser',form('getStudyResultSingleTestingMultiUser',flags()),'read'],[multi,form(multi,flags()),'read'],
       [single,form(single,flags({incorrect:{create:1}})),'write'],[single,form(single,flags({similar:{create:1,mode:'divide',exam_cnt:2}})),'write'],
       [single,form(single,flags({advance:{create:1}})),'write'],[multi,form(multi,flags({incorrect:{create:1}})),'write'],
+      [single,form(single,flags({report:{create:1}})),'write'],[multi,form(multi,flags({report:{create:1}})),'write'],
+      [single,form(single,flags({report:null})),'write'],[single,form(single,flags({report:{create:'1'}})),'write'],
       // a body-less or malformed condition is write
       [single,form(single),'write'],[multi,form(multi),'write'],['getStudyResultSingleTestingMultiUser',form('getStudyResultSingleTestingMultiUser'),'write'],
       [single,form(single,'{not json'),'write'],[single,form(single,'[]'),'write'],[single,form(single,'"x"'),'write'],[single,form(single,'null'),'write'],
@@ -1150,7 +1152,7 @@ describe('gated writes: the tool surface, the exposure manifest and the lesson-d
     // printPdf (specs/academy-mcp/pc-paper-executor.md R16) is optional.
     expect(Object.keys(save.inputSchema.properties)).toEqual(['reviewToken','userApproved','change','printPdf']);
     expect(save.inputSchema.required).toEqual(['reviewToken','userApproved','change']);
-    expect(surface.tools).toHaveLength(22);
+    expect(surface.tools).toHaveLength(23);
     expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
     expect(surfaceOrder.slice(-4)).toEqual(['academy_clinic_paper_review','academy_clinic_paper_save','academy_exam_paper_review','academy_exam_paper_save']);
     expect(surfaceTools.map(t=>t.name)).toEqual(expect.arrayContaining(['academy_clinic_paper_review','academy_clinic_paper_save']));

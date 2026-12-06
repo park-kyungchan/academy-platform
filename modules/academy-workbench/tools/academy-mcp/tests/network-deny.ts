@@ -77,6 +77,7 @@ const routeRoles:Readonly<Record<string,Readonly<Record<string,LmsRequestRole>>>
  [servlet+'first.RegAppCommandServlet']:{
   getStudentList:'read',getStudentExamResult:'read',actTestingSearchList:'read',actTestingResultDetail:'read',
   appTestingList:'read',getUserWorkBookList:'read',actTestTypeList:'read',actExamofScoreList:'read',getCourseLastInfo:'read',
+  appTestingAnswerInfo:'read',
  },
  [servlet+'coursemanage.CourseDManageServlet']:{
   GetTodayClassStudentList:'read',GetMyCourseList:'read',GetStudentClassStatusList:'read',GetMyCourseUnitList:'read',
@@ -85,6 +86,7 @@ const routeRoles:Readonly<Record<string,Readonly<Record<string,LmsRequestRole>>>
  },
  [servlet+'tutor.etest.TestPoolServlet']:{SaveTestPool:'write',SaveLectureUseLog:'write'},
  [servlet+'tutor.na.TestPageRegServlet']:{NonePaper:'write'},
+ [servlet+'appui.alimtalk.AlimtalkServlet']:{AlimtalkList:'read'},
  '/common/etest_pool.jsp':{'':'write'},
 };
 /** The explicit row of the route table for a path and an operation, or undefined when the table has none: the default
@@ -137,7 +139,7 @@ export function testpageRequestRole(operation:string,body?:unknown):LmsRequestRo
  if(typeof raw!=='string')return 'write';
  let condition:any;try{condition=JSON.parse(raw);}catch{return 'write';}
  if(condition===null||typeof condition!=='object'||Array.isArray(condition))return 'write';
- for(const flag of ['incorrect','similar','advance']){
+ for(const flag of ['incorrect','similar','advance','report']){
   const member=condition[flag];
   if(member!==undefined&&(member===null||typeof member!=='object'||Array.isArray(member)))return 'write';
   if(member!==undefined&&member.create!==undefined&&member.create!==0)return 'write';

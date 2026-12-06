@@ -27,7 +27,7 @@ test('dedicated entrypoint discovers exactly the flat surface tools (no retired 
     const tools=(await client.listTools()).tools;
     const names=tools.map(t=>t.name).sort();
     expect(names).toEqual([...surfaceDocument().tools.map(t=>t.name).filter(n=>n!=='academy_runtime_identity'),'academy_endpoint_identity'].sort());
-    expect(names).toHaveLength(22);
+    expect(names).toHaveLength(23);
     for(const retired of retiredToolNames)expect(names).not.toContain(retired);
     for(const hidden of ['academy_dailyrecord_intake','academy_dailyrecord_reconcile','academy_dailyrecord_execution_status','academy_student_metadata_get','academy_prestudy_report_get','academy_cism_weekly_get','academy_textbook_catalog','academy_textbook_pdf'])expect(names).not.toContain(hidden);
     const reportTool=tools.find(t=>t.name==='academy_prestudy_get')!;
