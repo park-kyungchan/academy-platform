@@ -9,7 +9,7 @@ import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 // bounded by max(the launch's bound, 600 s); every other tool keeps the launch's bound.
 // The bridge is launched with a 1 s bound; the fictional PC executor tools answer after 3 s,
 // the other tool after 30 s (the end of its timed-out call takes up to 2 s more).
-const pcExecutorTools=['academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_clinic_paper_save'];
+const pcExecutorTools=['academy_official_report_get','academy_paper_print_pdf_get','academy_clinic_paper_save'];
 const startedPids=async(events:string)=>[...(await readFile(events,'utf8')).matchAll(/^start (\d+)$/gm)].map(m=>Number(m[1]));
 
 test('bridge_pc_executor_tools_get_600_s_upstream_bound_and_others_keep_the_default',async()=>{

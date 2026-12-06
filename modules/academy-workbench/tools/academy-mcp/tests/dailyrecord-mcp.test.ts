@@ -27,7 +27,7 @@ test('dedicated entrypoint discovers exactly the flat surface tools (no retired 
     const tools=(await client.listTools()).tools;
     const names=tools.map(t=>t.name).sort();
     expect(names).toEqual([...surfaceDocument().tools.map(t=>t.name).filter(n=>n!=='academy_runtime_identity'),'academy_endpoint_identity'].sort());
-    expect(names).toHaveLength(23);
+    expect(names).toHaveLength(24);
     for(const retired of retiredToolNames)expect(names).not.toContain(retired);
     for(const hidden of ['academy_dailyrecord_intake','academy_dailyrecord_reconcile','academy_dailyrecord_execution_status','academy_student_metadata_get','academy_prestudy_report_get','academy_cism_weekly_get','academy_textbook_catalog','academy_textbook_pdf'])expect(names).not.toContain(hidden);
     const reportTool=tools.find(t=>t.name==='academy_prestudy_get')!;
@@ -45,7 +45,7 @@ test('dedicated entrypoint discovers exactly the flat surface tools (no retired 
     const saveTool=tools.find(t=>t.name==='academy_dailyrecord_save')!;expect(saveTool.annotations?.readOnlyHint).toBe(false);expect(saveTool.annotations?.destructiveHint).toBe(true);
     // The four LMS write tools and the three PDF tools (they save a file under the owner root, no LMS write) are the only non-read-only tools.
     const writers=tools.filter(t=>t.annotations?.readOnlyHint!==true).map(t=>t.name).sort();
-    expect(writers).toEqual(['academy_book_report_pdf_get','academy_clinic_paper_save','academy_cism_weekly_save','academy_dailyrecord_save','academy_exam_paper_save','academy_official_report_pdf_get','academy_paper_print_pdf_get'].sort());
+    expect(writers).toEqual(['academy_book_report_get','academy_clinic_paper_save','academy_cism_weekly_save','academy_dailyrecord_save','academy_exam_paper_save','academy_official_report_get','academy_paper_print_pdf_get'].sort());
     const refused=await client.callTool({name:'academy_dailyrecord_review',arguments:{proposals:'nope'}});
     expect(refused.structuredContent).toMatchObject({status:'blocked',code:'tool_input_invalid',academyWrites:0});
     const held=await client.callTool({name:'academy_dailyrecord_review',arguments:{context:context(),proposals:[{field:'progress',value:'지정 문제 12문항 풀이 진행.',factRefs:['user-fact:progress'],decision:{kind:'replace',requestRef:context().currentRequestRef}}]}});

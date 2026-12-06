@@ -5,6 +5,7 @@
  * `{status:'ok', ..., coverage}` or a `StructuredFailure` (`causeClass`, `reasonCode`, `checked`, `nextAction`).
  * Two reads are outside U1's direct allowlist (`TestPageShowExServlet` `GetLectureList`, `DiagnostManageServlet` `TestResultList`):
  * they are injected readers (`ItemRowSource`, `NewDiagSource`) that U4 wires to the existing qualified client reads. */
+import {compactBookReportSummary} from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport';
 import {decodePaperCode} from '../../../../../apps/academy/dc-gang-a/src/lms/printedPaperCode';
 import {clinicReadbackFields} from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite';
 import {
@@ -12,6 +13,8 @@ import {
 } from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry';
 import {paperNoQualified} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
 import {ArchivedBookNoUnrecorded,resolveBookKey,type CourseRow,type LiveBookBinding,type PreResolvedBinding} from './book-key-resolver.ts';
+import {dailyRecordEntityGet} from './dailyrecord-entity-read.ts';
+import {prestudyGet,type HtmlReadPort} from './html-read-tools.ts';
 import {coverageNotice,structuredFailure,type CauseClass,type CoverageNotice,type StructuredFailure} from './read-failure.ts';
 
 /** The one method of `AcademyHttpClient` the adapters use; tests inject a fake. */
@@ -530,3 +533,163 @@ export function readItemInfo(ctx:EntityReadContext,input:ItemInfoInput){
   });
 }
 export type {CoverageNotice};
+
+// ---- academy_student_brief_get ------------------------------------------------------------------------
+
+export interface StudentBriefInput extends StudentSelector {
+  date?:string;
+  assessmentDays?:number;
+  bookLabel?:string;
+  preResolvedBindings?:readonly PreResolvedBinding[];
+}
+const MAX_BRIEF_PRESTUDY=10;
+const MAX_BRIEF_ASSESSMENTS=30;
+const isBriefAuthOrWriteError=(error:unknown):boolean=>{
+  if(error instanceof EntityReadFailure)return error.failure.reasonCode==='authentication_required'||error.failure.causeClass==='permission_block';
+  const message=error instanceof Error?error.message:'';
+  const name=error instanceof Error?error.constructor.name:'';
+  return name==='StaleSessionError'||message==='authentication_required'||/^direct_(stale_session|http_auth_failure|session_result_code)$/.test(message)||/^write_forbidden/.test(message)||message==='direct_mobile_redirect_forbidden';
+};
+export function readStudentBrief(
+  ctx:EntityReadContext,
+  input:StudentBriefInput,
+  deps:{htmlPort?:HtmlReadPort|null;official?:{get(v:unknown):Promise<unknown>}}={},
+){
+  const checked=['RegAppCommandServlet.getStudentList','GetMyCourseList','GetStudentClassStatusList','DayRecordServlet','GetMyPreStudyList','getStudentExamResult','appTestingList','actTestingSearchList'];
+  return guarded(checked,async()=>{
+    const assessmentDays=input.assessmentDays??30;
+    if(!Number.isInteger(assessmentDays)||assessmentDays<1||assessmentDays>90)
+      fail('invalid_input','assessment_days_invalid',['assessmentDays'],'assessmentDays must be an integer from 1 to 90.');
+    const date=dateOf(ctx,input.date,'today');
+    const student=await resolveStudent(ctx,input,{branchWide:true});
+    const sk=student.studentKey,clg=ctx.principal.collegeKey;
+    const omissions:string[]=[];
+    const studentArgs={studentKey:sk,...(student.studentName?{studentName:student.studentName}:{})};
+
+    // (a) courses + classStatus
+    let courses:Record<string,unknown>;
+    try{
+      const courseAnswer=rec((await direct(ctx,COURSE_D_MANAGE_PATH,'reqCmd','GetMyCourseList',{student_pri_no:sk,clg_no:clg})).data);
+      const teachers=arr(courseAnswer.teacher_list).map(t=>({...mapRow(t,{teacher_pri_no:'teacherKey',teacher_name:'teacherName'}),isLoggedInTeacher:keyStr(t.teacher_pri_no)===ctx.principal.teacherKey}));
+      const courseList=arr(courseAnswer.course_list).map(c=>({...mapRow(c,COURSE_MAP),isLoggedInTeacher:keyStr(c.teacher_pri_no)===ctx.principal.teacherKey}));
+      const classStatus=arr((await direct(ctx,COURSE_D_MANAGE_PATH,'reqCmd','GetStudentClassStatusList',{student_pri_no:sk,clg_no:clg})).student_class_status_list).map(r=>stripSensitive(r));
+      courses={status:'ok',teachers,courses:courseList,classStatus};
+    }catch(error){
+      if(isBriefAuthOrWriteError(error))throw error;
+      const reasonCode=toEntityFailure(error,['GetMyCourseList','GetStudentClassStatusList']).reasonCode;
+      omissions.push(`courses unavailable (${reasonCode})`);
+      courses={status:'unavailable',reasonCode};
+    }
+
+    // (b) dailyRecord (1 DayRecordServlet POST, forWrite: false)
+    let dailyRecord:Record<string,unknown>;
+    if(!deps.htmlPort){
+      omissions.push('dailyRecord unavailable (html_port_not_configured)');
+      dailyRecord={status:'unavailable',reasonCode:'html_port_not_configured'};
+    }else{
+      try{
+        const dr=rec(await dailyRecordEntityGet({...studentArgs,date,forWrite:false},deps.htmlPort));
+        if(dr.reasonCode==='authentication_required')throw Error('authentication_required');
+        if(dr.status==='unavailable'||dr.status==='refused'){
+          const rc=String(dr.reasonCode??'dailyrecord_unavailable');
+          omissions.push(`dailyRecord ${String(dr.status)} (${rc})`);
+          dailyRecord={status:'unavailable',reasonCode:rc};
+        }else dailyRecord={status:'ok',...dr};
+      }catch(error){
+        if(isBriefAuthOrWriteError(error))throw error;
+        const reasonCode=toEntityFailure(error,['DayRecordServlet']).reasonCode;
+        omissions.push(`dailyRecord unavailable (${reasonCode})`);
+        dailyRecord={status:'unavailable',reasonCode};
+      }
+    }
+
+    // (c) prestudy (capped <= 10 rows per list)
+    let prestudy:Record<string,unknown>;
+    if(!deps.htmlPort){
+      omissions.push('prestudy unavailable (html_port_not_configured)');
+      prestudy={status:'unavailable',reasonCode:'html_port_not_configured'};
+    }else{
+      try{
+        const ps=rec(await prestudyGet({...studentArgs,status:'all'},deps.htmlPort));
+        if(ps.reasonCode==='authentication_required')throw Error('authentication_required');
+        if(ps.status==='unavailable'||ps.status==='refused'){
+          const rc=String(ps.reasonCode??'prestudy_unavailable');
+          omissions.push(`prestudy ${String(ps.status)} (${rc})`);
+          prestudy={status:'unavailable',reasonCode:rc};
+        }else{
+          const cap=(key:string)=>{
+            const list=Array.isArray(ps[key])?ps[key] as unknown[]:[];
+            if(list.length>MAX_BRIEF_PRESTUDY)omissions.push(`prestudy.${key} truncated to ${MAX_BRIEF_PRESTUDY} of ${list.length}`);
+            return list.slice(0,MAX_BRIEF_PRESTUDY);
+          };
+          prestudy={status:'ok',studentPrestudy:cap('studentPrestudy'),waiting:cap('waiting'),completed:cap('completed'),summary:cap('summary')};
+        }
+      }catch(error){
+        if(isBriefAuthOrWriteError(error))throw error;
+        const reasonCode=toEntityFailure(error,['GetMyPreStudyList']).reasonCode;
+        omissions.push(`prestudy unavailable (${reasonCode})`);
+        prestudy={status:'unavailable',reasonCode};
+      }
+    }
+
+    // (d) assessments (capped <= 30 rows per list)
+    let assessments:Record<string,unknown>;
+    try{
+      const startDate=addDays(date,-(assessmentDays-1));
+      const ar=rec(await readAssessmentResults(ctx,{...studentArgs,startDate,endDate:date,testType:'all'}));
+      if(ar.reasonCode==='authentication_required')throw Error('authentication_required');
+      if(ar.status!=='ok'){
+        const rc=String(ar.reasonCode??'assessments_unavailable');
+        omissions.push(`assessments ${String(ar.status)} (${rc})`);
+        assessments={status:'unavailable',reasonCode:rc};
+      }else{
+        const res=Array.isArray(ar.results)?ar.results as unknown[]:[];
+        const tt=Array.isArray(ar.teacherTestings)?ar.teacherTestings as unknown[]:[];
+        if(res.length>MAX_BRIEF_ASSESSMENTS)omissions.push(`assessments.results truncated to ${MAX_BRIEF_ASSESSMENTS} of ${res.length}`);
+        if(tt.length>MAX_BRIEF_ASSESSMENTS)omissions.push(`assessments.teacherTestings truncated to ${MAX_BRIEF_ASSESSMENTS} of ${tt.length}`);
+        assessments={status:'ok',period:{startDate,endDate:date},results:res.slice(0,MAX_BRIEF_ASSESSMENTS),totalCount:res.length,teacherTestings:tt.slice(0,MAX_BRIEF_ASSESSMENTS)};
+      }
+    }catch(error){
+      if(isBriefAuthOrWriteError(error))throw error;
+      const reasonCode=toEntityFailure(error,['getStudentExamResult']).reasonCode;
+      omissions.push(`assessments unavailable (${reasonCode})`);
+      assessments={status:'unavailable',reasonCode};
+    }
+
+    // (e) bookReportSummary (ONLY when bookLabel is supplied, renderPdf: false)
+    let bookReportSummary:Record<string,unknown>|undefined;
+    if(input.bookLabel!==undefined&&input.bookLabel.trim()!==''){
+      if(!deps.official){
+        omissions.push('bookReportSummary unavailable (official_report_service_not_configured)');
+        bookReportSummary={status:'unavailable',reasonCode:'official_report_service_not_configured'};
+      }else{
+        try{
+          const br=rec(await deps.official.get({
+            reportType:'course_book',studentKey:sk,...(student.studentName?{displayName:student.studentName}:{}),
+            bookLabel:input.bookLabel,...(input.preResolvedBindings?{preResolvedBindings:input.preResolvedBindings}:{}),renderPdf:false,
+          }));
+          if(br.reasonCode==='authentication_required')throw Error('authentication_required');
+          if(br.status==='observed'&&br.raw&&typeof br.raw==='object'&&!Array.isArray(br.raw)){
+            bookReportSummary={status:'ok',...(br.courseKey?{courseKey:br.courseKey}:{}),...(br.bookNo?{bookNo:br.bookNo}:{}),...(br.bindingSource?{bindingSource:br.bindingSource}:{}),summary:compactBookReportSummary(br.raw as Record<string,unknown>)};
+          }else{
+            const st=String(br.status??'unavailable'),rc=String(br.reasonCode??br.reason??'book_report_unavailable');
+            omissions.push(`bookReportSummary ${st} (${rc})`);
+            bookReportSummary={status:st,reasonCode:rc};
+          }
+        }catch(error){
+          if(isBriefAuthOrWriteError(error))throw error;
+          const reasonCode=toEntityFailure(error,['getCourseBookReport']).reasonCode;
+          omissions.push(`bookReportSummary unavailable (${reasonCode})`);
+          bookReportSummary={status:'unavailable',reasonCode};
+        }
+      }
+    }
+
+    return {
+      student,date,assessmentDays,courses,dailyRecord,prestudy,assessments,
+      ...(bookReportSummary!==undefined?{bookReportSummary}:{}),
+      observedAt:observedAt(ctx),
+      coverage:coverageNotice(`bounded student brief for ${date} (assessments ${assessmentDays}d)`,omissions),
+    };
+  });
+}

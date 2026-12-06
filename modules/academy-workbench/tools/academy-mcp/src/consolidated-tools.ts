@@ -1,4 +1,4 @@
-/** The public tools of `academy_operations` (specs/academy-mcp/tool-surface.md): 23 flat entity tools, no selector, no composition.
+/** The public tools of `academy_operations` (specs/academy-mcp/tool-surface.md): 24 flat entity tools, no selector, no composition.
  * Every tool but `academy_runtime_identity` (the bridge's own) is served by its own name on the `dailyrecord` endpoint
  * (src/entity-surface-tools.ts and the gated-write modules). `release/surface.json` is built from this module by
  * scripts/build-surface.ts and never edited by hand. This module imports nothing, so the build and the install
@@ -23,6 +23,9 @@ export const surfaceTools:readonly SurfaceTool[]=[
  {name:'academy_runtime_identity',title:'MCP release 정보',
   description:'This server\'s release: generation, surfaceSha256, bridge digest, endpoints and the tool list of the pinned surface. No arguments, no LMS request.',
   inputSchema:schema({})},
+ {name:'academy_student_brief_get',title:'학생 수업 준비 요약',
+  description:'1-call bounded student prep: courses/classStatus, read-only dailyRecord, prestudy (<=10), assessments (<=30, assessmentDays 1..90 default 30), optional compact bookReportSummary when bookLabel is set.',
+  inputSchema:schema({...who,date:str,assessmentDays:int,bookLabel:str})},
  {name:'academy_student_get',title:'학생·수강·담당 교사',
   description:'No student: teacher/colleague roster (teacherKey, branchWide, includeReserved). With studentKey/studentName: student, teachers, courses (active/completed), workbooks, class status; courseKey or includeUnits adds units.',
   inputSchema:schema({...who,courseKey:str,includeUnits:bool,teacherKey:str,branchWide:bool,includeReserved:bool})},
@@ -68,12 +71,12 @@ export const surfaceTools:readonly SurfaceTool[]=[
  {name:'academy_alimtalk_get',title:'알림톡 발송 내역',
   description:'Read-only Alimtalk send history (AlimtalkList). Optional studentKey/studentName and startDate..endDate filter rows. Never sends messages.',
   inputSchema:schema({...who,startDate:str,endDate:str})},
- {name:'academy_book_report_pdf_get',title:'교재 학습 리포트 PDF',
-  description:'Official textbook report PDF of one student book (active or completed), made on the PC: bookLabel or courseKey+bookNo. Saved in the owner root: outputPath, sha256, pages. No upload.',
-  inputSchema:schema({...who,bookLabel:str,courseKey:str,bookNo:str,outputPath:str})},
- {name:'academy_official_report_pdf_get',title:'공식 리포트 PDF',
-  description:'Official StudyQ PDF on the PC. cism: date. diag|formative|ganga|na_score: student + testingNo (classNo default 0). smart_book: student + bookCode. new_diag: paperNo + applyCode. Saved in the owner root: outputPath, sha256, pages.',
-  inputSchema:schema({reportType:oneOf('cism','diag','new_diag','formative','ganga','na_score','smart_book'),...who,testingNo:str,classNo:str,bookCode:str,paperNo:str,applyCode:str,date:str,outputPath:str},['reportType'])},
+ {name:'academy_book_report_get',title:'교재 학습 리포트 JSON/PDF',
+  description:'Decoded textbook report JSON (block1..12) of one student book (active or completed); renderPdf true or outputPath renders official PDF on the PC. bookLabel or courseKey+bookNo. No upload.',
+  inputSchema:schema({...who,bookLabel:str,courseKey:str,bookNo:str,renderPdf:bool,outputPath:str})},
+ {name:'academy_official_report_get',title:'공식 리포트 JSON/PDF',
+  description:'Decoded official StudyQ report JSON + raw; renderPdf true or outputPath renders PDF on the PC. cism: date. diag|formative|ganga|na_score: student + testingNo (classNo default 0). smart_book: student + bookCode. new_diag: paperNo + applyCode.',
+  inputSchema:schema({reportType:oneOf('cism','diag','new_diag','formative','ganga','na_score','smart_book'),...who,testingNo:str,classNo:str,bookCode:str,paperNo:str,applyCode:str,date:str,renderPdf:bool,outputPath:str},['reportType'])},
  {name:'academy_paper_print_pdf_get',title:'시험지·채점지 인쇄 PDF',
   description:'Native print PDFs on the PC: paperNo (+printCase, default teacher_paper) for a paper; testingNo + student for that attempt\'s score paper. Saved in the owner root: pdfs[] outputPath, sha256. pc_busy: retry later.',
   inputSchema:schema({paperNo:str,printCase:printCases,testingNo:str,...who,outputPath:str})},
@@ -102,7 +105,7 @@ export const retiredToolNames:readonly string[]=['academy_runtime_inspect','acad
  'academy_prestudy_report_get','academy_cism_weekly_get','academy_cism_month','academy_paper_headers','academy_paper_definition_lookup','academy_printed_paper_lookup',
  // Earlier bridge compositions and upstream endpoint tools that no endpoint or composition serves any more (`academy_dailytest_history_with_headers` was the
  // composition that `academy_dailytest_history` replaces); an older registry or surface may still name them. One list for the bridge and both installers.
- 'academy_runtime_read_admission','academy_item_label_scope','academy_find_item_labels','academy_review_type_questions','academy_cism_section','academy_student_metadata','academy_textbook_section_results','academy_query','academy_source_status','academy_dailytest_history_with_headers'];
+ 'academy_runtime_read_admission','academy_item_label_scope','academy_find_item_labels','academy_review_type_questions','academy_cism_section','academy_student_metadata','academy_textbook_section_results','academy_query','academy_source_status','academy_dailytest_history_with_headers','academy_book_report_pdf_get','academy_official_report_pdf_get'];
 export const retiredEndpointNames:readonly string[]=['paper1','paper2','saved'];
 
 /** `release/surface.json` as built from this module. */

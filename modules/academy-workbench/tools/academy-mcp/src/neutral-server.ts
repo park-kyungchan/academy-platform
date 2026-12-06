@@ -28,7 +28,7 @@ const processStartedAt=new Date().toISOString();
 // `edu-academy-memory` store. It forwards the active bindings of the student of a book report as `preResolvedBindings`, so the
 // uid 10000 endpoint never opens the store. Read subcommands only (src/historical-binding-reader.ts); without the option nothing is forwarded.
 const memoryBindings=bridgeBindingReader(process.argv.slice(2).filter(a=>a!=='--discover'),process.env.ACADEMY_MCP_INSTALL_DIR??'/root/.local/share/academy-mcp');
-const PRE_RESOLVED_TOOLS:ReadonlySet<string>=new Set(['academy_book_report_pdf_get','academy_textbook_results_get']);
+const PRE_RESOLVED_TOOLS:ReadonlySet<string>=new Set(['academy_book_report_get','academy_textbook_results_get','academy_student_brief_get']);
 /** The arguments of an upstream call: a caller's own `preResolvedBindings` is always dropped; the bridge's reading replaces it. A store that
  * cannot be read or names the student twice forwards nothing: the endpoint then resolves from the live list, its cache and GetMyCourseList. */
 async function withPreResolvedBindings(name:string,args:Record<string,unknown>):Promise<Record<string,unknown>>{
@@ -37,6 +37,7 @@ async function withPreResolvedBindings(name:string,args:Record<string,unknown>):
  const hasExplicitCourse=typeof payload.courseKey==='string'&&payload.courseKey.trim()!=='';
  const hasExplicitBook=typeof payload.bookNo==='string'&&payload.bookNo.trim()!=='';
  if(hasExplicitCourse&&hasExplicitBook)return payload;
+ if(name==='academy_student_brief_get'&&!(typeof payload.bookLabel==='string'&&payload.bookLabel.trim()!==''))return payload;
  const studentName=typeof payload.studentName==='string'&&payload.studentName.trim()!==''?payload.studentName:undefined;
  const studentKey=typeof payload.studentKey==='string'&&payload.studentKey.trim()!==''?payload.studentKey:undefined;
  if(!studentName&&!studentKey)return payload;
@@ -77,7 +78,7 @@ const upstreamTimeoutMs=(value=>value!==undefined&&/^[1-9][0-9]{3,5}$/.test(valu
 // The tools that drive the PC executor (specs/academy-mcp/tool-surface.md R15): one call
 // runs several items of up to 300 s each on the user's PC, so the bridge bounds it by at
 // least 600 s; the executor's own bounds stay.
-const PC_EXECUTOR_TOOLS:ReadonlySet<string>=new Set(['academy_book_report_pdf_get','academy_official_report_pdf_get','academy_paper_print_pdf_get','academy_clinic_paper_save']);
+const PC_EXECUTOR_TOOLS:ReadonlySet<string>=new Set(['academy_book_report_get','academy_official_report_get','academy_paper_print_pdf_get','academy_clinic_paper_save']);
 const pcExecutorTimeoutMs=600000;
 const upstreamCallTimeoutMs=(name:string)=>PC_EXECUTOR_TOOLS.has(name)?Math.max(upstreamTimeoutMs,pcExecutorTimeoutMs):upstreamTimeoutMs;
 class BoundedClient extends Client {

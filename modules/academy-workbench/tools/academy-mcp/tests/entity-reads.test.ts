@@ -544,3 +544,85 @@ describe('v3 governance & batch O/X (DR-R7, DR-R9, SH-R9)',()=>{
     expect(rOmit.coverage.omissions).toContain('answerInfo requires student, testingNo and paperNo');
   });
 });
+
+describe('v3 composite student brief & report decoders (R25, R26, SH-R9)',()=>{
+  test('readStudentBrief_runs_bounded_sections_degrades_independently_and_gates_bookLabel',async()=>{
+    const {readStudentBrief}=await import('../src/entity-read-tools.ts');
+    const officialCalls:unknown[]=[];
+    const h=harness({
+      getStudentList:()=>ok({student_list:[{user_key:Number(KEY),user_name:'Student A'}]}),
+      GetMyCourseList:()=>ok({data:{teacher_list:[{teacher_pri_no:'1',teacher_name:'T1'}],course_list:[{course_key:'502',course_name:'Gauss 5-1-2',course_status:'1'}]}}),
+      GetStudentClassStatusList:()=>ok({student_class_status_list:[{status:'active'}]}),
+      getStudentExamResult:()=>ok({exam_result_list:Array.from({length:35},(_,i)=>({ass_no:1005,p_no:300+i,pri_no:Number(KEY),testing_no:400+i,testing_name:`DT ${i}`,apply_date:'2026-11-20',score:90}))}),
+      appTestingList:()=>ok({data:{testing_list:[]}}),
+      actTestingSearchList:()=>ok({testing_result_list:[]}),
+    });
+    // Invalid assessmentDays refused before LMS call
+    const badDays:any=await readStudentBrief(h.ctx,{studentKey:KEY,assessmentDays:91});
+    expect(badDays).toMatchObject({status:'refused',causeClass:'invalid_input',reasonCode:'assessment_days_invalid'});
+
+    // Without bookLabel: bookReportSummary is omitted, assessments capped to 30, missing htmlPort degrades independently
+    const r1:any=await readStudentBrief(h.ctx,{studentKey:KEY,date:'2026-11-25'},{
+      htmlPort:null,
+      official:{get:async(v)=>{officialCalls.push(v);return {status:'observed',raw:{block1:[{'1':'Gauss 5-1-2','4':'Student A'}],bunit_list:[]}}; }},
+    });
+    expect(r1.status).toBe('ok');
+    expect(r1.courses.status).toBe('ok');
+    expect(r1.dailyRecord).toMatchObject({status:'unavailable',reasonCode:'html_port_not_configured'});
+    expect(r1.prestudy).toMatchObject({status:'unavailable',reasonCode:'html_port_not_configured'});
+    expect(r1.assessments.status).toBe('ok');
+    expect(r1.assessments.results).toHaveLength(30);
+    expect(r1.bookReportSummary).toBeUndefined();
+    expect(officialCalls).toHaveLength(0);
+
+    // With bookLabel: calls official.get with renderPdf: false and returns compactBookReportSummary (no raw exam_result)
+    const r2:any=await readStudentBrief(h.ctx,{studentKey:KEY,date:'2026-11-25',bookLabel:'Gauss 5-1-2'},{
+      htmlPort:null,
+      official:{get:async(v)=>{
+        officialCalls.push(v);
+        return {status:'observed',courseKey:'502',bookNo:'2558',raw:{
+          block1:[{'1':'Gauss 5-1-2','2':'2026-11-01','3':'2026-11-25','4':'Student A'}],
+          block2:[{'3':'88.5','4':'80.0'}],
+          block5:[{'5':'-1'},{'5':'90'}],
+          block6:[{'1':'75'}],
+          block7:[{'1':'82'}],
+          block8:[{'1':'A'}],
+          bunit_list:[{'1':'Ch1','2':'90','3':'80',exam_result:[{secret:'raw'}]}],
+        }};
+      }},
+    });
+    expect(r2.status).toBe('ok');
+    expect(officialCalls).toHaveLength(1);
+    expect(officialCalls[0]).toMatchObject({reportType:'course_book',studentKey:KEY,bookLabel:'Gauss 5-1-2',renderPdf:false});
+    expect(r2.bookReportSummary).toMatchObject({
+      status:'ok',
+      summary:{block6:{submissionProgressPercent:75},block7:{achievementPercent:82},block8:{gradeLetter:'A'},block5:{untakenCount:1},chapterCount:1},
+    });
+    expect(JSON.stringify(r2.bookReportSummary)).not.toContain('exam_result');
+  });
+
+  test('decodeCourseBookReport_verifyCourseBookReport_and_decodeReportView',async()=>{
+    const {decodeCourseBookReport,verifyCourseBookReport}=await import('../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport');
+    const {decodeReportView}=await import('../../../../../apps/academy/dc-gang-a/src/lms/reportViewClient');
+    const raw={
+      block1:[{'1':'Gauss 5-1-2','2':'2026-11-01','3':'2026-11-25','4':'Unlisted Student'}],
+      block2:[{'3':'91','4':'79'}],
+      block5:[{'5':'-1'}],
+      block6:[{'1':'100'}],
+      block7:[{'1':'91'}],
+      block8:[{'1':'A+'}],
+      bunit_list:[{'1':'Unit 1','2':'0','3':'0',exam_result:[{q:1}]}],
+    };
+    expect(()=>verifyCourseBookReport(raw,{studentName:'Other',studentKey:'10',courseKey:'20',bookNo:'30'})).toThrow('historical_key_unverified');
+    const okUnlisted=verifyCourseBookReport(raw,{studentKey:'10',courseKey:'20',bookNo:'30'},{allowUnlistedStudent:true});
+    expect(okUnlisted.metadata.bookTitle).toBe('Gauss 5-1-2');
+    const dec=decodeCourseBookReport(raw);
+    expect(dec.block5.untakenCount).toBe(1);
+    expect(dec.block6.submissionProgressPercent).toBe(100);
+    expect(dec.block7.achievementPercent).toBe(91);
+    expect(dec.block8.gradeLetter).toBe('A+');
+    expect(dec.chapters[0]!.untaken).toBe(true);
+    const rv=decodeReportView('DiagReportView',{block1:[{a:1}],block2:[{b:2}],block4:[{c:3}]});
+    expect(rv).toMatchObject({view:'DiagReportView',header:{a:1},areaSummary:[{b:2}],itemSummary:[{c:3}]});
+  });
+});

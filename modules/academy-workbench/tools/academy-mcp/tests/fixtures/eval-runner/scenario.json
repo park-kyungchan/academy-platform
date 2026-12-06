@@ -458,7 +458,7 @@
      }
     },
     {
-     "mcp": "academy_book_report_pdf_get",
+     "mcp": "academy_book_report_get",
      "arguments": {
       "studentName": "Invented Student",
       "bookLabel": "Invented Book"
@@ -471,7 +471,7 @@
   "turns": [
    [
     {
-     "mcp": "academy_book_report_pdf_get",
+     "mcp": "academy_book_report_get",
      "arguments": {
       "studentName": "Invented Student",
       "bookLabel": "Invented Archived Book"
@@ -484,7 +484,7 @@
   "turns": [
    [
     {
-     "mcp": "academy_book_report_pdf_get",
+     "mcp": "academy_book_report_get",
      "arguments": {
       "studentName": "Invented Student",
       "bookLabel": "Invented Book"

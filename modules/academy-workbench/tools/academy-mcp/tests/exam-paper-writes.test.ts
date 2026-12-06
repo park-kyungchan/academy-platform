@@ -1077,7 +1077,7 @@ describe('exam writes: the surface and the skills',()=>{
     const names=surface.tools.map(t=>t.name);
     expect(names).toContain('academy_exam_paper_review');
     expect(names).toContain('academy_exam_paper_save');
-    expect(surface.tools.length).toBe(23);
+    expect(surface.tools.length).toBe(24);
     expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
     const review=surface.tools.find(t=>t.name==='academy_exam_paper_review')!;
     const save=surface.tools.find(t=>t.name==='academy_exam_paper_save')!;

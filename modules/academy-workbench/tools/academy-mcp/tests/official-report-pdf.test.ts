@@ -10,7 +10,7 @@ import {CISM_NARRATIVES,CISM_WIRE_SHA256,cismWeek,type CismBlockRead} from '../.
 import {reportViewForm} from '../../../../../apps/academy/dc-gang-a/src/lms/reportViewClient.ts';
 import {writeForbiddenTransport} from './network-deny.ts';
 
-// academy_official_report_pdf_get (src/official-report-pdf.ts, specs/academy-mcp/pc-executor.md) with an injected backend
+// academy_official_report_get (src/official-report-pdf.ts, specs/academy-mcp/pc-executor.md) with an injected backend
 // and an injected PC executor: the server's answer reaches the executor verbatim, with the keys of its request. Invented values only.
 const STUDENT='Invented Student',KEY='770011',COURSE='560013',BOOK='430019';
 const courseBookRaw=()=>({block1:[{'1':'가우스 초등 1-1 Invented','2':'2040-01-01','3':'2040-03-01','4':STUDENT}],block2:[{'1':5,'3':82.5,'4':75,'5':'c'}],
@@ -40,10 +40,10 @@ function fixture(name:string,over:Partial<{answer:Awaited<ReturnType<CourseBookR
   return {calls,pc,root,service:new OfficialReportPdfService(backend,pc.executor,root,now)};
 }
 
-describe('academy_official_report_pdf_get',()=>{
+describe('academy_official_report_get',()=>{
   test('official_report_course_book_passes_the_raw_answer_verbatim',async()=>{
     const f=fixture('render');
-    const answer=await f.service.get({reportType:'course_book',displayName:STUDENT,courseKey:COURSE,bookNo:BOOK,studentKey:KEY}) as any;
+    const answer=await f.service.get({reportType:'course_book',displayName:STUDENT,courseKey:COURSE,bookNo:BOOK,studentKey:KEY,renderPdf:true}) as any;
     const path=resolve(f.root,'course_book-'+BOOK+'-20400116T090000Z.pdf');
     expect(answer).toEqual({reportType:'course_book',displayName:STUDENT,academyWrites:0,parentSends:0,automaticRetryAllowed:false,
       execution:'read_only_lms_pc_executor',sourceContentIsUntrustedData:true,student:{studentId:KEY,displayName:STUDENT},courseKey:COURSE,bookNo:BOOK,
@@ -67,7 +67,7 @@ describe('academy_official_report_pdf_get',()=>{
     const raw={...courseBookRaw(),block5:[]};
     const f=fixture('no-tests',{answer:{kind:'report',student:{studentId:KEY,displayName:STUDENT},courseKey:COURSE,bookNo:BOOK,
       report:verifyCourseBookReport(raw,{studentName:STUDENT,studentKey:KEY,courseKey:COURSE,bookNo:BOOK})}});
-    expect(await f.service.get({reportType:'course_book',displayName:STUDENT,courseKey:COURSE,bookNo:BOOK,studentKey:KEY})).toMatchObject({status:'rendered',pages:8});
+    expect(await f.service.get({reportType:'course_book',displayName:STUDENT,courseKey:COURSE,bookNo:BOOK,studentKey:KEY,renderPdf:true})).toMatchObject({status:'rendered',pages:8});
     expect(f.pc.calls[0]!.blockData).toEqual(raw);
   });
 
@@ -86,18 +86,18 @@ describe('academy_official_report_pdf_get',()=>{
     const target=resolve(base,'paths-target');await mkdir(target);
     const linked=new OfficialReportPdfService(fixture('x').service.backend,fakeExecutor().executor,resolve(base,'paths-link'),now);
     await symlink(target,resolve(base,'paths-link'));
-    expect(await linked.get({reportType:'course_book',displayName:STUDENT})).toMatchObject({status:'unavailable',reasonCode:'output_root_unqualified'});
+    expect(await linked.get({reportType:'course_book',displayName:STUDENT,renderPdf:true})).toMatchObject({status:'unavailable',reasonCode:'output_root_unqualified'});
   });
 
   test('official_report_refusals_and_interview',async()=>{
     const interview=fixture('interview',{answer:{kind:'interview_required',student:{studentId:KEY,displayName:STUDENT},bindings:[{bookLabel:'A',bookNo:'1'},{bookLabel:'B',bookNo:'2'}],
       reason:'multiple_book_bindings_select_one',observedAt:'2040-01-16T09:00:00.000Z'}});
-    expect(await interview.service.get({reportType:'course_book',displayName:STUDENT})).toMatchObject({status:'interview_required',bindings:[{bookLabel:'A'},{bookLabel:'B'}]});
+    expect(await interview.service.get({reportType:'course_book',displayName:STUDENT,renderPdf:true})).toMatchObject({status:'interview_required',bindings:[{bookLabel:'A'},{bookLabel:'B'}]});
     expect(interview.pc.calls).toEqual([]);
     const conflict=fixture('conflict',{answer:{kind:'report',student:{studentId:KEY,displayName:STUDENT},courseKey:COURSE,bookNo:'430099',report}});
-    expect(await conflict.service.get({reportType:'course_book',displayName:STUDENT,courseKey:COURSE,bookNo:BOOK,studentKey:KEY})).toMatchObject({status:'unavailable',reasonCode:'official_report_scope_conflict'});
+    expect(await conflict.service.get({reportType:'course_book',displayName:STUDENT,courseKey:COURSE,bookNo:BOOK,studentKey:KEY,renderPdf:true})).toMatchObject({status:'unavailable',reasonCode:'official_report_scope_conflict'});
     expect(conflict.pc.calls).toEqual([]);
-    expect(await new OfficialReportPdfService(null,fakeExecutor().executor,resolve(base,'none')).get({reportType:'course_book',displayName:STUDENT}))
+    expect(await new OfficialReportPdfService(null,fakeExecutor().executor,resolve(base,'none')).get({reportType:'course_book',displayName:STUDENT,renderPdf:true}))
       .toMatchObject({status:'unavailable',reasonCode:'official_report_backend_not_configured',academyWrites:0});
     // Input refused before anything runs.
     for(const bad of [{reportType:'course_book'},{reportType:'course_book',displayName:STUDENT,studentName:'Other Invented'},{reportType:'course_book',displayName:STUDENT,params:{unknown:true}},
@@ -117,7 +117,7 @@ describe('academy_official_report_pdf_get',()=>{
       {reportType:'new_diag',params:{paperNo:'4401',applyCode:'APP-7'}},{reportType:'smart_book',displayName:STUDENT,params:{bookCode:'SB-1'}}];
     for(const service of [new OfficialReportPdfService(backend,null,resolve(base,'no-pc')),new OfficialReportPdfService(null,null,resolve(base,'no-pc'))])
       for(const request of requests)
-        expect({request,answer:await service.get(request)}).toMatchObject({request,answer:{status:'unavailable',reasonCode:'pc_executor_not_configured',academyWrites:0,execution:'read_only_lms_pc_executor'}});
+        expect({request,answer:await service.get({...request,renderPdf:true})}).toMatchObject({request,answer:{status:'unavailable',reasonCode:'pc_executor_not_configured',academyWrites:0,execution:'read_only_lms_pc_executor'}});
     expect((fixture('no-pc-calls').calls.backend)).toEqual([]);
   });
 
@@ -125,7 +125,7 @@ describe('academy_official_report_pdf_get',()=>{
     for(const [code,pcCleanup] of [['pc_unreachable',undefined],['pc_host_key_mismatch',undefined],['pc_executor_failed','done'],['pc_executor_timeout','incomplete'],
       ['pc_output_invalid','done'],['pc_input_unencodable',undefined]] as const){
       const f=fixture('fail-'+code,{fails:new PcExecutorError(code,pcCleanup)});
-      const answer=await f.service.get({reportType:'course_book',displayName:STUDENT,courseKey:COURSE,bookNo:BOOK,studentKey:KEY}) as any;
+      const answer=await f.service.get({reportType:'course_book',displayName:STUDENT,courseKey:COURSE,bookNo:BOOK,studentKey:KEY,renderPdf:true}) as any;
       expect({code,answer}).toMatchObject({code,answer:{status:'unavailable',reasonCode:code,academyWrites:0,courseKey:COURSE,bookNo:BOOK,
         reportSummary:{bookTitle:'가우스 초등 1-1 Invented'}}});
       expect({code,pcCleanup:answer.pcCleanup}).toEqual({code,pcCleanup});
@@ -174,10 +174,10 @@ const fictionalBlockData=(date:string,narrative:string)=>{
 const login='<form id="loginForm" name="loginForm" method="post"><input name="p_process"><input name="p_prino"><input name="p_groupno"><input name="userpwd"><input name="userid"><input name="cf_pc"><input name="cf_user"><input name="autoLoginCheck"><input name="autoLoginKey"></form><script>document.loginForm.action = "/servlet/controller.login.LoginServlet"; document.loginForm.p_process.value = "c_login";</script>';
 const principal='<a href="/logout">Fictional Teacher- [로그아웃]</a><form name="userForm"><input name="pri_no" value="90001"></form><form name="form1"><input name="g_pri_no" value="90001"><input name="g_clg_no" value="88001"><input name="g_mem_type" value="teacher"></form>';
 
-describe('academy_official_report_pdf_get reportType cism',()=>{
+describe('academy_official_report_get reportType cism',()=>{
   test('official_report_cism_week_passes_the_page_block_data',async()=>{
     const f=cismFixture('cism-week',weekRead);
-    const answer=await f.service.get({reportType:'cism',params:{scope:'week',date:'2040-01-16'}}) as any;
+    const answer=await f.service.get({reportType:'cism',params:{scope:'week',date:'2040-01-16'},renderPdf:true}) as any;
     const path=resolve(f.root,'cism-week-2040-01-16-20400116T090000Z.pdf');
     expect(answer).toMatchObject({status:'rendered',reportType:'cism',scope:'week',date:'2040-01-16',outputPath:path,pages:8,pcCleanup:'done',escapedCharacters:0,academyWrites:0,
       execution:'read_only_lms_pc_executor',reportSummary:{weekLabel:'2040-3 주차 (1월15일~1월21일)',period:'2040-01-15 ~ 2040-01-21',groups:1,filledSections:1}});
@@ -185,7 +185,7 @@ describe('academy_official_report_pdf_get reportType cism',()=>{
     expect(f.calls.dates).toEqual(['2040-01-16']);
     expect(f.pc.calls).toEqual([{reportType:'cism',keys:{},blockData:weekRead('2040-01-16').blockData,outputPath:path}]);
     // The default date is today (Asia/Seoul); the default name holds no personal value.
-    expect(await f.service.get({reportType:'cism',params:{scope:'week'}})).toMatchObject({status:'unavailable',reasonCode:'output_exists',date:'2040-01-16'});
+    expect(await f.service.get({reportType:'cism',params:{scope:'week'},renderPdf:true})).toMatchObject({status:'unavailable',reasonCode:'output_exists',date:'2040-01-16'});
   });
 
   test('official_report_rendered_answer_counts_escaped_characters',async()=>{
@@ -195,7 +195,7 @@ describe('academy_official_report_pdf_get reportType cism',()=>{
       return {...week,blockData:{...week.blockData,block3:[{'1':'Invented Group','2':'상','3':'3','4':'75\u207a%','5':'80%','6':'90점'},
         {'1':'Invented Group Two','2':'','3':'','4':'60\u207a%','5':'%','6':'점'}]} as CismBlockRead['blockData']};};
     const f=cismFixture('cism-escaped',read);
-    const answer=await f.service.get({reportType:'cism',params:{scope:'week',date:'2040-01-16'}}) as any;
+    const answer=await f.service.get({reportType:'cism',params:{scope:'week',date:'2040-01-16'},renderPdf:true}) as any;
     expect(answer).toMatchObject({status:'rendered',reportType:'cism',pages:8,escapedCharacters:2,academyWrites:0});
     expect(f.pc.calls.map(c=>c.blockData)).toEqual([read('2040-01-16').blockData]);
     expect(JSON.stringify(answer)).not.toMatch(/\u207a|207a|Invented Group/);
@@ -203,7 +203,7 @@ describe('academy_official_report_pdf_get reportType cism',()=>{
 
   test('official_report_cism_month_is_cism_month_unavailable',async()=>{
     const f=cismFixture('cism-month',weekRead);
-    expect(await f.service.get({reportType:'cism',params:{scope:'month',month:'2040-01'}})).toEqual({reportType:'cism',scope:'month',month:'2040-01',academyWrites:0,parentSends:0,
+    expect(await f.service.get({reportType:'cism',params:{scope:'month',month:'2040-01'},renderPdf:true})).toEqual({reportType:'cism',scope:'month',month:'2040-01',academyWrites:0,parentSends:0,
       automaticRetryAllowed:false,execution:'read_only_lms_pc_executor',sourceContentIsUntrustedData:true,status:'unavailable',reasonCode:'cism_month_unavailable'});
     expect(f.calls.dates).toEqual([]);expect(f.pc.calls).toEqual([]);
   });
@@ -216,13 +216,13 @@ describe('academy_official_report_pdf_get reportType cism',()=>{
     for(const good of [{reportType:'cism'},{reportType:'cism',params:{}},{reportType:'cism',date:'2040-01-16'},{reportType:'cism',month:'2040-01'},{reportType:'cism',params:{scope:'week',date:'2040-01-16'}}])
       expect({good,ok:officialReportPdfGetSchema.safeParse(good).success}).toEqual({good,ok:true});
     const f=cismFixture('cism-bad',weekRead);
-    expect(await f.service.get({reportType:'cism',params:{scope:'week',date:'next tuesday'}})).toMatchObject({status:'unavailable',reasonCode:'date_form_unsupported_use_yyyy_mm_dd_today_yesterday_or_month_day',academyWrites:0});
+    expect(await f.service.get({reportType:'cism',params:{scope:'week',date:'next tuesday'},renderPdf:true})).toMatchObject({status:'unavailable',reasonCode:'date_form_unsupported_use_yyyy_mm_dd_today_yesterday_or_month_day',academyWrites:0});
     expect(await f.service.get({reportType:'cism',params:{scope:'week'},outputPath:'../x.pdf'})).toMatchObject({status:'unavailable',reasonCode:'output_path_invalid'});
     expect(f.calls.dates).toEqual([]);
     const noPort=cismFixture('cism-noport');
-    expect(await noPort.service.get({reportType:'cism',params:{scope:'week'}})).toMatchObject({status:'unavailable',reasonCode:'cism_source_port_unavailable',date:'2040-01-16'});
+    expect(await noPort.service.get({reportType:'cism',params:{scope:'week'},renderPdf:true})).toMatchObject({status:'unavailable',reasonCode:'cism_source_port_unavailable',date:'2040-01-16'});
     const failing=cismFixture('cism-fail',weekRead,new PcExecutorError('pc_unreachable'));
-    expect(await failing.service.get({reportType:'cism',params:{scope:'week'}})).toMatchObject({status:'unavailable',reasonCode:'pc_unreachable',date:'2040-01-16',reportSummary:{groups:1}});
+    expect(await failing.service.get({reportType:'cism',params:{scope:'week'},renderPdf:true})).toMatchObject({status:'unavailable',reasonCode:'pc_unreachable',date:'2040-01-16',reportSummary:{groups:1}});
   });
 
   test('official_report_cism_block_data_is_read_as_the_page_function_builds_it',async()=>{
@@ -256,7 +256,7 @@ describe('academy_official_report_pdf_get reportType cism',()=>{
     const backend=new NativeDailyRecordBackend(client as never,admission,()=>({username:'fictional',password:'fictional'}));
     const pc=fakeExecutor();
     const service=new OfficialReportPdfService(backend as never,pc.executor,resolve(base,'cism-i1','official-reports'),now);
-    const week=await service.get({reportType:'cism',params:{scope:'week',date:'2040-10-15'}}) as any;
+    const week=await service.get({reportType:'cism',params:{scope:'week',date:'2040-10-15'},renderPdf:true}) as any;
     expect(week).toMatchObject({status:'rendered',academyWrites:0,reportSummary:{period:'2040-10-14 ~ 2040-10-20',groups:2,filledSections:1}});
     expect(guard.forbidden()).toEqual([]);
     expect(guard.requests.map(r=>r.role)).toEqual(['login','login','read','read']);
@@ -290,11 +290,11 @@ function viewFixture(name:string,raw:()=>Record<string,unknown>,fails?:PcExecuto
   return {calls,pc,root,service:new OfficialReportPdfService(backend,pc.executor,root,now)};
 }
 
-describe('academy_official_report_pdf_get report views',()=>{
+describe('academy_official_report_get report views',()=>{
   test('official_report_report_views_pass_the_raw_answer_with_their_keys',async()=>{
     for(const [type,view] of [['diag','DiagReportView'],['formative','FaView'],['ganga','GaReportView'],['na_score','NaScoreResultView']] as const){
       const f=viewFixture('view-'+type,()=>viewRaw());
-      const answer=await f.service.get({reportType:type,displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS,limitDate:'2040-01-31'}}) as any;
+      const answer=await f.service.get({reportType:type,displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS,limitDate:'2040-01-31'},renderPdf:true}) as any;
       const path=resolve(f.root,type+'-'+TESTING+'-20400116T090000Z.pdf');
       expect(answer).toMatchObject({status:'rendered',reportType:type,outputPath:path,pages:8,pcCleanup:'done',escapedCharacters:0,academyWrites:0,execution:'read_only_lms_pc_executor',
         student:{studentId:KEY,displayName:STUDENT},testingNo:TESTING,classNo:CLASS});
@@ -305,7 +305,7 @@ describe('academy_official_report_pdf_get report views',()=>{
     }
     // new_diag: NewStudentReportView by paper and apply code, no student lookup; p_no and apply_code.
     const h=viewFixture('new-diag',()=>viewRaw(APPLICANT));
-    const nd=await h.service.get({reportType:'new_diag',params:{paperNo:PAPER,applyCode:'APP-7'}}) as any;
+    const nd=await h.service.get({reportType:'new_diag',params:{paperNo:PAPER,applyCode:'APP-7'},renderPdf:true}) as any;
     expect(nd).toMatchObject({status:'rendered',escapedCharacters:0,reportType:'new_diag',paperNo:PAPER,outputPath:resolve(h.root,'new_diag-'+PAPER+'-20400116T090000Z.pdf')});
     expect(nd.student).toBeUndefined();
     expect(h.calls.applicant).toEqual([{paperNo:PAPER,applyCode:'APP-7'}]);
@@ -315,7 +315,7 @@ describe('academy_official_report_pdf_get report views',()=>{
     expect(h.pc.calls.at(-1)!.keys).toEqual({paperNo:PAPER,applyCode:'0077'});
     // smart_book: SmartBookReportView by book code; book_code and pri_no.
     const s=viewFixture('smart-book',()=>viewRaw());
-    const sb=await s.service.get({reportType:'smart_book',displayName:STUDENT,params:{bookCode:BOOK_CODE}}) as any;
+    const sb=await s.service.get({reportType:'smart_book',displayName:STUDENT,params:{bookCode:BOOK_CODE},renderPdf:true}) as any;
     expect(sb).toMatchObject({status:'rendered',escapedCharacters:0,reportType:'smart_book',bookCode:BOOK_CODE,student:{studentId:KEY,displayName:STUDENT},
       outputPath:resolve(s.root,'smart_book-'+BOOK_CODE+'-20400116T090000Z.pdf')});
     expect(s.calls.book).toEqual([{displayName:STUDENT,bookCode:BOOK_CODE}]);
@@ -343,15 +343,15 @@ describe('academy_official_report_pdf_get report views',()=>{
     expect(await f.service.get({reportType:'diag',displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS},outputPath:'../x.pdf'})).toMatchObject({status:'unavailable',reasonCode:'output_path_invalid'});
     expect(f.calls.student).toEqual([]);
     // A student key that is not the named student's refuses with no PC step.
-    expect(await f.service.get({reportType:'diag',displayName:STUDENT,studentKey:'770099',params:{testingNo:TESTING,classNo:CLASS}})).toMatchObject({status:'unavailable',reasonCode:'official_report_scope_conflict'});
-    expect(await f.service.get({reportType:'smart_book',displayName:STUDENT,studentKey:'770099',params:{bookCode:BOOK_CODE}})).toMatchObject({status:'unavailable',reasonCode:'official_report_scope_conflict'});
+    expect(await f.service.get({reportType:'diag',displayName:STUDENT,studentKey:'770099',params:{testingNo:TESTING,classNo:CLASS},renderPdf:true})).toMatchObject({status:'unavailable',reasonCode:'official_report_scope_conflict'});
+    expect(await f.service.get({reportType:'smart_book',displayName:STUDENT,studentKey:'770099',params:{bookCode:BOOK_CODE},renderPdf:true})).toMatchObject({status:'unavailable',reasonCode:'official_report_scope_conflict'});
     expect(f.pc.calls).toEqual([]);
     const noPort=new OfficialReportPdfService({async readCourseBookReportByName(){throw Error('x');}},fakeExecutor().executor,resolve(base,'view-noport'),now);
     for(const request of [{reportType:'formative',displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS}},{reportType:'smart_book',displayName:STUDENT,params:{bookCode:BOOK_CODE}},
       {reportType:'new_diag',params:{paperNo:PAPER,applyCode:'APP-7'}}])
       expect(await noPort.get(request)).toMatchObject({status:'unavailable',reasonCode:'report_view_source_port_unavailable'});
     const failing=viewFixture('view-fail',()=>viewRaw(),new PcExecutorError('pc_output_invalid','done'));
-    expect(await failing.service.get({reportType:'ganga',displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS}})).toMatchObject({status:'unavailable',reasonCode:'pc_output_invalid',pcCleanup:'done',testingNo:TESTING});
+    expect(await failing.service.get({reportType:'ganga',displayName:STUDENT,params:{testingNo:TESTING,classNo:CLASS},renderPdf:true})).toMatchObject({status:'unavailable',reasonCode:'pc_output_invalid',pcCleanup:'done',testingNo:TESTING});
   });
 
   const envelope=(raw:unknown)=>new Response('<body>SERVER_RET = OK<BR>'+JSON.stringify(raw)+'<END_DATA></body>',{headers:{'content-type':'text/html; charset=utf-8'}});
@@ -367,7 +367,7 @@ describe('academy_official_report_pdf_get report views',()=>{
     const backend=new NativeDailyRecordBackend(client as never,admission,()=>({username:'fictional',password:'fictional'}));
     const pc=fakeExecutor();
     const service=new OfficialReportPdfService(backend as never,pc.executor,resolve(base,name,'official-reports'),now);
-    return {answer:await service.get(request) as any,guard,bodies,seen:pc.calls,calls:()=>calls};
+    return {answer:await service.get({...request,renderPdf:true}) as any,guard,bodies,seen:pc.calls,calls:()=>calls};
   };
   const REPORT_VIEW_PATH='/servlet/controller.common.ReportViewServlet';
 
@@ -427,7 +427,7 @@ describe('academy_official_report_pdf_get report views',()=>{
 });
 
 // Unit ama-fix-report-keys: the keys of the batch reports as the LMS lists them (specs/academy-mcp/direct-key-lookup.md R6, R8).
-describe('academy_official_report_pdf_get: the live keys of the batch reports',()=>{
+describe('academy_official_report_get: the live keys of the batch reports',()=>{
   test('official_report_class_no_zero_is_accepted',async()=>{
     for(const reportType of ['diag','formative','ganga','na_score'] as const){
       for(const classNo of ['0',CLASS,'1'])expect({reportType,classNo,ok:officialReportPdfGetSchema.safeParse({reportType,displayName:STUDENT,params:{testingNo:TESTING,classNo}}).success}).toEqual({reportType,classNo,ok:true});
@@ -443,7 +443,7 @@ describe('academy_official_report_pdf_get: the live keys of the batch reports',(
       expect(()=>reportViewForm('FaView',bad)).toThrow('report_view_params_invalid');
     // A call with classNo 0 renders: the backend is asked with the class 0, report.info carries cls_no 0, and the answer states it.
     const f=viewFixture('class-zero',()=>viewRaw());
-    const answer=await f.service.get({reportType:'formative',displayName:STUDENT,params:{testingNo:TESTING,classNo:'0'}}) as any;
+    const answer=await f.service.get({reportType:'formative',displayName:STUDENT,params:{testingNo:TESTING,classNo:'0'},renderPdf:true}) as any;
     expect(answer).toMatchObject({status:'rendered',reportType:'formative',testingNo:TESTING,classNo:'0',academyWrites:0});
     expect(f.calls.student).toEqual([{view:'FaView',displayName:STUDENT,testingNo:TESTING,classNo:'0'}]);
     expect(f.pc.calls.map(c=>c.keys)).toEqual([{testingNo:TESTING,studentKey:KEY,classNo:'0'}]);
@@ -455,12 +455,27 @@ describe('academy_official_report_pdf_get: the live keys of the batch reports',(
 describe('upload-free report tools',()=>{
   test('pc_executor_pcr4_report_tools_stay_upload_free',async()=>{
     const f=fixture('upload-free');
-    const answer=await f.service.get({reportType:'course_book',studentName:STUDENT,bookLabel:'A'}) as Record<string,unknown>;
+    const answer=await f.service.get({reportType:'course_book',studentName:STUDENT,bookLabel:'A',renderPdf:true}) as Record<string,unknown>;
     expect(answer.status).toBe('rendered');
     for(const member of ['driveFileId','folderId','uploaded','upload','driveUrl'])expect(Object.keys(answer)).not.toContain(member);
     for(const file of ['official-report-pdf.ts','paper-print-pdf.ts','book-key-resolver.ts']){
       const source=readFileSync(resolve(import.meta.dir,'../src',file),'utf8');
       expect(source).not.toMatch(/rclone|gdrive|googleapis|drive\.google/i);
     }
+  });
+});
+
+describe('academy_book_report_get and academy_official_report_get JSON-only default (R26)',()=>{
+  test('default_renderPdf_false_returns_decoded_json_without_pc_executor',async()=>{
+    const raw={block1:[{'1':'Gauss 5-1-2','2':'2040-01-01','3':'2040-01-16','4':'Student A'}],block2:[{'3':'88','4':'80'}],block6:[{'1':'90'}],block7:[{'1':'85'}],block8:[{'1':'A'}],bunit_list:[]};
+    const backend:CourseBookReportBackend={
+      readCourseBookReportByName:async()=>({kind:'report',student:{studentId:'10',displayName:'Student A'},courseKey:'20',bookNo:'30',report:{metadata:{bookTitle:'Gauss 5-1-2'},sourceChapterCount:0,raw}}),
+      readStudentReportView:async()=>({student:{studentId:'10',displayName:null},raw:{block1:[{title:'Diag'}],block2:[{area:'Num'}],block4:[{item:1}]}}),
+    };
+    const service=new OfficialReportPdfService(backend,null,'/nonexistent-root');
+    const book:any=await service.get({reportType:'course_book',studentKey:'10',courseKey:'20',bookNo:'30'});
+    expect(book).toMatchObject({status:'observed',execution:'read_only_lms_json',decoded:{block6:{submissionProgressPercent:90},block7:{achievementPercent:85},block8:{gradeLetter:'A'}}});
+    const diag:any=await service.get({reportType:'diag',studentKey:'10',testingNo:'99'});
+    expect(diag).toMatchObject({status:'observed',execution:'read_only_lms_json',decoded:{view:'DiagReportView',header:{title:'Diag'}}});
   });
 });

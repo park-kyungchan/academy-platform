@@ -9,7 +9,7 @@ import {readOnlyAnnotations} from './contracts.ts';
 import {academyRoutingDescription} from './routing-context.ts';
 import {structuredFailure} from './read-failure.ts';
 import {
-  readAssessmentResults,readItemInfo,readPaperGet,readStudentGet,readTextbookResults,resolveStudent,toEntityFailure,ASSESSMENT_TEST_TYPES,
+  readAssessmentResults,readItemInfo,readPaperGet,readStudentBrief,readStudentGet,readTextbookResults,resolveStudent,toEntityFailure,ASSESSMENT_TEST_TYPES,
   type EntityReadContext,
 } from './entity-read-tools.ts';
 import {registerHtmlReadTools,type HtmlReadPort} from './html-read-tools.ts';
@@ -39,6 +39,7 @@ const invalid=(reasonCode:string,checked:string[],nextAction:string)=>result({..
 const text=z.string().trim().min(1).max(200);
 const student={studentKey:text.optional(),studentName:text.optional()};
 
+export const studentBriefSchema=z.object({...student,date:text.optional(),assessmentDays:z.number().int().min(1).max(90).optional(),bookLabel:text.optional(),preResolvedBindings:preResolvedBindingsSchema.optional()});
 export const studentGetSchema=z.object({...student,courseKey:text.optional(),includeUnits:z.boolean().optional(),teacherKey:text.optional(),branchWide:z.boolean().optional(),includeReserved:z.boolean().optional()});
 /** `unitCode` ("4", "4-5") and `sectionKind` ("필수예제") filter the sections by their title; `preResolvedBindings` is bridge-set like the book report's. */
 export const textbookResultsSchema=z.object({...student,bookLabel:text.optional(),courseKey:text.optional(),bookNo:text.optional(),sourceTitles:z.array(text).max(64).optional(),
@@ -47,11 +48,11 @@ export const assessmentResultsSchema=z.object({...student,startDate:text.optiona
 export const paperGetSchema=z.object({paperNo:text.optional(),paperCode:text.optional(),testingNo:text.optional(),...student,printCase:z.enum(['teacher_paper','student_paper','answer_paper']).optional()});
 export const itemInfoSchema=z.object({labels:z.array(text).min(1).max(32)});
 /** `preResolvedBindings` is not a member of the published surface: the bridge sets it from `edu-academy-memory` (PC-R2) and drops any value a caller sends. */
-export const bookReportSchema=z.object({...student,bookLabel:text.optional(),courseKey:text.optional(),bookNo:text.optional(),outputPath:z.string().max(512).optional(),
+export const bookReportSchema=z.object({...student,bookLabel:text.optional(),courseKey:text.optional(),bookNo:text.optional(),renderPdf:z.boolean().optional(),outputPath:z.string().max(512).optional(),
   preResolvedBindings:preResolvedBindingsSchema.optional()});
 export const officialReportSchema=z.object({
   reportType:z.enum(['cism','diag','new_diag','formative','ganga','na_score','smart_book']),...student,
-  testingNo:text.optional(),classNo:text.optional(),bookCode:text.optional(),paperNo:text.optional(),applyCode:text.optional(),date:text.optional(),outputPath:z.string().max(512).optional(),
+  testingNo:text.optional(),classNo:text.optional(),bookCode:text.optional(),paperNo:text.optional(),applyCode:text.optional(),date:text.optional(),renderPdf:z.boolean().optional(),outputPath:z.string().max(512).optional(),
 });
 export const paperPrintSchema=z.object({paperNo:text.optional(),printCase:z.enum(['teacher_paper','student_paper','answer_paper']).optional(),testingNo:text.optional(),...student,outputPath:z.string().max(512).optional()});
 /** The review of a DailyRecord write, or (reconcile true / resolution given) the reconcile of uncertain dispatches. All members optional at the schema: the service names what is missing. */
@@ -76,6 +77,13 @@ export function registerEntitySurface(server:McpServer,deps:SurfaceDeps){
     return run(deps.ports().entity,input);
   };
   const unavailableData=()=>unavailable().structuredContent;
+  add(server,'academy_student_brief_get','Bounded 1-call student lesson brief',
+    '1-call bounded student prep: courses/classStatus, read-only dailyRecord, prestudy (<=10), assessments (<=30, assessmentDays 1..90 default 30), and optional compact bookReportSummary when bookLabel is set.',
+    studentBriefSchema,async input=>{
+      if(!deps.ports)return unavailableData();
+      const p=deps.ports();
+      return readStudentBrief(p.entity,input,{htmlPort:p.html,official:deps.official});
+    });
   add(server,'academy_student_get','Student, courses and teachers',
     'Roster (no student given; optional teacherKey, branchWide, includeReserved) or one student: courses (active and completed, with teacherKey and teacherName), workbooks, class status, optional units. studentKey and/or studentName.',
     studentGetSchema,withCtx((ctx,i)=>readStudentGet(ctx,i)));
@@ -128,42 +136,41 @@ export function registerEntitySurface(server:McpServer,deps:SurfaceDeps){
       return deps.daily.review(rest);
     },{...readOnlyAnnotations,openWorldHint:true});
 
-  // Flat PDF tools over the PC-executor services.
-  add(server,'academy_book_report_pdf_get','Course-book report PDF (active or completed book)',
-    'Official textbook report PDF made on the PC. studentKey/studentName; bookLabel (e.g. 가우스 5-1-2) or courseKey+bookNo. Saved under the owner root: outputPath, sha256, pages. No upload.',
+  // Unified JSON+PDF report tools (renderPdf default false; PC executor on renderPdf: true or outputPath).
+  add(server,'academy_book_report_get','Course-book report JSON / PDF (active or completed book)',
+    'Decoded course-book report JSON (block1..12) by default; set renderPdf: true or outputPath to render official PDF on the PC. studentKey/studentName; bookLabel or courseKey+bookNo. No upload.',
     bookReportSchema,async input=>{
       if(!deps.ports)return unavailableData();
       const ctx=deps.ports().entity;
       try{
-        const s=await studentOf(ctx,input);
-        if(!s.studentName)return invalid('student_name_required',['studentName'],'Give studentName (the LMS name) with the student.').structuredContent;
-        // Flat keys; the service resolves them in four layers (src/book-key-resolver.ts) and refuses with `archived_book_no_unrecorded` when no source holds the number.
-        return await deps.official.get({reportType:'course_book',displayName:s.studentName,studentKey:s.studentKey,
+        const s=await resolveStudent(ctx,{...(input.studentKey?{studentKey:input.studentKey}:{}),...(input.studentName?{studentName:input.studentName}:{})},{branchWide:true});
+        return await deps.official.get({reportType:'course_book',studentKey:s.studentKey,...(s.studentName?{displayName:s.studentName}:{}),
           ...(input.bookLabel!==undefined?{bookLabel:input.bookLabel}:{}),...(input.courseKey!==undefined?{courseKey:input.courseKey}:{}),
           ...(input.bookNo!==undefined?{bookNo:input.bookNo}:{}),...(input.preResolvedBindings!==undefined?{preResolvedBindings:input.preResolvedBindings}:{}),
-          ...(input.outputPath!==undefined?{outputPath:input.outputPath}:{})});
-      }catch(error){return toEntityFailure(error,['academy_book_report_pdf_get']);}
+          ...(input.renderPdf!==undefined?{renderPdf:input.renderPdf}:{}),...(input.outputPath!==undefined?{outputPath:input.outputPath}:{})});
+      }catch(error){return toEntityFailure(error,['academy_book_report_get']);}
     },{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true});
-  add(server,'academy_official_report_pdf_get','Official report PDF (cism, diag, new_diag, formative, ganga, na_score, smart_book)',
-    'Official StudyQ PDF made on the PC. cism: date. diag|formative|ganga|na_score: student + testingNo (classNo default 0). smart_book: student + bookCode. new_diag: paperNo + applyCode. Members that do not apply are ignored.',
+  add(server,'academy_official_report_get','Official report JSON / PDF (cism, diag, new_diag, formative, ganga, na_score, smart_book)',
+    'Decoded official StudyQ report JSON + lossless raw by default; set renderPdf: true or outputPath to render official PDF on the PC. cism: date. diag|formative|ganga|na_score: student + testingNo (classNo default 0). smart_book: student + bookCode. new_diag: paperNo + applyCode.',
     officialReportSchema,async input=>{
       try{
         const t=input.reportType as string,missing=(...k:string[])=>k.filter(x=>input[x]===undefined);
         const need=t==='cism'?[]:t==='new_diag'?missing('paperNo','applyCode'):t==='smart_book'?missing('bookCode'):missing('testingNo');
         if(need.length)return invalid('required_member_missing:'+need.join(','),need,'Give '+need.join(', ')+' for reportType '+t+'.').structuredContent;
-        const base:Record<string,unknown>={reportType:t,...(input.outputPath!==undefined?{outputPath:input.outputPath}:{})};
+        const base:Record<string,unknown>={reportType:t,...(input.renderPdf!==undefined?{renderPdf:input.renderPdf}:{}),...(input.outputPath!==undefined?{outputPath:input.outputPath}:{})};
         if(t==='cism')return await deps.official.get({...base,params:{scope:'week',...(input.date!==undefined?{date:input.date}:{})}});
         if(t==='new_diag')return await deps.official.get({...base,params:{paperNo:input.paperNo,applyCode:input.applyCode}});
         let name=input.studentName as string|undefined;
-        // MJ-5: a studentKey given with the name is verified against it (student_key_name_conflict), never dropped; a name alone is used as it is.
-        if(!name||input.studentKey!==undefined){
+        let studentKey=input.studentKey as string|undefined;
+        if(!name||studentKey!==undefined){
           if(!deps.ports)return unavailableData();
-          name=(await studentOf(deps.ports().entity,input)).studentName??name;
+          const s=await resolveStudent(deps.ports().entity,{...(studentKey?{studentKey}:{}),...(name?{studentName:name}:{})},{branchWide:true});
+          studentKey=s.studentKey;
+          name=s.studentName??name;
         }
-        if(!name)return invalid('student_name_required',['studentName'],'Give studentName (the LMS name) with the student.').structuredContent;
         const params=t==='smart_book'?{bookCode:input.bookCode}:{testingNo:input.testingNo,classNo:input.classNo??'0'};
-        return await deps.official.get({...base,displayName:name,params});
-      }catch(error){return toEntityFailure(error,['academy_official_report_pdf_get']);}
+        return await deps.official.get({...base,...(name!==undefined?{displayName:name}:{}),...(studentKey!==undefined?{studentKey}:{}),params});
+      }catch(error){return toEntityFailure(error,['academy_official_report_get']);}
     },{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true});
   add(server,'academy_paper_print_pdf_get','Print PDFs of a paper or an attempt score paper',
     'Native PDFs made on the PC. paperNo (+printCase, default teacher_paper) prints the paper; testingNo + student prints that attempt\'s score paper.',

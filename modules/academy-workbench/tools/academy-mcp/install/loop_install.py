@@ -30,7 +30,7 @@ RETIRED_TOOLS = {'academy_runtime_inspect', 'academy_student_resolve', 'academy_
     'academy_prestudy_report_get', 'academy_cism_weekly_get', 'academy_cism_month', 'academy_paper_headers',
     'academy_paper_definition_lookup', 'academy_printed_paper_lookup',
     # earlier bridge compositions and upstream endpoint tools (src/runtime-release.ts treated them as retired too)
-    'academy_runtime_read_admission', 'academy_item_label_scope', 'academy_find_item_labels', 'academy_review_type_questions', 'academy_cism_section', 'academy_student_metadata', 'academy_textbook_section_results', 'academy_query', 'academy_source_status', 'academy_dailytest_history_with_headers'}
+    'academy_runtime_read_admission', 'academy_item_label_scope', 'academy_find_item_labels', 'academy_review_type_questions', 'academy_cism_section', 'academy_student_metadata', 'academy_textbook_section_results', 'academy_query', 'academy_source_status', 'academy_dailytest_history_with_headers', 'academy_book_report_pdf_get', 'academy_official_report_pdf_get'}
 RETIRED_ENDPOINTS = {'paper1', 'paper2', 'saved'}
 def prune_registry(reg):
     keep = [r for r in reg if r['endpoint'] not in RETIRED_ENDPOINTS and r['tool']['name'] not in RETIRED_TOOLS and r['upstreamName'] not in RETIRED_TOOLS]

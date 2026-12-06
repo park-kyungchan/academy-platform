@@ -1,9 +1,14 @@
 {
   "schemaVersion": "academy.runtime-exposure/1",
-  "note": "Canonical exposure of the 23 tools of release/surface.json (the published surface of the bridge); the manifest names exactly those tools. One declaration for all runtimes (P2). Reads open first. The four *_save tools are gated writes: each takes a reviewToken of its *_review tool and the verbatim user approval, records its attempt in the owner ledger and is settled by a read-only readback. academy_dailyrecord_save with the owner workflow requires a prior recorded review and records who saved; without it a launch-pinned save admission applies and stays fail-closed without an owner write backend. academy_cism_weekly_save fills supported empty fields or explicitly requested narrative completions with durable dispatch and exact source readback. PDF generation and parent sending remain separate effects. Tools of the earlier surfaces (academy_student_history_get, academy_query and the others the bridge no longer publishes) are not declared here.",
+  "note": "Canonical exposure of the 24 tools of release/surface.json (the published surface of the bridge); the manifest names exactly those tools. One declaration for all runtimes (P2). Reads open first. The four *_save tools are gated writes: each takes a reviewToken of its *_review tool and the verbatim user approval, records its attempt in the owner ledger and is settled by a read-only readback. academy_dailyrecord_save with the owner workflow requires a prior recorded review and records who saved; without it a launch-pinned save admission applies and stays fail-closed without an owner write backend. academy_cism_weekly_save fills supported empty fields or explicitly requested narrative completions with durable dispatch and exact source readback. PDF generation and parent sending remain separate effects. Tools of the earlier surfaces (academy_student_history_get, academy_query and the others the bridge no longer publishes) are not declared here.",
   "tools": [
     {
       "name": "academy_runtime_identity",
+      "class": "read",
+      "exposure": "open"
+    },
+    {
+      "name": "academy_student_brief_get",
       "class": "read",
       "exposure": "open"
     },
@@ -83,12 +88,12 @@
       "exposure": "open"
     },
     {
-      "name": "academy_book_report_pdf_get",
+      "name": "academy_book_report_get",
       "class": "read",
       "exposure": "open"
     },
     {
-      "name": "academy_official_report_pdf_get",
+      "name": "academy_official_report_get",
       "class": "read",
       "exposure": "open"
     },

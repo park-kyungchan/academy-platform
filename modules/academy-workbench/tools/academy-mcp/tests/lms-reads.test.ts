@@ -884,7 +884,7 @@ describe('lms-reads: view test_results lists the keys of the batch reports',()=>
     expect((await w.schedule.get({...NEW_DIAG_INPUT,displayName:'Invented Nobody'}) as any).rows).toEqual([]);
     expect(w.ops()).toEqual(['GET TestResultList','GET TestResultList','GET TestResultList']);
     expect(w.guard.forbidden()).toEqual([]);
-    // The keys are what academy_official_report_pdf_get takes for reportType new_diag.
+    // The keys are what academy_official_report_get takes for reportType new_diag.
     expect(filtered.rows[0]).toMatchObject({paperNo:'6600001',applyCode:'9001001'});
     for(const sortDate of ['1','2','3','11','12','13','14','15','16'])expect(lmsScheduleGetSchema.safeParse({...NEW_DIAG_INPUT,sortDate}).success).toBe(true);
     expect(await wire({TestResultList:testResultsPage(DIAGNOSES,{teacher:'99002'})}).schedule.get(NEW_DIAG_INPUT)).toMatchObject({status:'unavailable',reasonCode:'scope_conflict'});
@@ -900,7 +900,7 @@ describe('lms-reads: the tool surface and the lesson-day skill',()=>{
   test('lms_reads_surface_replaces_the_schedule_multiplexer_by_single_purpose_tools',()=>{
     // U4: the 4-view multiplexer is retired (TS-R3); attendance, CISM, prestudy, student and assessment reads are flat tools.
     expect(surface.tools.find(t=>t.name==='academy_lms_schedule_get')).toBeUndefined();
-    expect(surface.tools).toHaveLength(23);
+    expect(surface.tools).toHaveLength(24);
     expect(bytes(surface.tools)).toBeLessThanOrEqual(30000);
     const attendance=surface.tools.find(t=>t.name==='academy_attendance_get')!;
     expect(Object.keys(attendance.inputSchema.properties)).toEqual(['date','startDate','endDate','groupKey']);

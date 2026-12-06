@@ -599,10 +599,10 @@ describe('section keys (specs/academy-mcp/direct-key-lookup.md R14)',()=>{
  });
 });
 
-// ---- PC-R2: the four-layer book key resolution of academy_book_report_pdf_get (specs/academy-mcp/pc-executor.md) ----------------------
+// ---- PC-R2: the four-layer book key resolution of academy_book_report_get (specs/academy-mcp/pc-executor.md) ----------------------
 const courseList=(rows:{course_key:number;course_name:string;course_status:number}[])=>JSON.stringify({result:'OK',data:{teacher_list:[],course_list:rows}});
 const preResolved:PreResolvedBinding[]=[{courseKey:COURSE,bookNo:BOOK,bookLabel:MEMORY_LABEL}];
-describe('academy_book_report_pdf_get key resolution (PC-R2)',()=>{
+describe('academy_book_report_get key resolution (PC-R2)',()=>{
  test('pc_executor_pcr2_active_books_are_cached_and_stay_resolvable_after_they_leave_the_live_list',async()=>{
   const dir=await mkdtemp(resolve(tmpdir(),'book-keys-backend-'));await chmodDir(dir,0o700);
   try{
@@ -682,7 +682,7 @@ esac
   try{
    const withMemory=await launch(['--memory-bindings',memoryBin,store]);
    const forged=[{courseKey:'1',bookNo:'2',bookLabel:'forged'}];
-   const answer:any=await withMemory.client.callTool({name:'academy_book_report_pdf_get',arguments:{studentName:STUDENT,studentKey:KEY,bookLabel:'가우스 1-1',preResolvedBindings:forged}},{timeout:60000});
+   const answer:any=await withMemory.client.callTool({name:'academy_book_report_get',arguments:{studentName:STUDENT,studentKey:KEY,bookLabel:'가우스 1-1',preResolvedBindings:forged}},{timeout:60000});
    // The bridge's reading replaces what the caller sent; the bad row of the store is dropped.
    expect(answer.structuredContent.received).toEqual({studentName:STUDENT,studentKey:KEY,bookLabel:'가우스 1-1',preResolvedBindings:[{courseKey:COURSE,bookNo:BOOK,bookLabel:MEMORY_LABEL}]});
    // Only reads of the store, always with --store first.
@@ -690,25 +690,25 @@ esac
    expect(lines.length).toBeGreaterThan(0);
    for(const line of lines)expect(line).toMatch(new RegExp('^--store '+store.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+' (roster|show student inv-one|due inv-one \\d{4}-\\d{2}-\\d{2})$'));
    // A call with no student name forwards nothing (the caller's own value is dropped).
-   const noName:any=await withMemory.client.callTool({name:'academy_book_report_pdf_get',arguments:{courseKey:COURSE,bookNo:BOOK,preResolvedBindings:forged}},{timeout:60000});
+   const noName:any=await withMemory.client.callTool({name:'academy_book_report_get',arguments:{courseKey:COURSE,bookNo:BOOK,preResolvedBindings:forged}},{timeout:60000});
    expect(noName.structuredContent.received).toEqual({courseKey:COURSE,bookNo:BOOK});
    await withMemory.client.close();await withMemory.transport.close();
    // Without --memory-bindings the bridge forwards nothing, and a caller's value never passes.
    const without=await launch([]);
-   const bare:any=await without.client.callTool({name:'academy_book_report_pdf_get',arguments:{studentName:STUDENT,bookLabel:'x',preResolvedBindings:forged}},{timeout:60000});
+   const bare:any=await without.client.callTool({name:'academy_book_report_get',arguments:{studentName:STUDENT,bookLabel:'x',preResolvedBindings:forged}},{timeout:60000});
    expect(bare.structuredContent.received).toEqual({studentName:STUDENT,bookLabel:'x'});
    await without.client.close();await without.transport.close();
    // The launcher passes the bridge no argument: <base>/memory-bindings.json (written by endpoint_install.py) configures it.
    const file=resolve(base,'memory-bindings.json');
    await writeFile(file,JSON.stringify({schemaVersion:'academy.memory-bindings/1',memoryBin,storePath:store}),{mode:0o600});
    const byFile=await launch([]);
-   const viaFile:any=await byFile.client.callTool({name:'academy_book_report_pdf_get',arguments:{studentName:STUDENT,bookLabel:'가우스 1-1'}},{timeout:60000});
+   const viaFile:any=await byFile.client.callTool({name:'academy_book_report_get',arguments:{studentName:STUDENT,bookLabel:'가우스 1-1'}},{timeout:60000});
    expect(viaFile.structuredContent.received.preResolvedBindings).toEqual([{courseKey:COURSE,bookNo:BOOK,bookLabel:MEMORY_LABEL}]);
    await byFile.client.close();await byFile.transport.close();
    // A file another user could write, or of another shape, configures nothing.
    await chmod(file,0o666);
    const loose=await launch([]);
-   const none:any=await loose.client.callTool({name:'academy_book_report_pdf_get',arguments:{studentName:STUDENT,bookLabel:'x'}},{timeout:60000});
+   const none:any=await loose.client.callTool({name:'academy_book_report_get',arguments:{studentName:STUDENT,bookLabel:'x'}},{timeout:60000});
    expect(none.structuredContent.received).toEqual({studentName:STUDENT,bookLabel:'x'});
    await loose.client.close();await loose.transport.close();
   }finally{await rm(base,{recursive:true,force:true});}

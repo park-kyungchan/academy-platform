@@ -76,3 +76,16 @@ export function readReportViewEnvelope(text:string):Record<string,unknown>{
   try{return readInputRecord(JSON.parse(match[1]));}
   catch{throw Error('report_view_unqualified');}
 }
+
+/** Best-effort structured decoding of all 6 ReportViewServlet views without throwing on optional/extra fields. */
+export function decodeReportView(view:ReportViewName,raw:Record<string,unknown>){
+  const blocks:Record<string,unknown[]>={};
+  for(const [k,v] of Object.entries(raw)){
+    if(/^block\d+$/i.test(k)&&Array.isArray(v))blocks[k]=v;
+  }
+  const b1=Array.isArray(raw.block1)?raw.block1:[];
+  const header=b1[0]&&typeof b1[0]==='object'&&!Array.isArray(b1[0])?b1[0] as Record<string,unknown>:null;
+  const areaSummary=Array.isArray(raw.block2)?raw.block2:[];
+  const itemSummary=Array.isArray(raw.block4)?raw.block4:Array.isArray(raw.exam_list)?raw.exam_list:[];
+  return {view,header,areaSummary,itemSummary,blocks};
+}

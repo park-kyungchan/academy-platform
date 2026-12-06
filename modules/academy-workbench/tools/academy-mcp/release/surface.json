@@ -12,6 +12,32 @@
    }
   },
   {
+   "name": "academy_student_brief_get",
+   "title": "학생 수업 준비 요약",
+   "description": "1-call bounded student prep: courses/classStatus, read-only dailyRecord, prestudy (<=10), assessments (<=30, assessmentDays 1..90 default 30), optional compact bookReportSummary when bookLabel is set.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "studentKey": {
+      "type": "string"
+     },
+     "studentName": {
+      "type": "string"
+     },
+     "date": {
+      "type": "string"
+     },
+     "assessmentDays": {
+      "type": "integer"
+     },
+     "bookLabel": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
    "name": "academy_student_get",
    "title": "학생·수강·담당 교사",
    "description": "No student: teacher/colleague roster (teacherKey, branchWide, includeReserved). With studentKey/studentName: student, teachers, courses (active/completed), workbooks, class status; courseKey or includeUnits adds units.",
@@ -520,9 +546,9 @@
    }
   },
   {
-   "name": "academy_book_report_pdf_get",
-   "title": "교재 학습 리포트 PDF",
-   "description": "Official textbook report PDF of one student book (active or completed), made on the PC: bookLabel or courseKey+bookNo. Saved in the owner root: outputPath, sha256, pages. No upload.",
+   "name": "academy_book_report_get",
+   "title": "교재 학습 리포트 JSON/PDF",
+   "description": "Decoded textbook report JSON (block1..12) of one student book (active or completed); renderPdf true or outputPath renders official PDF on the PC. bookLabel or courseKey+bookNo. No upload.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -541,6 +567,9 @@
      "bookNo": {
       "type": "string"
      },
+     "renderPdf": {
+      "type": "boolean"
+     },
      "outputPath": {
       "type": "string"
      }
@@ -549,9 +578,9 @@
    }
   },
   {
-   "name": "academy_official_report_pdf_get",
-   "title": "공식 리포트 PDF",
-   "description": "Official StudyQ PDF on the PC. cism: date. diag|formative|ganga|na_score: student + testingNo (classNo default 0). smart_book: student + bookCode. new_diag: paperNo + applyCode. Saved in the owner root: outputPath, sha256, pages.",
+   "name": "academy_official_report_get",
+   "title": "공식 리포트 JSON/PDF",
+   "description": "Decoded official StudyQ report JSON + raw; renderPdf true or outputPath renders PDF on the PC. cism: date. diag|formative|ganga|na_score: student + testingNo (classNo default 0). smart_book: student + bookCode. new_diag: paperNo + applyCode.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -590,6 +619,9 @@
      },
      "date": {
       "type": "string"
+     },
+     "renderPdf": {
+      "type": "boolean"
      },
      "outputPath": {
       "type": "string"
