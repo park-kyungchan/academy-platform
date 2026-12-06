@@ -986,7 +986,7 @@ describe('lms-reads U3b: academy_prestudy_get over direct CourseDManageServlet (
   test('student_history_sh8_expired_video_detail_preserves_ai_report_and_non_expired_fail_refuses',async()=>{
     const expiredPort=u3bPort({
       direct:{GetPreStudyInfo:()=>({result:'FAIL',fail_message:'expired',prestudy_key:12346,analysis_key:9001,encoding_result:'EXPIRED',use_prestudy_ai_report:'yes',score:88,status:'C'})},
-      html:()=>aiReportHtml(),
+      html:()=>aiReportPage,
     });
     const out:any=await prestudyGet({prestudyKey:'12346'},expiredPort.port);
     expect(out.status).toBe('observed');

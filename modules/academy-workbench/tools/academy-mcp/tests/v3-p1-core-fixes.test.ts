@@ -9,7 +9,7 @@ import {persistTextbookPdf} from '../../../../../apps/academy/dc-gang-a/src/lms/
 
 describe('v3-p1-core-fixes: H2, H3, and textbook PDF persistence',()=>{
   test('h2_historical_binding_reader_supports_studentKey_only_and_skips_empty',async()=>{
-    const calls:readonly string[][]=[];
+    const calls:(readonly string[])[]=[];
     const reader=new EduAcademyMemoryBindingReader(async args=>{
       calls.push(args);
       if(args[0]==='roster')return 'stu-a\tInvented A\n';
