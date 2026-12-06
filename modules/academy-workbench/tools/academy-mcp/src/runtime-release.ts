@@ -10,7 +10,7 @@ import {retiredToolNames} from './consolidated-tools.ts';
 const paperScopesSchema=z.unknown();
 
 const pin=z.object({path:z.string().refine(isAbsolute),sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
-const commonRelease={generation:z.string().regex(/^[a-zA-Z0-9._-]{1,64}$/),routing:pin,endpoints:pin,registry:pin,surface:pin.optional()};
+const commonRelease={generation:z.string().regex(/^[a-zA-Z0-9._-]{1,64}$/),routing:pin,endpoints:pin,registry:pin,surface:pin.optional(),textbookStructure:pin.optional()};
 const releaseSchema=z.discriminatedUnion('schemaVersion',[
   z.object({schemaVersion:z.literal('academy.mcp-release/1'),...commonRelease}).strict(),
   z.object({schemaVersion:z.literal('academy.mcp-release/2'),...commonRelease,bridge:artifactPinSchema,
@@ -94,9 +94,11 @@ export async function loadRuntimeRelease(base:string){
   const after=await readPointer(base);
   if(after===null||createHash('sha256').update(pointer).digest('hex')!==createHash('sha256').update(after).digest('hex'))throw Error('release_pointer_changed');
   return {generation:release.generation,endpoints,registry,endpointIdentities,paperScopes:routing.paperScopes,surface,instructions,
+    textbookStructure:release.textbookStructure??null,
     identity:{schemaVersion:release.schemaVersion,generation:release.generation,
       pointerSha256:createHash('sha256').update(pointer).digest('hex'),routingSha256:release.routing.sha256,
       endpointsSha256:release.endpoints.sha256,registrySha256:release.registry.sha256,surfaceSha256:release.surface?.sha256??null,admissionSha256:routing.admissionSha256??null,
+      textbookStructureSha256:release.textbookStructure?.sha256??null,
       bridgeSha256:release.schemaVersion==='academy.mcp-release/2'?release.bridge.sha256:null,
       graphQualification:release.schemaVersion==='academy.mcp-release/2'?'artifact_pinned':'legacy_graph_incomplete',
       endpointIdentities:Object.values(endpointIdentities)}};

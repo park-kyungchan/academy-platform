@@ -1348,18 +1348,22 @@ describe('lms-reads U3b: academy_textbook_catalog_get (LR-R2)',()=>{
   const row=(label:string,link:string)=>`<tr><td>${label}</td><td><button onclick="fullUrlDownloadFile('${link}')">pdf</button></td></tr>`;
   const catalogPage=(level='중등부')=>`<div class="tab tab-on">${level}</div><table>${row('Invented middle1 term1 sample',SAMPLE)}${row('Invented middle1 term1 answer',ANSWER)}</table>`;
   const catalogHtml=(r:HtmlPageRequest,u:URL)=>{expect(u.pathname).toBe('/servlet/controller.coursemanage.CourseManageServlet');expect(u.searchParams.get('reqCmd')).toBe('GaStudyAnswer');const g=u.searchParams.get('grade');return catalogPage(g==='elementary'?'초등부':g==='high'?'고등부':'중등부');};
-  const pinnedBook=((JSON.parse(readFileSync(resolve(import.meta.dir,'../data/textbook-toc.json'),'utf8')) as {records:{book:string}[]}).records[0]!).book;
+  const pinnedBook=((JSON.parse(readFileSync(resolve(import.meta.dir,'../data/textbook-structure.json'),'utf8')) as {records:{book:string}[]}).records[0]!).book;
   test('lms_reads_lr2_catalog_toc_without_view_selector',async()=>{
     const f=u3bPort({html:catalogHtml});
     const out:any=await textbookCatalogGet({book:pinnedBook},f.port);
     expect(f.sent).toHaveLength(0);
-    expect(out.status).toBe('observed');expect(out.toc.status).toBe('observed');expect(out.toc.records[0].book).toBe(pinnedBook);
-    expect(out.entries).toBeUndefined();expect(out.sourceRequests).toBe(0);expect(out.coverage.complete).toBe(true);
-    expect(out.toc).toEqual(lookupTextbookToc(pinnedBook));
+    expect(out.status).toBe('observed');expect(out.toc).toBeUndefined();
+    expect(out.entries).toBeUndefined();expect(out.sourceRequests).toBe(0);
+    expect(out.coverage).toMatchObject({complete:false,omissions:['toc_served_by_bridge']});
+    const directToc:any=lookupTextbookToc(pinnedBook);
+    expect(directToc.status).toBe('observed');expect(directToc.records[0].book).toBe(pinnedBook);
+    const unitToc:any=lookupTextbookToc(pinnedBook,'1');
+    expect(unitToc.records[0].unitFilter).toMatchObject({unit:'1',chapter:'1'});
+    const missingToc:any=lookupTextbookToc('No Such Invented Book');
+    expect(missingToc.status).toBe('not_found');
     const unit:any=await textbookCatalogGet({book:pinnedBook,unit:'1'},u3bPort().port);
-    expect(unit.toc.records[0].unitFilter).toMatchObject({unit:'1',chapter:'1'});
-    const missing:any=await textbookCatalogGet({book:'No Such Invented Book'},u3bPort().port);
-    expect(missing.toc.status).toBe('not_found');expect(missing.coverage).toMatchObject({complete:false});expect(missing.coverage.omissions).toContain('book_not_in_pinned_toc');
+    expect(unit.status).toBe('observed');expect(unit.sourceRequests).toBe(0);expect(unit.coverage.omissions).toContain('toc_served_by_bridge');
   });
   test('lms_reads_lr2_catalog_lists_filters_and_merges_with_the_toc_without_a_selector',async()=>{
     const f=u3bPort({html:catalogHtml});
@@ -1373,9 +1377,10 @@ describe('lms-reads U3b: academy_textbook_catalog_get (LR-R2)',()=>{
     const high=u3bPort({html:catalogHtml});
     await textbookCatalogGet({schoolLevel:'high'},high.port).catch(()=>undefined);
     expect(high.sent[0]!.body).toContain('grade=high');
-    // book with a catalog member: both answers, no selector, no refusal.
+    // endpoint-layer textbookCatalogGet returns catalog entries without toc (bridge merges local toc); lookupTextbookToc serves TOC.
     const both:any=await textbookCatalogGet({book:pinnedBook,query:'invented',documentKind:'all'},u3bPort({html:catalogHtml}).port);
-    expect(both.toc.status).toBe('observed');expect(both.entries).toHaveLength(2);
+    expect(both.toc).toBeUndefined();expect(both.entries).toHaveLength(2);
+    expect(lookupTextbookToc(pinnedBook).status).toBe('observed');
     expect(f.roles()).toEqual(['read']);
   });
   test('lms_reads_lr2_catalog_download_saves_one_observed_pdf_through_the_owner_port',async()=>{

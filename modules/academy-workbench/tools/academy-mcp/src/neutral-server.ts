@@ -3,7 +3,8 @@ import {EndpointInventoryMismatch,verifyEndpointInventory} from './endpoint-inve
 import {UpstreamToolFailure} from './upstream-failure.ts';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/server/validators/ajv';
 import {installStdioDiagnostics,createAcademyStdioTransport} from './stdio-diagnostics.ts';
-import {publicReadFailure,publicFailureFromData,type ReadFailureCategory} from './read-failure.ts';
+import {publicReadFailure,publicFailureFromData,structuredFailure,type ReadFailureCategory} from './read-failure.ts';
+import {catalogTocResult,loadDefaultTextbookIndex,loadPinnedTextbookIndex,lookupTextbookToc,textbookCatalogTocArgsSchema,type TextbookIndex} from './textbook-toc.ts';
 import {academyRoutingDescription} from './routing-context.ts';
 // Source-owned version of the installed neutral bridge. Failures close per
 // request. The endpoints own the teacher boundary; no date or student list gates a call.
@@ -126,10 +127,13 @@ const registry=initialRelease?.registry??withoutRetiredTools<any>(JSON.parse(rea
 let sawRelease=initialRelease!==null;
 async function activeRelease(){
  const release=await loadRuntimeRelease(base);
- if(!release){if(sawRelease)throw Error('release_pointer_missing');return {registry,endpoints,generation:null,identity:{graphQualification:'legacy_graph_incomplete',surfaceSha256:null},endpointIdentities:{} as Record<string,unknown>,surface:undefined as ToolSurface|undefined};}
+ if(!release){if(sawRelease)throw Error('release_pointer_missing');return {registry,endpoints,generation:null,identity:{graphQualification:'legacy_graph_incomplete',surfaceSha256:null},endpointIdentities:{} as Record<string,unknown>,surface:undefined as ToolSurface|undefined,textbookStructure:null};}
  sawRelease=true;
  if(release.identity.bridgeSha256!==null&&release.identity.bridgeSha256!==loadedBridgeSha256)throw Error('release_bridge_identity_mismatch');
- return {registry:release.registry,endpoints:release.endpoints,paperScopes:release.paperScopes,generation:release.generation,identity:release.identity,endpointIdentities:release.endpointIdentities,surface:release.surface};
+ return {registry:release.registry,endpoints:release.endpoints,paperScopes:release.paperScopes,generation:release.generation,identity:release.identity,endpointIdentities:release.endpointIdentities,surface:release.surface,textbookStructure:release.textbookStructure};
+}
+async function textbookIndexOf(active:Awaited<ReturnType<typeof activeRelease>>):Promise<TextbookIndex>{
+ return active.textbookStructure?loadPinnedTextbookIndex(active.textbookStructure):loadDefaultTextbookIndex(base);
 }
 type SanitizedInputIssue={kind:string;path:(string|number)[];missingKey?:string;expectedType?:string};
 class ToolInputInvalidError extends Error {
@@ -208,6 +212,20 @@ async function call(req:any){
   if(!validation.valid)throw new ToolInputInvalidError(sanitizeAjvInputIssues(registered.tool.inputSchema,validation.errorMessage));
   phase='routing';
   const entry=registered;
+  const isCatalogTool=entry.upstreamName==='academy_textbook_catalog_get';
+  const hasBook=isCatalogTool&&args.book!==undefined;
+  const hasLmsParam=isCatalogTool&&(args.query!==undefined||args.schoolLevel!==undefined||args.documentKind!==undefined||args.downloadDocumentRef!==undefined);
+  if(hasBook&&!hasLmsParam){
+   const parsed=textbookCatalogTocArgsSchema.safeParse({book:args.book,...(args.unit!==undefined?{unit:args.unit}:{})});
+   if(!parsed.success){
+    const badKeys=[...new Set(parsed.error.issues.map(i=>String(i.path[0]??'book')))];
+    const data={...structuredFailure({status:'refused',causeClass:'invalid_input',reasonCode:'invalid_input',checked:badKeys,
+     nextAction:'Provide a non-empty textbook name (book) and optional unit code like "6", "6-5", or "2-4-5".'}),contract:'academy.read-failure/1'};
+    return await finish({content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data},entry);
+   }
+   const data=catalogTocResult(parsed.data.book,parsed.data.unit,await textbookIndexOf(active));
+   return await finish({content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data},entry);
+  }
   endpoint=entry.endpoint;upstreamName=entry.upstreamName;phase='upstream';
   const single:any=await upstream(entry.endpoint,async client=>{
    const expectedIdentity=active.endpointIdentities[entry.endpoint];
@@ -219,6 +237,15 @@ async function call(req:any){
    if(/_save$/.test(entry.upstreamName))saveIssued=true;
    return client.callTool({name:entry.upstreamName,arguments:await withPreResolvedBindings(entry.upstreamName,withAttribution(entry.upstreamName,args))});
   },active.endpoints,active.registry);
+  if(hasBook&&hasLmsParam&&!single.isError&&single.structuredContent?.status==='observed'){
+   const parsed=textbookCatalogTocArgsSchema.safeParse({book:args.book,...(args.unit!==undefined?{unit:args.unit}:{})});
+   if(parsed.success){
+    const toc=lookupTextbookToc(parsed.data.book,parsed.data.unit,await textbookIndexOf(active));
+    const merged={...single.structuredContent,toc};
+    single.structuredContent=merged;
+    if(Array.isArray(single.content)&&single.content[0]?.type==='text')single.content[0].text=JSON.stringify(merged);
+   }
+  }
   return await finish(single,entry);
   async function finish(result:any,entry:any){
   if(result.isError)throw new UpstreamToolFailure(result);

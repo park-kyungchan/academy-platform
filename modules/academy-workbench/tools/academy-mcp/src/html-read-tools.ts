@@ -4,7 +4,6 @@ import {academyDateInputSchema,resolveAcademyDate} from './read-input.ts';
 import {coverageNotice,publicReadFailure,structuredFailure,type CauseClass,type CoverageNotice,type StructuredFailure} from './read-failure.ts';
 import {readOnlyAnnotations} from './contracts.ts';
 import {toolResult} from './tool-result.ts';
-import {lookupTextbookToc} from './textbook-toc.ts';
 import {attendanceWindows,isLmsLoginPage,LMS_DIRECT_KEY,parseAttendance,type LmsOption} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsScheduleRead';
 import {
   COURSE_DMANAGE_PATH,parsePrestudyReport,parsePrestudySummary,prestudyAiReportPath,prestudyDirectDetail,prestudyDirectRows,PRESTUDY_SUMMARY_PATH,prestudyRowsForStudent,
@@ -304,9 +303,8 @@ export async function textbookCatalogGet(rawInput:unknown,port:HtmlReadPort){
     const input=textbookCatalogGetSchema.parse(rawInput);
     const omissions:string[]=[];
     const wantsCatalog=input.query!==undefined||input.schoolLevel!==undefined||input.documentKind!==undefined||input.downloadDocumentRef!==undefined||input.book===undefined;
-    const toc=input.book!==undefined?lookupTextbookToc(input.book,input.unit):undefined;
     if(!wantsCatalog)
-      return {status:'observed' as const,toc,coverage:coverageNotice('pinned_toc_only',toc&&toc.status==='not_found'?['book_not_in_pinned_toc']:[]),sourceRequests:0,observedAt:observedAt(port)};
+      return {status:'observed' as const,coverage:coverageNotice('pinned_toc_only',['toc_served_by_bridge']),sourceRequests:0,observedAt:observedAt(port)};
     let schoolLevel:TextbookSchoolLevel=input.schoolLevel??'middle';
     let catalog;
     if(input.downloadDocumentRef!==undefined&&input.schoolLevel===undefined){
@@ -336,7 +334,7 @@ export async function textbookCatalogGet(rawInput:unknown,port:HtmlReadPort){
     }
     const entries=matched.slice(0,MAX_CATALOG_ENTRIES);
     if(matched.length>entries.length)omissions.push('entries_over_'+MAX_CATALOG_ENTRIES+'_use_query_or_documentKind');
-    return {status:'observed' as const,...(toc?{toc}:{}),schoolLevel,entries,totalObservedPdfLinks:catalog.entries.length,totalMatched:matched.length,catalogSha256:catalog.catalogSha256,
+    return {status:'observed' as const,schoolLevel,entries,totalObservedPdfLinks:catalog.entries.length,totalMatched:matched.length,catalogSha256:catalog.catalogSha256,
       ...(downloadedPdf?{downloadedPdf}:{}),coverage:coverageNotice('all_observed_pdf_links_in_one_catalog_document',omissions,matched.length>entries.length),observedAt:observedAt(port)};
   });
 }
