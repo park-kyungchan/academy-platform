@@ -48,7 +48,7 @@ const single=(title:string)=>JSON.stringify({result:'OK',print_list:[{pri_no:Num
 type Answer=string|Response|((body:URLSearchParams)=>string|Response);
 type WireAnswers={GetMyCourseList?:Answer;getTextBookProgress?:Answer;getWrongAnswerNoteResult?:Answer;getCourseBookReport?:Answer;getStudyResultSingleTestingSingleUser?:Answer};
 const memoryOf=(bindings:HistoricalBinding[]):HistoricalBindingReader&{calls:number}=>{
-  const reader={calls:0,async activeBindings(name:string,id:string){reader.calls++;expect([name,id]).toEqual([STUDENT,KEY]);return bindings;}};
+  const reader={calls:0,async activeBindings(name:string|undefined,id:string|undefined){reader.calls++;expect([name,id]).toEqual([STUDENT,KEY]);return bindings;}};
   return reader;
 };
 /** The real LMS client over a recorded synthetic LMS: login, then the answers given by operation. */

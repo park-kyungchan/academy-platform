@@ -37,8 +37,8 @@ export const defaultMembers:readonly DefaultMember[]=[
  {tool:'academy_student_get',member:'includeUnits',default:false,source:'src/entity-read-tools.ts',expression:'input.includeUnits===true'},
  {tool:'academy_assessment_results_get',member:'testType',default:'all',source:'src/entity-read-tools.ts',expression:"input.testType??'all'"},
  {tool:'academy_prestudy_get',member:'status',default:'all',source:'src/html-read-tools.ts',expression:"status:z.enum(['all','waiting','completed']).default('all')"},
- {tool:'academy_textbook_catalog_get',member:'schoolLevel',default:'middle',source:'src/html-read-tools.ts',expression:"schoolLevel default 'middle'"},
  {tool:'academy_textbook_catalog_get',member:'documentKind',default:'all',source:'src/html-read-tools.ts',expression:"documentKind default 'all'"},
+ {tool:'academy_dailyrecord_get',member:'forWrite',default:false,source:'src/dailyrecord-entity-read.ts',expression:'input.forWrite===true'},
 ];
 
 /** R17: free-text members of the top-level arguments that never take part in the key (the tool log keeps them). */

@@ -348,15 +348,20 @@ export interface PrestudyDirectDetail {
   prestudyKey: string | null;
   analysisKey: string | null;
   useAiReport: boolean;
+  videoExpired: boolean;
 }
 /** `GetPreStudyInfo`: the whole record, and the `analysis_key` that opens `prestudy_ai_report.jsp` when the server enables the report. */
 export function prestudyDirectDetail(answer: unknown): PrestudyDirectDetail {
-  const data = unwrap(answer);
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw Error('prestudy_direct_unqualified');
+  const obj = answer as Record<string, unknown>;
+  const data = obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data) ? obj.data as Record<string, unknown> : obj;
+  const videoExpired = String(data.encoding_result ?? '').toUpperCase() === 'EXPIRED';
+  if (obj.result !== undefined && String(obj.result).toUpperCase() !== 'OK' && !videoExpired) throw Error('prestudy_direct_result_not_ok');
   const detail = prestudyDirectRow(data);
   delete detail.result; delete detail.message;
   const key = (v: unknown) => (typeof v === 'number' || typeof v === 'string') && /^[1-9][0-9]{0,15}$/.test(String(v)) ? String(v) : null;
   const flag = String(data.use_prestudy_ai_report ?? '').toLowerCase();
-  return {detail, prestudyKey: key(data.prestudy_key), analysisKey: key(data.analysis_key), useAiReport: ['y', 'yes', 'true', '1'].includes(flag)};
+  return {detail, prestudyKey: key(data.prestudy_key), analysisKey: key(data.analysis_key), useAiReport: ['y', 'yes', 'true', '1'].includes(flag), videoExpired};
 }
 /** The one URL path of the AI report of an analysis key. */
 export function prestudyAiReportPath(analysisKey: string): string {

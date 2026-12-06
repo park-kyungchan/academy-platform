@@ -10,7 +10,7 @@ import {clinicReadbackFields} from '../../../../../apps/academy/dc-gang-a/src/lm
 import {
   COURSE_D_MANAGE_PATH,OBJECT_SELECT_PATH,REG_APP_COMMAND_PATH,TESTPAGE_SELECT_EX_PATH,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry';
-import {PAPER_GET_OPTION_TYPES,paperGetParams,paperNoQualified,type PaperGetOptionType} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
+import {paperNoQualified} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
 import {ArchivedBookNoUnrecorded,resolveBookKey,type CourseRow,type LiveBookBinding,type PreResolvedBinding} from './book-key-resolver.ts';
 import {coverageNotice,structuredFailure,type CauseClass,type CoverageNotice,type StructuredFailure} from './read-failure.ts';
 
@@ -260,7 +260,7 @@ export function readTextbookResults(ctx:EntityReadContext,input:TextbookResultsI
     }
     if(!courseKey)fail('invalid_input','course_key_or_book_label_required',['courseKey','bookLabel'],'Pass courseKey or bookLabel; candidates list the student\'s courses.',courses);
     if(!bookNo)fail('no_data','book_no_unresolved',checked.slice(0,3),'GetMyCourseList and getUserWorkBookList carry no numeric bookNo; supply bookNo with courseKey.',courses.filter(c=>String(c.courseKey)===courseKey));
-    const note=rec(await direct(ctx,TESTPAGE_SELECT_EX_PATH,'p_process','getWrongAnswerNoteResult',{answerNoteResult:JSON.stringify({courseKeyList:[Number(courseKey)],bookNoList:[Number(bookNo)],userKeyList:[Number(sk)]})}));
+    const note=rec(await direct(ctx,TESTPAGE_SELECT_EX_PATH,'p_process','getWrongAnswerNoteResult',{answerNoteResult:JSON.stringify({courseKeyList:[courseKey],bookNoList:[bookNo],userKeyList:[sk]})}));
     const allRows=arr(note.noteResultList).map(r=>stripSensitive(r));
     let rows=allRows;
     const omitted:string[]=[];
@@ -395,7 +395,8 @@ export function readAssessmentResults(ctx:EntityReadContext,input:AssessmentResu
 
 // ---- academy_paper_get --------------------------------------------------------------------------------
 
-export interface PaperGetInput extends StudentSelector {paperNo?:string;paperCode?:string;testingNo?:string;printCase?:PaperGetOptionType}
+const PRINT_CASE_MAP:Readonly<Record<string,'1'|'2'|'3'>>={'1':'1','2':'2','3':'3',teacher_paper:'1',student_paper:'2',answer_paper:'3'};
+export interface PaperGetInput extends StudentSelector {paperNo?:string;paperCode?:string;testingNo?:string;printCase?:'teacher_paper'|'student_paper'|'answer_paper'|'1'|'2'|'3'}
 export function readPaperGet(ctx:EntityReadContext,input:PaperGetInput){
   const checked=['decodePaperCode','TestpageSelectExServlet.getTestExamList','actExamofScoreList','getStudyResultSingleTestingSingleUser','actTestingResultDetail'];
   return guarded(checked,async()=>{
@@ -409,9 +410,10 @@ export function readPaperGet(ctx:EntityReadContext,input:PaperGetInput){
     if(!paperNo)fail('invalid_input','paper_no_or_code_required',['paperNo','paperCode'],'Pass paperNo or paperCode.');
     if(!paperNoQualified(paperNo))fail('invalid_input','paper_no_invalid',['paperNo'],'paperNo is a decimal key from 1 to 999999999.');
     const printCase=input.printCase??'2';
-    if(!(PAPER_GET_OPTION_TYPES as readonly string[]).includes(printCase))fail('invalid_input','print_case_invalid',['printCase'],`printCase is one of ${PAPER_GET_OPTION_TYPES.join(', ')}.`);
+    if(!Object.hasOwn(PRINT_CASE_MAP,printCase))fail('invalid_input','print_case_invalid',['printCase'],'printCase is one of teacher_paper, student_paper, answer_paper, 1, 2, 3.');
+    const optionType=PRINT_CASE_MAP[printCase]!;
     if(input.testingNo!==undefined&&!KEY.test(input.testingNo))fail('invalid_input','testing_no_invalid',['testingNo'],'testingNo is a decimal LMS key.');
-    const list=await direct(ctx,TESTPAGE_SELECT_EX_PATH,'p_process','getTestExamList',paperGetParams(paperNo,printCase));
+    const list=await direct(ctx,TESTPAGE_SELECT_EX_PATH,'p_process','getTestExamList',{p_no:paperNo,p_option_type:optionType});
     const exams=arr(list.exam_list);
     if(exams.length===0)fail('no_data','paper_not_found',['getTestExamList'],'No exam rows for this paper; check the paper code or number.');
     const {exam_list:_exams,result:_result,...header}=list;
@@ -435,7 +437,7 @@ export function readPaperGet(ctx:EntityReadContext,input:PaperGetInput){
 
 // ---- academy_item_info_get ----------------------------------------------------------------------------
 
-export interface ItemInfoInput {labels:string[];studentKey?:string;studentName?:string;bookLabel?:string}
+export interface ItemInfoInput {labels:string[]}
 export function readItemInfo(ctx:EntityReadContext,input:ItemInfoInput){
   return guarded(['TestPageShowExServlet.GetLectureList'],async()=>{
     const labels=input.labels;

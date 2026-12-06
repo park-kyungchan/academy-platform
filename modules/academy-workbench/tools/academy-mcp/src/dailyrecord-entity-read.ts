@@ -14,9 +14,10 @@ export const dailyRecordEntityGetSchema=z.object({
   date:academyDateInputSchema.optional(),
   dates:z.array(academyDateInputSchema).min(1).max(MAX_DAILYRECORD_DATES).optional(),
   teacherKey:z.string().trim().regex(KEY).optional(),
+  forWrite:z.boolean().optional(),
 });
 export type DailyRecordEntityGetInput=z.infer<typeof dailyRecordEntityGetSchema>;
-export const dailyRecordEntityGetDescription='Read the DailyRecord (수업일지) of a student: attendance, progress, homework, lessonMemo, dailyTestAssessment, previousHomeworkAssessment, for date (default today) and/or dates (1 to 14). teacherKey reads a prior teacher\'s page (handover); a cross-teacher block is reported per date as prior_teacher_scope_forbidden (permission_block), a day without a row as no_record_on_date (no_data). openAttempts[] lists the open authoring attempts of the workflow store.';
+export const dailyRecordEntityGetDescription='Read the DailyRecord (수업일지) of a student: attendance, progress, homework, lessonMemo, dailyTestAssessment, previousHomeworkAssessment, for date (default today) and/or dates (1 to 14). teacherKey reads a prior teacher\'s page (handover); a cross-teacher block is reported per date as prior_teacher_scope_forbidden (permission_block), a day without a row as no_record_on_date (no_data). forWrite (default false) issues authoringHandle.observationHandle for a write when true. openAttempts[] lists the open authoring attempts of the workflow store.';
 export type DailyRecordEntityRecord={
   lessonDate:string;recordStatus:'observed'|'no_record_on_date'|'prior_teacher_scope_forbidden'|'unavailable';teacherKey:string;
   courseKey:string|null;membershipKey:string|null;recordKey:string|null;
@@ -60,7 +61,7 @@ export async function dailyRecordEntityGet(rawInput:unknown,port:HtmlReadPort){
           records.push({...base,recordStatus:'no_record_on_date',courseKey:null,membershipKey:null,recordKey:null,fields:[],causeClass:'no_data',reasonCode:'no_record_on_date'});continue;
         }
         for(const row of mine){
-          const handle=port.issueObservationHandle?await port.issueObservationHandle({studentKey:student.studentKey,lessonDate:date,teacherKey:requested}):undefined;
+          const handle=input.forWrite===true&&port.issueObservationHandle?await port.issueObservationHandle({studentKey:student.studentKey,displayName:student.displayName??row.studentName??null,lessonDate:date,teacherKey:requested}):undefined;
           records.push({...base,recordStatus:'observed',courseKey:row.courseKey,membershipKey:row.membershipKey,recordKey:row.recordKey,fields:row.fields,
             ...(handle!==undefined?{authoringHandle:handle}:{})});
         }

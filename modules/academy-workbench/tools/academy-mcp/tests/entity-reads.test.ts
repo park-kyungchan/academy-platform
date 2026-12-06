@@ -101,7 +101,7 @@ describe('academy_textbook_results_get',()=>{
   const detail=()=>ok({print_list:[{pri_no:Number(KEY),student_name:'S',score:80,exam_list:[{exam_no:1,scoring_result:'0',pat_name:'P',lecture_key:11,outer_lecture_key:12,difficulty:'2'}]}]});
   test('explicit_keys_return_full_wrong_note_rows_sections_and_coverage',async()=>{
     const h=harness({...studentHandlers(),getWrongAnswerNoteResult:(p)=>{
-      expect(JSON.parse(p.answerNoteResult!)).toEqual({courseKeyList:[502],bookNoList:[2558],userKeyList:[77001]});
+      expect(JSON.parse(p.answerNoteResult!)).toEqual({courseKeyList:['502'],bookNoList:['2558'],userKeyList:['77001']});
       return noteRows();},getStudyResultSingleTestingSingleUser:(p)=>{
       const c=JSON.parse(p.condition!);expect(c.score.create).toBe(1);expect(c.incorrect.create).toBe(0);return detail();}});
     const r:any=await readTextbookResults(h.ctx,{studentKey:KEY,courseKey:'502',bookNo:'2558'});
@@ -210,10 +210,14 @@ describe('academy_paper_get (F07)',()=>{
     expect(r.examList).toHaveLength(2);expect(r.examList[0].futureField).toBe('kept');expect(r.scoreList).toEqual([{score:'5'}]);
   });
   test('print_case_and_student_attempt_use_score_create_1',async()=>{
-    const h=harness({...studentHandlers(),getTestExamList:(p)=>{expect(p.p_option_type).toBe('teacher_paper');return examList({add_answer:1});},actExamofScoreList:()=>ok({score_list:[]}),
+    const h=harness({...studentHandlers(),getTestExamList:(p)=>{expect(p.p_option_type).toBe('1');return examList({add_answer:1});},actExamofScoreList:()=>ok({score_list:[]}),
       getStudyResultSingleTestingSingleUser:(p)=>{const c=JSON.parse(p.condition!);expect(c).toMatchObject({testing_no:401,pri_no:77001,score:{create:1},incorrect:{create:0}});return ok({print_list:[{score:70}]});}});
     const r:any=await readPaperGet(h.ctx,{paperNo:'31',printCase:'teacher_paper',testingNo:'401',studentKey:KEY});
     expect(r.header.add_answer).toBe(1);expect(r.attemptDetail.source).toBe('getStudyResultSingleTestingSingleUser');expect(r.attemptDetail.print_list[0].score).toBe(70);
+    for(const [name,expected] of [['student_paper','2'],['answer_paper','3']] as const){
+      const mapped=harness({getTestExamList:(p)=>{expect(p.p_option_type).toBe(expected);return examList();},actExamofScoreList:()=>ok({score_list:[]})});
+      expect((await readPaperGet(mapped.ctx,{paperNo:'31',printCase:name}) as any).status).toBe('ok');
+    }
   });
   test('attempt_without_student_uses_actTestingResultDetail_with_exam_counts',async()=>{
     const h=harness({getTestExamList:()=>examList(),actExamofScoreList:()=>ok({score_list:[]}),actTestingResultDetail:(p)=>{expect(p).toMatchObject({p_no:'31',testing_no:'401',multiple_count:'1',subjective_count:'1'});return ok({test_info_list:[]});}});
@@ -227,6 +231,7 @@ describe('academy_paper_get (F07)',()=>{
     expect(await readPaperGet(h.ctx,{paperNo:'30',paperCode:encodePaperCode('31')})).toMatchObject({reasonCode:'paper_no_code_conflict'});
     expect(await readPaperGet(h.ctx,{})).toMatchObject({reasonCode:'paper_no_or_code_required'});
     expect(await readPaperGet(h.ctx,{paperNo:'31',printCase:'bogus' as never})).toMatchObject({reasonCode:'print_case_invalid'});
+    expect(await readPaperGet(h.ctx,{paperNo:'31',printCase:'toString' as never})).toMatchObject({causeClass:'invalid_input',reasonCode:'print_case_invalid'});
   });
 });
 
@@ -303,7 +308,7 @@ describe('U7b B: the 4-layer book key resolver of academy_textbook_results_get',
     const r:any=await readTextbookResults(h.ctx,{studentKey:KEY,bookLabel:'Invented Book 3-1'});
     expect(r.status).toBe('ok');
     expect(r.selectedBook).toEqual({courseKey:'777',bookNo:'4242',bookLabel:'Invented Book 3-1',bindingSource:'live_getTextBookProgress'});
-    expect(seen.note).toEqual({courseKeyList:[777],bookNoList:[4242],userKeyList:[77001]});
+    expect(seen.note).toEqual({courseKeyList:['777'],bookNoList:['4242'],userKeyList:['77001']});
     expect(h.names()).toContain('GetMyCourseList');
   });
   test('layer_2_the_owner_cache_holds_a_book_that_left_the_live_list',async()=>{
@@ -311,7 +316,7 @@ describe('U7b B: the 4-layer book key resolver of academy_textbook_results_get',
     const h=harness(handlers(seen),{books:books({cached:()=>[binding]})});
     const r:any=await readTextbookResults(h.ctx,{studentKey:KEY,bookLabel:'Invented Book 3-1'});
     expect(r.selectedBook).toMatchObject({courseKey:'777',bookNo:'4242',bindingSource:'book_keys_cache'});
-    expect(seen.note.bookNoList).toEqual([4242]);
+    expect(seen.note.bookNoList).toEqual(['4242']);
     // A courseKey alone is completed from the cache.
     const byCourse:any=await readTextbookResults(harness(handlers(),{books:books({cached:()=>[binding]})}).ctx,{studentKey:KEY,courseKey:'777'});
     expect(byCourse.selectedBook).toMatchObject({courseKey:'777',bookNo:'4242',bindingSource:'book_keys_cache'});

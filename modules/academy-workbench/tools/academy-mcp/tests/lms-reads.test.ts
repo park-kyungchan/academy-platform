@@ -981,7 +981,23 @@ describe('lms-reads U3b: academy_prestudy_get over direct CourseDManageServlet (
     expect(out.summary).toHaveLength(1);
     expect(out.coverage).toMatchObject({complete:true});
     expect(f.roles()).toEqual(['read']);
-    expect(f.sent.find(s=>s.name==='GetMyPreStudyList')!.body).toBe(`reqCmd=GetMyPreStudyList&school_key=${COLLEGE}&user_key=${KEY}&type=0`);
+    expect(f.sent.find(s=>s.name==='GetMyPreStudyList')!.body).toBe(`reqCmd=GetMyPreStudyList&school_key=${COLLEGE}&user_key=${KEY}&type=2`);
+  });
+  test('student_history_sh8_expired_video_detail_preserves_ai_report_and_non_expired_fail_refuses',async()=>{
+    const expiredPort=u3bPort({
+      direct:{GetPreStudyInfo:()=>({result:'FAIL',fail_message:'expired',prestudy_key:12346,analysis_key:9001,encoding_result:'EXPIRED',use_prestudy_ai_report:'yes',score:88,status:'C'})},
+      html:()=>aiReportHtml(),
+    });
+    const out:any=await prestudyGet({prestudyKey:'12346'},expiredPort.port);
+    expect(out.status).toBe('observed');
+    expect(out.videoExpired).toBe(true);
+    expect(out.analysisKey).toBe('9001');
+    expect(out.aiReport).not.toBeNull();
+    const failedPort=u3bPort({
+      direct:{GetPreStudyInfo:()=>({result:'FAIL',fail_message:'other',prestudy_key:12346,encoding_result:'READY'})},
+    });
+    const failed:any=await prestudyGet({prestudyKey:'12346'},failedPort.port);
+    expect(failed).toMatchObject({status:'unavailable',reasonCode:'prestudy_direct_result_not_ok'});
   });
   test('student_history_sh3_status_filters_the_teacher_lists_and_a_key_alone_needs_no_name',async()=>{
     const waiting=u3bPort();
@@ -1093,6 +1109,12 @@ describe('lms-reads U3b: academy_dailyrecord_get reads all six fields from neste
     expect(fieldsOf(record)).toEqual({attendance:'2',progress:'Invented progress A',homework:'Invented homework A',lessonMemo:'Invented memo A',dailyTestAssessment:'A+',previousHomeworkAssessment:'B'});
     expect(record.fields.map((x:any)=>x.field)).toEqual(['attendance','progress','homework','lessonMemo','dailyTestAssessment','previousHomeworkAssessment']);
     expect(record.fields.every((x:any)=>x.present)).toBe(true);
+    // P1-4: openHomeWorkRate with a previous lesson's record_seq binds to the enclosing outer lesson row.
+    const prevHtml=drPage('2040-01-15',U3B_TEACHER,[MINE]).replace(`openHomeWorkRate(${MINE.rec},${MINE.cm},0)`,`openHomeWorkRate(4409,${MINE.cm},3)`);
+    const prevOut:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15'},u3bPort({html:()=>prevHtml}).port);
+    expect(prevOut.records).toHaveLength(1);
+    expect(fieldsOf(prevOut.records[0]).previousHomeworkAssessment).toBe('B');
+    expect(prevOut.records[0].fields.find((x:any)=>x.field==='previousHomeworkAssessment').present).toBe(true);
     expect(record.fields[0].label).toBe('지각');
     expect(out.otherStudentRowsOmitted).toBe(1);
     expect(JSON.stringify(out)).not.toContain('Other progress');
@@ -1179,14 +1201,18 @@ describe('lms-reads U3b: academy_dailyrecord_get reads all six fields from neste
     expect((parse(page(true,[MINE]),PRIOR_TEACHER) as any).entry.recordStatus).toBe('observed');
   });
   test('student_history_sh4_open_attempts_are_inline_and_an_unconfigured_store_is_said',async()=>{
-    const calls:unknown[]=[];
+    const calls:unknown[]=[],handleCalls:unknown[]=[];
     const f=u3bPort({html:drHtml(),openAttempts:async input=>{calls.push(input);return [{attemptRef:'invented-attempt-1',status:'held',lessonDate:'2040-01-15'}];},
-      handle:async input=>({observationHandle:'obs-'+input.lessonDate,persistence:'owner_durable'})});
+      handle:async input=>{handleCalls.push(input);return {observationHandle:'obs-'+input.lessonDate,persistence:'owner_durable'};}});
     const out:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15'},f.port);
     expect(out.openAttempts).toEqual([{attemptRef:'invented-attempt-1',status:'held',lessonDate:'2040-01-15'}]);
     expect(calls).toEqual([{studentKey:KEY,dates:['2040-01-15'],teacherKey:U3B_TEACHER}]);
-    expect(out.records[0].authoringHandle).toEqual({observationHandle:'obs-2040-01-15',persistence:'owner_durable'});
+    expect(handleCalls).toEqual([]);
+    expect(out.records[0].authoringHandle).toBeUndefined();
     expect(out.coverage.complete).toBe(true);
+    const forWriteOut:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15',forWrite:true},f.port);
+    expect(handleCalls).toEqual([{studentKey:KEY,displayName:STUDENT,lessonDate:'2040-01-15',teacherKey:U3B_TEACHER}]);
+    expect(forWriteOut.records[0].authoringHandle).toEqual({observationHandle:'obs-2040-01-15',persistence:'owner_durable'});
     const bare:any=await dailyRecordEntityGet({studentKey:KEY,date:'2040-01-15'},u3bPort({html:drHtml()}).port);
     expect(bare.openAttempts).toEqual([]);expect(bare.coverage.complete).toBe(false);expect(bare.coverage.omissions).toContain('workflow_store_not_configured:openAttempts_unknown');
   });
@@ -1321,7 +1347,7 @@ describe('lms-reads U3b: academy_textbook_catalog_get (LR-R2)',()=>{
   const REF=(url:string)=>createHash('sha256').update(JSON.stringify(['middle',url])).digest('hex');
   const row=(label:string,link:string)=>`<tr><td>${label}</td><td><button onclick="fullUrlDownloadFile('${link}')">pdf</button></td></tr>`;
   const catalogPage=(level='중등부')=>`<div class="tab tab-on">${level}</div><table>${row('Invented middle1 term1 sample',SAMPLE)}${row('Invented middle1 term1 answer',ANSWER)}</table>`;
-  const catalogHtml=(r:HtmlPageRequest,u:URL)=>{expect(u.pathname).toBe('/servlet/controller.coursemanage.CourseManageServlet');expect(u.searchParams.get('reqCmd')).toBe('GaStudyAnswer');return catalogPage(u.searchParams.get('grade')==='high'?'고등부':'중등부');};
+  const catalogHtml=(r:HtmlPageRequest,u:URL)=>{expect(u.pathname).toBe('/servlet/controller.coursemanage.CourseManageServlet');expect(u.searchParams.get('reqCmd')).toBe('GaStudyAnswer');const g=u.searchParams.get('grade');return catalogPage(g==='elementary'?'초등부':g==='high'?'고등부':'중등부');};
   const pinnedBook=((JSON.parse(readFileSync(resolve(import.meta.dir,'../data/textbook-toc.json'),'utf8')) as {records:{book:string}[]}).records[0]!).book;
   test('lms_reads_lr2_catalog_toc_without_view_selector',async()=>{
     const f=u3bPort({html:catalogHtml});
@@ -1365,6 +1391,13 @@ describe('lms-reads U3b: academy_textbook_catalog_get (LR-R2)',()=>{
     expect(noSaver).toMatchObject({causeClass:'system_error',reasonCode:'textbook_pdf_download_unavailable'});
     const badRef:any=await textbookCatalogGet({downloadDocumentRef:'not-a-hash'},u3bPort({html:catalogHtml}).port);
     expect(badRef).toMatchObject({causeClass:'invalid_input'});
+    // Cross-level scan when schoolLevel is omitted finds a high-school documentRef.
+    const highRef=createHash('sha256').update(JSON.stringify(['high',ANSWER])).digest('hex');
+    const crossCalls:unknown[]=[];
+    const cross:any=await textbookCatalogGet({downloadDocumentRef:highRef},u3bPort({html:catalogHtml,download:async input=>{crossCalls.push(input);return {documentRef:input.documentRef,filename:'g7_invented_answer_1_1.pdf',sha256:'a'.repeat(64),byteLength:1234,artifactPath:'/owner/artifacts/textbook-pdfs/x.pdf'};}}).port);
+    expect(cross.status).toBe('observed');
+    expect(cross.schoolLevel).toBe('high');
+    expect(crossCalls).toEqual([{schoolLevel:'high',documentRef:highRef}]);
   });
   test('lms_reads_lr2_catalog_page_drift_and_truncation_are_structured',async()=>{
     const drift:any=await textbookCatalogGet({},u3bPort({html:()=>'<div class="tab tab-on">중등부</div><table>nothing</table>'}).port);

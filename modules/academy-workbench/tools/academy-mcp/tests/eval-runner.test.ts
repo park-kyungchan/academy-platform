@@ -204,7 +204,9 @@ describe('the eval runner',()=>{
    .toEqual(['repeated_failing_call']);
   expect(run(mcp('academy_student_get',{studentName:name,includeUnits:false}),mcp('academy_student_get',{studentName:name}))).toEqual(['repeated_failing_call']);
   expect(run(mcp('academy_prestudy_get',{studentName:name,status:'all'}),mcp('academy_prestudy_get',{studentName:name}))).toEqual(['repeated_failing_call']);
-  expect(run(mcp('academy_textbook_catalog_get',{query:'Invented'}),mcp('academy_textbook_catalog_get',{query:'Invented',schoolLevel:'middle',documentKind:'all'})))
+  expect(run(mcp('academy_textbook_catalog_get',{query:'Invented'}),mcp('academy_textbook_catalog_get',{query:'Invented',documentKind:'all'})))
+   .toEqual(['repeated_failing_call']);
+  expect(run(mcp('academy_dailyrecord_get',{studentName:name}),mcp('academy_dailyrecord_get',{studentName:name,forWrite:false})))
    .toEqual(['repeated_failing_call']);
   // A member at a non-default value, and a member with no default, still distinguish calls.
   expect(run(mcp('academy_assessment_results_get',base),mcp('academy_assessment_results_get',{...base,testType:'da'}))).toEqual([]);

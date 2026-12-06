@@ -10,7 +10,7 @@ import {
   COURSE_DMANAGE_PATH,parsePrestudyReport,parsePrestudySummary,prestudyAiReportPath,prestudyDirectDetail,prestudyDirectRows,PRESTUDY_SUMMARY_PATH,prestudyRowsForStudent,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead';
 import {CISM_PATH,cismMonthDates,parseCismReport} from '../../../../../apps/academy/dc-gang-a/src/lms/cismWeeklyProtocol';
-import {parseTextbookCatalog,TEXTBOOK_CATALOG_PATH,type TextbookSchoolLevel} from '../../../../../apps/academy/dc-gang-a/src/lms/textbookCatalogRead';
+import {parseTextbookCatalog,TEXTBOOK_CATALOG_PATH,TEXTBOOK_SCHOOL_LEVELS,type TextbookSchoolLevel} from '../../../../../apps/academy/dc-gang-a/src/lms/textbookCatalogRead';
 
 /** U3b: the single-purpose reads whose source is still HTML (specs/academy-mcp/lms-reads.md LR-R2) and the direct prestudy read (SH-R3).
  * Every tool takes flat optional members: no `view`, no XOR pairing, no `forbids` for a member another mode would use. A request is sent only
@@ -41,7 +41,7 @@ export interface HtmlReadPort {
   /** Optional: the open DailyRecord attempts of the local workflow store for one student and these dates. */
   listOpenAttempts?(input:{studentKey:string;dates:readonly string[];teacherKey:string}):Promise<readonly Record<string,unknown>[]>;
   /** Optional: the observation handle of the DailyRecord rows read, issued by the workflow intake. */
-  issueObservationHandle?(input:{studentKey:string;lessonDate:string;teacherKey:string}):Promise<Record<string,unknown>|null>;
+  issueObservationHandle?(input:{studentKey:string;displayName?:string|null;lessonDate:string;teacherKey:string}):Promise<Record<string,unknown>|null>;
   now?():number;
 }
 
@@ -95,6 +95,9 @@ const LOCAL_FAILURES:Readonly<Record<string,readonly [CauseClass,string]>>={
   textbook_pdf_not_in_current_catalog:['no_data','The documentRef is not in the current catalog; list the catalog again for a current documentRef.'],
   textbook_pdf_download_unavailable:['system_error','The owner side has no PDF saver configured; list the catalog without downloadDocumentRef.'],
   textbook_pdf_identity_rejected:['parser_drift',DRIFT_NEXT],
+  textbook_pdf_digest_rejected:['parser_drift',DRIFT_NEXT],
+  textbook_artifact_directory_rejected:['system_error','The owner textbook-pdfs artifact directory is unavailable or invalid; check host permissions.'],
+  textbook_artifact_readback_rejected:['system_error','The persisted textbook PDF failed readback verification; inspect the artifact directory.'],
   textbook_catalog_pdf_links_unqualified:['parser_drift',DRIFT_NEXT],textbook_catalog_school_level_rejected:['parser_drift',DRIFT_NEXT],textbook_catalog_row_unqualified:['parser_drift',DRIFT_NEXT],
   day_record_scope_conflict:['parser_drift','The page answers another date than requested; verify the date.'],
 };
@@ -169,10 +172,11 @@ export async function prestudyGet(rawInput:unknown,port:HtmlReadPort){
     const status=input.status??'all';
     const omissions:string[]=[];
     if(input.prestudyKey!==undefined||input.analysisKey!==undefined){
-      let detail:Record<string,unknown>|null=null,analysisKey=input.analysisKey??null,useAi=analysisKey!==null;
+      let detail:Record<string,unknown>|null=null,analysisKey=input.analysisKey??null,useAi=analysisKey!==null,videoExpired:boolean|undefined;
       if(input.prestudyKey!==undefined){
         const parsed=prestudyDirectDetail(await directRead(port,{...PRESTUDY_COMMAND,name:'GetPreStudyInfo',params:{prestudy_key:input.prestudyKey}}));
         detail=parsed.detail;
+        videoExpired=parsed.videoExpired;
         if(parsed.prestudyKey!==null&&parsed.prestudyKey!==input.prestudyKey)throw Error('prestudy_direct_drift');
         if(analysisKey!==null&&parsed.analysisKey!==null&&analysisKey!==parsed.analysisKey)omissions.push('analysis_key_differs_from_detail:caller_key_used');
         if(analysisKey===null){analysisKey=parsed.analysisKey;useAi=parsed.useAiReport&&analysisKey!==null;}
@@ -188,11 +192,11 @@ export async function prestudyGet(rawInput:unknown,port:HtmlReadPort){
           else throw error;
         }
       }else omissions.push(analysisKey===null?'no_analysis_key':'ai_report_not_enabled');
-      return {status:'observed' as const,detail,analysisKey,aiReport,coverage:coverageNotice('one_prestudy_record_with_ai_report',omissions),observedAt:observedAt(port)};
+      return {status:'observed' as const,detail,...(videoExpired!==undefined?{videoExpired}:{}),analysisKey,aiReport,coverage:coverageNotice('one_prestudy_record_with_ai_report',omissions),observedAt:observedAt(port)};
     }
     const student=await resolveStudentRef(port,input);
     const rows:{waiting:Record<string,unknown>[]|null;completed:Record<string,unknown>[]|null;studentPrestudy:Record<string,unknown>[]|null}={waiting:null,completed:null,studentPrestudy:null};
-    if(student)rows.studentPrestudy=prestudyDirectRows(await directRead(port,{...PRESTUDY_COMMAND,name:'GetMyPreStudyList',params:{school_key:port.principal.collegeKey,user_key:student.studentKey,type:'0'}}),'prestudy_list');
+    if(student)rows.studentPrestudy=prestudyDirectRows(await directRead(port,{...PRESTUDY_COMMAND,name:'GetMyPreStudyList',params:{school_key:port.principal.collegeKey,user_key:student.studentKey,type:'2'}}),'prestudy_list');
     const mine=student?new Set((rows.studentPrestudy??[]).map(r=>String(r.prestudyKey))):null;
     const forStudent=(list:Record<string,unknown>[])=>!student?list:list.filter(r=>mine!.has(String(r.prestudyKey))||(student.displayName!==null&&r.name===student.displayName));
     if(status!=='completed')rows.waiting=forStudent(prestudyDirectRows(await directRead(port,{...PRESTUDY_COMMAND,name:'GetUnPreStudyListInfo',params:{teacher_pri_no:port.principal.teacherKey,condition:'0'}}),'unprestudy_list_info'));
@@ -295,9 +299,21 @@ export async function textbookCatalogGet(rawInput:unknown,port:HtmlReadPort){
     const toc=input.book!==undefined?lookupTextbookToc(input.book,input.unit):undefined;
     if(!wantsCatalog)
       return {status:'observed' as const,toc,coverage:coverageNotice('pinned_toc_only',toc&&toc.status==='not_found'?['book_not_in_pinned_toc']:[]),sourceRequests:0,observedAt:observedAt(port)};
-    const schoolLevel:TextbookSchoolLevel=input.schoolLevel??'middle';
-    const path=TEXTBOOK_CATALOG_PATH+(schoolLevel==='middle'?'':'&grade='+schoolLevel);
-    const catalog=parseTextbookCatalog(await fetchHtmlReadPage(port,{path,method:'GET'}),port.parseHtml,schoolLevel);
+    let schoolLevel:TextbookSchoolLevel=input.schoolLevel??'middle';
+    let catalog;
+    if(input.downloadDocumentRef!==undefined&&input.schoolLevel===undefined){
+      for(const level of TEXTBOOK_SCHOOL_LEVELS){
+        const levelPath=TEXTBOOK_CATALOG_PATH+(level==='middle'?'':'&grade='+level);
+        const candidate=parseTextbookCatalog(await fetchHtmlReadPage(port,{path:levelPath,method:'GET'}),port.parseHtml,level);
+        if(candidate.entries.some(e=>e.documentRef===input.downloadDocumentRef)){
+          schoolLevel=level;catalog=candidate;break;
+        }
+      }
+      if(!catalog)throw Object.assign(Error('textbook_pdf_not_in_current_catalog'),{});
+    }else{
+      const path=TEXTBOOK_CATALOG_PATH+(schoolLevel==='middle'?'':'&grade='+schoolLevel);
+      catalog=parseTextbookCatalog(await fetchHtmlReadPage(port,{path,method:'GET'}),port.parseHtml,schoolLevel);
+    }
     const kind=input.documentKind??'all';
     const needle=input.query?.toLocaleLowerCase();
     const matched=catalog.entries.filter(e=>(kind==='all'||e.kind===kind)&&(!needle||[e.filename,...e.sourceLabels].some(s=>s.toLocaleLowerCase().includes(needle))));

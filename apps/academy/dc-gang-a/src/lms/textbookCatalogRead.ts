@@ -1,11 +1,14 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
+import {closeSync,constants,fstatSync,fsyncSync,linkSync,lstatSync,mkdirSync,openSync,readFileSync,realpathSync,unlinkSync,writeSync} from 'node:fs';
+import {basename,join,resolve} from 'node:path';
 
 export const TEXTBOOK_CATALOG_PATH='/servlet/controller.coursemanage.CourseManageServlet?reqCmd=GaStudyAnswer';
 export const MAX_TEXTBOOK_CATALOG_BYTES=2_000_000;
 export const MAX_TEXTBOOK_SAMPLE_BYTES=32*1024*1024;
 export const MAX_TEXTBOOK_REFERENCE_BYTES=64*1024*1024;
 const sha=(bytes:string|Uint8Array)=>createHash('sha256').update(bytes).digest('hex');
-export type TextbookSchoolLevel='elementary'|'middle'|'high';
+export const TEXTBOOK_SCHOOL_LEVELS=['elementary','middle','high'] as const;
+export type TextbookSchoolLevel=typeof TEXTBOOK_SCHOOL_LEVELS[number];
 export type TextbookDocumentKind='sample'|'answer'|'repair'|'daily'|'other';
 export interface TextbookPdfEntry {
   kind:TextbookDocumentKind;documentRef:string;url:string;filename:string;sourceLabels:string[];
@@ -16,7 +19,7 @@ export interface TextbookCatalogObservation {
 }
 export interface TextbookPdfObservation {
   schoolLevel:TextbookSchoolLevel;kind:TextbookDocumentKind;documentRef:string;filename:string;sourceUrl:string;sourceLabels:string[];catalogSha256:string;
-  observedAt:string;sha256:string;byteLength:number;bytes:Uint8Array;sourceRequests:2;
+  observedAt:string;sha256:string;byteLength:number;bytes:Uint8Array;artifactPath?:string;sourceRequests:2;
 }
 /** Only an actual fixed-catalog link can reach the public storage transport. */
 export function qualifiedTextbookPdfUrl(literal:string):URL {
@@ -81,6 +84,54 @@ export async function boundedTextbookBody(response:Response,maximum:number,kind:
 }
 
 export function textbookPdfDigest(bytes:Uint8Array){return sha(bytes);}
+
+export function safeTextbookPdfFilename(filename:string):string {
+  const base=basename(filename).replace(/[^A-Za-z0-9._-]/g,'_');
+  if(!base||base==='.'||base==='..'||base.includes('..'))throw Error('textbook_pdf_filename_rejected');
+  return base.toLowerCase().endsWith('.pdf')?base:base+'.pdf';
+}
+
+export function persistTextbookPdf(artifactDir:string,pdf:{bytes:Uint8Array;sha256:string;filename:string}):string {
+  if(!/^[a-f0-9]{64}$/.test(pdf.sha256)||sha(pdf.bytes)!==pdf.sha256)throw Error('textbook_pdf_digest_rejected');
+  if(pdf.bytes.byteLength<5||Buffer.from(pdf.bytes.subarray(0,5)).toString('ascii')!=='%PDF-')throw Error('textbook_pdf_signature_rejected');
+  const dir=resolve(artifactDir);
+  try{mkdirSync(dir,{recursive:true,mode:0o700});}catch{throw Error('textbook_artifact_directory_rejected');}
+  let dirStat;
+  try{dirStat=lstatSync(dir);}catch{throw Error('textbook_artifact_directory_rejected');}
+  if(dirStat.isSymbolicLink()||!dirStat.isDirectory()||realpathSync(dir)!==dir)throw Error('textbook_artifact_directory_rejected');
+  const target=join(dir,`${pdf.sha256.slice(0,16)}-${safeTextbookPdfFilename(pdf.filename)}`);
+  const tmp=join(dir,`.tmp-${process.pid}-${randomBytes(8).toString('hex')}.pdf`);
+  let fd:number|undefined;
+  try{
+    fd=openSync(tmp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
+    let written=0;
+    while(written<pdf.bytes.byteLength)written+=writeSync(fd,pdf.bytes,written,pdf.bytes.byteLength-written);
+    fsyncSync(fd);
+    closeSync(fd);fd=undefined;
+    try{
+      linkSync(tmp,target);
+    }catch(error){
+      if((error as NodeJS.ErrnoException)?.code!=='EEXIST')throw error;
+      let existingFd:number|undefined;
+      try{
+        existingFd=openSync(target,constants.O_RDONLY|constants.O_NOFOLLOW);
+        const st=fstatSync(existingFd);
+        if(!st.isFile()||st.nlink!==1)throw Error('textbook_artifact_readback_rejected');
+        const existingBytes=readFileSync(existingFd);
+        if(sha(existingBytes)!==pdf.sha256)throw Error('textbook_artifact_readback_rejected');
+      }catch(readErr){
+        if(readErr instanceof Error&&readErr.message==='textbook_artifact_readback_rejected')throw readErr;
+        throw Error('textbook_artifact_readback_rejected');
+      }finally{if(existingFd!==undefined)closeSync(existingFd);}
+    }
+    let dirFd:number|undefined;
+    try{dirFd=openSync(dir,constants.O_RDONLY|constants.O_NOFOLLOW);fsyncSync(dirFd);}catch{}finally{if(dirFd!==undefined)closeSync(dirFd);}
+    return target;
+  }finally{
+    if(fd!==undefined){try{closeSync(fd);}catch{}}
+    try{unlinkSync(tmp);}catch{}
+  }
+}
 
 /** Carry only actual rowspans/colspans; no inferred textbook hierarchy. */
 function observedRowLabels(doc:Document):Map<Element,string>{
