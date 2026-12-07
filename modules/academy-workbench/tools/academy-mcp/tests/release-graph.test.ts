@@ -1,7 +1,8 @@
 import {expect,test} from 'bun:test';
-import {writeFile,readFile,rename,readdir} from 'node:fs/promises';
+import {writeFile,readFile,rename,readdir,chmod,mkdir} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
+import {dlopen,FFIType,ptr} from 'bun:ffi';
 import {createPackagedFixture as fixture} from './release-graph-fixture.ts';
 import {prepareRuntimeRelease} from '../src/prepare-runtime-release.ts';
 const hash=(b:string|Buffer)=>createHash('sha256').update(b).digest('hex');
@@ -117,5 +118,133 @@ test('hot release aliases retain their active tool names in dispatch and result 
   expect((await f.client.listTools()).tools.some(t=>t.name===name)).toBe(true);
   expect((await f.client.callTool({name,arguments:request})).structuredContent).toMatchObject({status:'observed'});
   for(const file of await readdir(resolve(f.base,'receipts'))){const receipt=JSON.parse(await readFile(resolve(f.base,'receipts',file),'utf8'));expect(receipt.tool).toBe(name);}
+ }finally{await f.client.close();await f.transport.close();}
+},60000);
+
+type LaunchSpec={command:string;args:string[]};
+const lockPrefix=(lock:string)=>['--wait','45','--conflict-exit-code','75',lock];
+
+async function setRelease(f:Awaited<ReturnType<typeof fixture>>,label:string,endpoints:Record<string,LaunchSpec>,
+ extra:Record<string,unknown>={}){
+ const refs=Object.fromEntries(Object.entries(f.release).filter(([key])=>!['bridge','endpointIdentities'].includes(key)));
+ const pinnedEndpoints=await f.pin(label+'-endpoints.json',endpoints);
+ const pointer=await f.pin(label+'-pointer.json',{...refs,endpoints:pinnedEndpoints,...extra});
+ await rename(pointer.path,resolve(f.base,'release.json'));
+}
+
+async function wrappedEndpoint(f:Awaited<ReturnType<typeof fixture>>,endpoint:string,label:string,entry:{path:string;sha256:string},
+ args:string[],launcherName:string,order=lockPrefix(resolve(f.base,'account.lock'))){
+ await mkdir(resolve(f.base,label));
+ const launcher=await f.pin(label+'/'+launcherName,'# synthetic launcher\n');
+ const pc=endpoint==='pc_render';
+ const command=pc?'/usr/bin/python3':'/usr/bin/flock';
+ const prefixArgs=pc?['-I',launcher.path]:[...order,'/usr/bin/python3','-I',launcher.path];
+ const raw={schemaVersion:'academy.endpoint-identity/1',endpoint,semanticContractVersion:'synthetic/1',
+  launchArgumentsSha256:hash(JSON.stringify(args)),launchPrefixSha256:hash(JSON.stringify({command,prefixArgs})),launcher,
+  ...(pc?{}:{accountLockPath:order[4]}),artifacts:[{...entry,role:'entry'}]};
+ const manifest=await f.pin(label+'-manifest.json',raw);
+ await chmod(manifest.path,0o644);
+ const argv=['--no-env-file',entry.path,'--runtime-identity',manifest.path,manifest.sha256,...args];
+ const pins={[entry.path]:entry.sha256,[manifest.path]:manifest.sha256};
+ const make=(rawJson=JSON.stringify({argv,pins})):LaunchSpec=>({command,args:[...prefixArgs,rawJson]});
+ return {manifest,launcher,argv,pins,make};
+}
+
+test('v2_wrapped_launcher_pins',async()=>{
+ const f=await fixture();
+ try{
+  const build=async(source:string,name:string)=>{
+   const result=await Bun.build({entrypoints:[resolve(import.meta.dir,'../src',source)],target:'bun',outdir:f.base,naming:name});
+   expect(result.success).toBe(true);
+   const path=resolve(f.base,name);
+   return {path,sha256:hash(await readFile(path))};
+  };
+  const pc=await build('pc-render-server.ts','pc_render-server.mjs');
+  const direct=await build('direct-probe-server.ts','direct_probe-server.mjs');
+  const render=await wrappedEndpoint(f,'pc_render','render',pc,[],'pc-render-endpoint.py');
+  const probe=await wrappedEndpoint(f,'direct_probe','probe',direct,[],'native-endpoint-v2.py');
+  const dailyrecord=JSON.parse(await readFile(f.release.endpoints.path,'utf8')).dailyrecord;
+  const endpoints={dailyrecord,direct_probe:probe.make(),pc_render:render.make()};
+  const extra={bridge:f.bridge,endpointIdentities:{...f.release.endpointIdentities,direct_probe:probe.manifest,pc_render:render.manifest}};
+  await setRelease(f,'wrapped',endpoints,extra);
+  const identity=()=>f.client.callTool({name:'academy_runtime_identity',arguments:{}});
+  expect((await identity()).structuredContent).toMatchObject({endpointIdentities:[
+   {endpoint:'dailyrecord',status:'qualified'}, {endpoint:'direct_probe',status:'qualified'}, {endpoint:'pc_render',status:'qualified'}]});
+  for(const [endpoint,launch] of [['pc_render',render],['direct_probe',probe]] as const){
+   // Execute the installed JS entry with the verified native argv. This does not require a mapped uid 10000.
+   const child=Bun.spawn([process.execPath,...launch.argv],{stdin:new Blob(['{"operation":"identity"}']),stdout:'pipe',stderr:'pipe',env:f.env});
+   const [output,error,exit]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
+   expect({error,exit}).toEqual({error:'',exit:0});
+   expect(JSON.parse(output)).toMatchObject({operation:'identity',endpointIdentity:{status:'qualified',endpoint,manifestSha256:launch.manifest.sha256}});
+  }
+  const callerDir=resolve(f.base,'releases',f.release.generation);
+  await mkdir(callerDir,{recursive:true});
+  expect((await Bun.build({entrypoints:[resolve(import.meta.dir,'../scripts/direct-probe.ts')],target:'bun',outdir:callerDir,naming:'direct-probe.mjs'})).success).toBe(true);
+  const caller=Bun.spawn([process.execPath,resolve(callerDir,'direct-probe.mjs'),'--calls',resolve(f.base,'absent-calls.json'),'--report',f.base],
+   {stderr:'pipe',env:f.env});
+  expect((await new Response(caller.stderr).text()).trim()).toBe('direct_call_list_invalid');
+  expect(await caller.exited).toBe(1);
+  const wrong=await wrappedEndpoint(f,'direct_probe','wrong',direct,[],'unexpected-launcher.py');
+  const reversed=await wrappedEndpoint(f,'direct_probe','reversed',direct,[],'native-endpoint-v2.py',[
+   '--conflict-exit-code','75','--wait','45',resolve(f.base,'account.lock')]);
+  const duplicate=JSON.stringify({argv:probe.argv,pins:probe.pins}).replace('"pins":{',
+   '"pins":{'+JSON.stringify(direct.path)+':'+JSON.stringify(direct.sha256)+',');
+  const cases:[string,LaunchSpec,typeof probe.manifest][]=[
+   ['wrong-launcher',wrong.make(),wrong.manifest],
+   ['wrong-order',reversed.make(),reversed.manifest],
+   ['misplaced-json',{...endpoints.direct_probe,args:[endpoints.direct_probe.args.at(-1)!,...endpoints.direct_probe.args.slice(0,-1)]},probe.manifest],
+   ['extra-json',{...endpoints.direct_probe,args:[...endpoints.direct_probe.args,'{}']},probe.manifest],
+   ['pin-drift',probe.make(JSON.stringify({argv:probe.argv,pins:{...probe.pins,[direct.path]:'0'.repeat(64)}})),probe.manifest],
+   ['duplicate-pin',probe.make(duplicate),probe.manifest],
+  ];
+  for(const [label,spec,manifest] of cases){
+   await setRelease(f,label,{...endpoints,direct_probe:spec},{...extra,endpointIdentities:{...extra.endpointIdentities,direct_probe:manifest}});
+   expect((await identity()).structuredContent).toMatchObject({code:'release_endpoint_identity_mismatch'});
+  }
+  await setRelease(f,'launcher-integrity',endpoints,extra);
+  await writeFile(probe.launcher.path,'# changed launcher\n');
+  expect((await identity()).structuredContent).toMatchObject({code:'release_endpoint_identity_mismatch'});
+  await setRelease(f,'flat-compat',{dailyrecord},{bridge:f.bridge,endpointIdentities:f.release.endpointIdentities});
+  expect((await identity()).structuredContent).toMatchObject({endpointIdentities:[{status:'qualified',endpoint:'dailyrecord'}]});
+ }finally{await f.client.close();await f.transport.close();}
+},60000);
+
+test('runtime_identity_static_session_cache_and_lock',async()=>{
+ const f=await fixture();
+ try{
+  const lock=resolve(f.base,'account.lock');
+  const session=resolve(f.base,'lms-session.json');
+  await writeFile(session,'synthetic cache file');
+  const identity=()=>f.client.callTool({name:'academy_runtime_identity',arguments:{}});
+  // Watch for actual file opens, including opens that do not change bytes or timestamps.
+  const {symbols:inotify,close}=dlopen('libc.so.6',{
+   inotify_init1:{args:[FFIType.i32],returns:FFIType.i32},
+   inotify_add_watch:{args:[FFIType.i32,FFIType.ptr,FFIType.u32],returns:FFIType.i32},
+   read:{args:[FFIType.i32,FFIType.ptr,FFIType.u64],returns:FFIType.i64},
+   close:{args:[FFIType.i32],returns:FFIType.i32}});
+  const fd=inotify.inotify_init1(0o4000);
+  try{
+   expect(fd).toBeGreaterThanOrEqual(0);
+   const filename=Buffer.from(session+'\0'),events=Buffer.alloc(4096);
+   expect(inotify.inotify_add_watch(fd,ptr(filename),0x20)).toBeGreaterThanOrEqual(0);
+   const dr={command:'/usr/bin/flock',args:[...lockPrefix(lock),f.owner.path]};
+   await setRelease(f,'legacy-flat',{dailyrecord:dr},{schemaVersion:'academy.mcp-release/1'});
+   expect((await identity()).structuredContent).toMatchObject({sessionCacheActive:true,lockPath:lock});
+   const noCache=await wrappedEndpoint(f,'dailyrecord','no-cache',f.owner,['--no-session-cache'],'native-endpoint-v2.py');
+   await setRelease(f,'legacy-wrapped',{dailyrecord:noCache.make()},{schemaVersion:'academy.mcp-release/1'});
+   expect((await identity()).structuredContent).toMatchObject({sessionCacheActive:false,lockPath:lock});
+   await setRelease(f,'v2-wrapped',{dailyrecord:noCache.make()},{bridge:f.bridge,endpointIdentities:{dailyrecord:noCache.manifest}});
+   expect((await identity()).structuredContent).toMatchObject({sessionCacheActive:false,lockPath:lock});
+   const registry=await f.pin('empty-registry.json',[]);
+   for(const version of ['1','2']){
+    await setRelease(f,'empty-v'+version,{},{
+     schemaVersion:'academy.mcp-release/'+version,registry,...(version==='2'?{bridge:f.bridge,endpointIdentities:{}}:{})});
+    expect((await identity()).structuredContent).toMatchObject({sessionCacheActive:false,lockPath:null});
+   }
+   expect(Number(inotify.read(fd,ptr(events),events.length))).toBe(-1);
+  }finally{
+   if(fd>=0)inotify.close(fd);
+   close();
+  }
  }finally{await f.client.close();await f.transport.close();}
 },60000);

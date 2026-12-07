@@ -34,11 +34,11 @@ test('check 5: after a call whose endpoint hangs past the bound, a lookup in the
     const [, hanging]=await startedPids(events);
     expect(hanging).toBeGreaterThan(0);
 
-    const startedAt=Date.now();
+    const startedAt=performance.now();
     const lookup:any=await client.callTool({name:'academy_student_get',arguments:{label:'8101'}},{timeout:120000});
     expect(lookup.isError).not.toBe(true);
     expect(lookup.structuredContent).toEqual({status:'observed',label:'8101'});
-    expect(Date.now()-startedAt).toBeLessThan(5000);
+    expect(performance.now()-startedAt).toBeLessThan(5000);
     expect((await readFile(events,'utf8')).split('\n').filter(line=>!line.startsWith('start '))).toEqual(['trace-started','lookup','']);
     // Nothing of the failed call is left: its endpoint process, which held the lock, is gone.
     expect(alive(hanging!)).toBe(false);

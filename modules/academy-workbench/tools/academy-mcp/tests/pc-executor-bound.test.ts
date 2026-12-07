@@ -36,17 +36,17 @@ test('bridge_pc_executor_tools_get_600_s_upstream_bound_and_others_keep_the_defa
 
     // Each PC executor call outlives the 1 s bound of the launch and still answers.
     for(const name of pcExecutorTools){
-      const startedAt=Date.now();
+      const startedAt=performance.now();
       const answer:any=await client.callTool({name,arguments:{label:'8101'}},{timeout:120000});
       expect(answer.isError).not.toBe(true);
       expect(answer.structuredContent).toEqual({status:'observed',tool:name,label:'8101'});
-      expect(Date.now()-startedAt).toBeGreaterThanOrEqual(3000);
+      expect(performance.now()-startedAt).toBeGreaterThanOrEqual(3000);
     }
     // Every other tool keeps the launch's bound: the bridge ends the call after 1 s, not 30 s.
-    const startedAt=Date.now();
+    const startedAt=performance.now();
     const other:any=await client.callTool({name:'academy_student_get',arguments:{label:'8101'}},{timeout:120000});
     expect(other.structuredContent).toMatchObject({status:'blocked',phase:'upstream',endpoint:'dailyrecord',upstreamName:'academy_student_get',automaticRetryAllowed:false});
-    expect(Date.now()-startedAt).toBeLessThan(10000);
+    expect(performance.now()-startedAt).toBeLessThan(10000);
     const lines=(await readFile(events,'utf8')).split('\n').filter(line=>line&&!line.startsWith('start '));
     expect(lines).toEqual([...pcExecutorTools.flatMap(name=>[name+' started',name+' ended']),'academy_student_get started']);
   }finally{

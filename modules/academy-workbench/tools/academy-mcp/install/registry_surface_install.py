@@ -14,7 +14,11 @@
 # or academy_runtime_identity; write releases/<generation>. --activate: keep the old pointer under --kept (default
 # <base>/pointers), swap the pointer by rename, read tools/list back through the launcher.
 # Restore: python3 -I <checkout>/modules/academy-workbench/tools/academy-mcp/install/loop_install.py --restore <kept> --base <base>.
-import argparse, hashlib, json, os, re, subprocess, sys
+import argparse, json, os, re, sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import endpoint_install as release
 def name(v):
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', v) or v in ('.', '..'): raise argparse.ArgumentTypeError('generation must match [A-Za-z0-9._-]{1,64}')
     return v
@@ -37,23 +41,6 @@ ap.add_argument('--activate', action='store_true')
 o = ap.parse_args()
 base, gen, surface_path, endpoint, names = os.path.abspath(o.base), o.generation, o.surface, o.endpoint, o.tools.split(',')
 KEEP = os.path.abspath(o.kept) if o.kept else os.path.join(base, 'pointers')
-sha = lambda b: hashlib.sha256(b).hexdigest()
-def wfile(path, data):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'wb') as f: f.write(data); f.flush(); os.fsync(f.fileno())
-def tools_list(cmd):
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    msgs = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'registry-install', 'version': '1'}}},
-            {'jsonrpc': '2.0', 'method': 'notifications/initialized'}, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}]
-    p.stdin.write(''.join(json.dumps(m) + '\n' for m in msgs).encode()); p.stdin.flush()
-    tools = None
-    for line in p.stdout:
-        try: m = json.loads(line)
-        except ValueError: continue
-        if m.get('id') == 2: tools = m['result']['tools']; break
-    p.stdin.close(); p.terminate(); err = p.stderr.read().decode()[-200:]; p.wait(timeout=30)
-    if tools is None: sys.exit('tools_list_failed: ' + err.replace('\n', ' '))
-    return tools
 # The retired surface (specs/academy-mcp/tool-surface.md TS-R3), pruned from the NEW generation only; the kept pointer and the
 # old generation's files are never rewritten, so a restore brings the old generation back byte for byte.
 # tests/tool-surface.test.ts checks these lists against src/consolidated-tools.ts (retiredToolNames, retiredEndpointNames): 38 names.
@@ -77,34 +64,23 @@ def prune_endpoints(raw):
     gone = sorted(RETIRED_ENDPOINTS & set(e))
     return json.dumps({k: v for k, v in e.items() if k not in RETIRED_ENDPOINTS}, indent=2).encode() + b'\n', gone
 pointer_path = os.path.join(base, 'release.json')
-old_bytes = open(pointer_path, 'rb').read(); old = json.loads(old_bytes); old_gen = old['generation']
-rel = os.path.join(base, 'releases'); src = os.path.join(rel, old_gen); final = os.path.join(rel, gen)
-if os.path.exists(final): sys.exit('generation_exists')
-# The pointer shapes of src/runtime-release.ts: v1 has no bridge and no endpointIdentities; v2 requires both (a v2 pointer without a bridge pin is refused
-# here, before anything is staged, because loadRuntimeRelease would reject the swapped pointer and the bridge would not start).
-if old.get('schemaVersion') == 'academy.mcp-release/2':
-    if not isinstance(old.get('bridge'), dict) or not isinstance(old.get('endpointIdentities'), dict): sys.exit('pointer_v2_bridge_missing')
-elif old.get('schemaVersion') != 'academy.mcp-release/1': sys.exit('release_format_unsupported')
-copies = {}
-for k in ('routing', 'registry', 'endpoints'):
-    if old[k]['path'] != os.path.join(src, k + '.json'): sys.exit('pointer_path_outside_base@' + k)
-    b = open(old[k]['path'], 'rb').read()
-    if sha(b) != old[k]['sha256']: sys.exit('copy_hash_mismatch@' + k)
-    copies[k] = b
-V2 = old['schemaVersion'] == 'academy.mcp-release/2'
-if V2:  # v2 pins releases/<generation>/server.mjs (stable-launcher.ts:27-30, runtime-release.ts:77)
-    bp = old['bridge']
-    if bp.get('path') != os.path.join(src, 'server.mjs'): sys.exit('pointer_path_outside_base@bridge')
-    bridge = open(bp['path'], 'rb').read()
-    if not isinstance(bp.get('sha256'), str) or sha(bridge) != bp['sha256']: sys.exit('bridge_hash_mismatch')
-else:
-    bridge = open(os.path.join(src, 'server.mjs'), 'rb').read()
-    if sha(bridge) != json.load(open(os.path.join(src, 'bridge-pin.json')))['sha256']: sys.exit('bridge_hash_mismatch')
-if endpoint in RETIRED_ENDPOINTS: sys.exit('endpoint_retired@' + endpoint)
-registry, pruned_tools = prune_registry(json.loads(copies['registry'])); have = {r['tool']['name'] for r in registry}
-copies['endpoints'], pruned_endpoints = prune_endpoints(copies['endpoints'])
-spec = json.loads(copies['endpoints'])[endpoint]
-listed = {t['name']: t for t in tools_list([spec['command'], *spec['args']])}
+release.scratch_paths(base=base, kept=KEEP, generation=os.path.join(base, 'releases', gen))
+old = release.active_graph(base)
+if os.path.lexists(os.path.join(base, 'releases', gen)):
+    sys.exit('generation_exists')
+if endpoint in RETIRED_ENDPOINTS or endpoint in release.NON_MCP:
+    sys.exit('endpoint_retired@' + endpoint)
+registry, pruned_tools = prune_registry(old.registry)
+have = {r['tool']['name'] for r in registry}
+files = old.files.copy()
+files['endpoints.json'], pruned_endpoints = prune_endpoints(files['endpoints.json'])
+eps = json.loads(files['endpoints.json'])
+if endpoint not in eps:
+    sys.exit('endpoint_unknown@' + endpoint)
+spec = eps[endpoint]
+release.guard_spawn(base, (old,))
+listed = {t['name']: t for t in release.tools_list([spec['command'], *spec['args']], 'tools_list_failed',
+                                                  env=release.env_for(spec), cwd=spec.get('cwd'))}
 names = [n for n in names if n != '-']
 refreshed = []
 if o.refresh:
@@ -118,7 +94,7 @@ if o.compositions is not None:
     comp = json.load(open(o.compositions, encoding='utf-8'))
     for e in comp:
         i = next((i for i, r in enumerate(registry) if r['tool']['name'] == e['tool']['name']), None)
-        if e['endpoint'] not in json.loads(copies['endpoints']): sys.exit('composition_endpoint_unknown@' + e['tool']['name'])
+        if e['endpoint'] not in eps or e['endpoint'] in release.NON_MCP: sys.exit('composition_endpoint_unknown@' + e['tool']['name'])
         if i is None: registry.append(e); refreshed.append(e['tool']['name']); continue
         if registry[i]['endpoint'] != e['endpoint'] or registry[i]['upstreamName'] != e['upstreamName']: sys.exit('composition_entry_unmatched@' + e['tool']['name'])
         if registry[i] != e: registry[i] = e; refreshed.append(e['tool']['name'])
@@ -132,29 +108,17 @@ if retired: sys.exit('surface_names_retired_tool@' + ','.join(retired))
 known = {r['tool']['name'] for r in registry} | {'academy_runtime_identity'}
 unknown = [t['name'] for t in surface['tools'] if t['name'] not in known]
 if unknown: sys.exit('surface_names_unknown_tool@' + ','.join(unknown))
-reg_bytes = json.dumps(registry, indent=2, ensure_ascii=False).encode() + b'\n'
-stage = os.path.join(rel, '.' + gen + '.staging'); os.mkdir(stage, 0o700)
-files = {'routing.json': copies['routing'], 'registry.json': reg_bytes, 'endpoints.json': copies['endpoints'], 'surface.json': surface_bytes, 'server.mjs': bridge}
-if not V2: files['bridge-pin.json'] = json.dumps({'path': os.path.join(final, 'server.mjs'), 'sha256': sha(bridge)}).encode()
-for f, b in files.items(): wfile(os.path.join(stage, f), b)
-pointer = {'schemaVersion': old['schemaVersion'], 'generation': gen}
-for k, f in (('routing', 'routing.json'), ('registry', 'registry.json'), ('endpoints', 'endpoints.json'), ('surface', 'surface.json')):
-    pointer[k] = {'path': os.path.join(final, f), 'sha256': sha(files[f])}
-if V2:
-    pointer['bridge'] = {'path': os.path.join(final, 'server.mjs'), 'sha256': sha(bridge)}
-    pointer['endpointIdentities'] = {k: v for k, v in old['endpointIdentities'].items() if k not in RETIRED_ENDPOINTS}
-nb = json.dumps(pointer).encode()
-wfile(os.path.join(stage, 'release.json'), nb)
-wfile(os.path.join(stage, 'provenance.json'), json.dumps({'generation': gen, 'sourceCommit': o.commit, 'priorGeneration': old_gen, 'registryAdded': names, 'registryPruned': pruned_tools, 'endpointsPruned': pruned_endpoints, 'registryRefreshed': refreshed, 'fromEndpoint': endpoint,
-      'surface': os.path.abspath(surface_path), 'surfaceSha256': sha(surface_bytes), 'accountReads': 0, 'academyWrites': 0}).encode())
-os.rename(stage, final)
-print('staged', gen, 'registry', len(registry), 'added', names, 'refreshed', len(refreshed), 'pruned', len(pruned_tools), 'endpoints_pruned', pruned_endpoints, 'surface', sha(surface_bytes)[:12])
+release.validate_surface(surface, {r['tool']['name'] for r in registry})
+files['registry.json'] = json.dumps(registry, indent=2, ensure_ascii=False).encode() + b'\n'
+files['surface.json'] = surface_bytes
+identities = {k: v for k, v in old.pointer['endpointIdentities'].items() if k not in RETIRED_ENDPOINTS} if old.v2 else None
+prov = {'generation': gen, 'sourceCommit': o.commit, 'priorGeneration': old.generation,
+        'registryAdded': names, 'registryPruned': pruned_tools, 'endpointsPruned': pruned_endpoints,
+        'registryRefreshed': refreshed, 'fromEndpoint': endpoint, 'surface': os.path.abspath(surface_path),
+        'surfaceSha256': release.sha(surface_bytes), 'accountReads': 0, 'academyWrites': 0}
+target = release.save_generation(old, gen, files, prov, identities)
+print('staged', gen, 'registry', len(registry), 'added', names, 'refreshed', len(refreshed),
+      'pruned', len(pruned_tools), 'endpoints_pruned', pruned_endpoints, 'surface', release.sha(surface_bytes)[:12])
 if o.activate:
-    os.makedirs(KEEP, 0o700, exist_ok=True)
-    keep = os.path.join(KEEP, 'pointer.before-' + gen + '.' + os.path.basename(base) + '.json')
-    if not os.path.exists(keep): wfile(keep, old_bytes)
-    t = os.path.join(base, '.release.json.' + str(os.getpid())); wfile(t, nb); os.rename(t, pointer_path)
-    print('activated', gen, 'previous', old_gen, 'kept', keep)
-    tl = tools_list(['/usr/bin/env', 'ACADEMY_MCP_INSTALL_DIR=' + base, '/usr/local/bin/bun', '--no-env-file', os.path.join(base, 'launcher.mjs')])
-    ns = sorted(t['name'] for t in tl)
-    print('pointer', json.load(open(pointer_path))['generation'], 'tools', len(ns), 'bytes', len(json.dumps({'tools': tl}, ensure_ascii=False, separators=(',', ':')).encode()), 'names_sha', sha('\n'.join(ns).encode())[:12])
+    release.activate(old, target, KEEP)
+    release.readback(base, gen)

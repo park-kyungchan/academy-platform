@@ -1,7 +1,7 @@
 import {academyRoutingDescription} from './routing-context.ts';
 import {createHash} from 'node:crypto';
 import {realpath} from 'node:fs/promises';
-import {isAbsolute} from 'node:path';
+import {basename,isAbsolute} from 'node:path';
 import {z} from 'zod';
 import type {McpServer} from '@modelcontextprotocol/server';
 import {readPinnedLocalBytes} from './item-label-store.ts';
@@ -13,11 +13,23 @@ export const endpointIdentitySchema=z.object({schemaVersion:z.literal('academy.e
   launchArgumentsSha256:z.string().regex(/^[a-f0-9]{64}$/),
   launchPrefixSha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   accountLockPath:z.string().refine(isAbsolute).optional(),
+  launcher:artifactPinSchema.optional(),
   runtimeManifestPath:z.string().refine(isAbsolute).optional(),
   artifacts:z.array(artifactPinSchema.extend({runtimePath:z.string().refine(isAbsolute).optional(),role:z.enum(['entry','source','policy','admission','config','dependency'])})).min(1).max(128),
 }).strict().refine(v=>v.artifacts.filter(a=>a.role==='entry').length===1,'one_endpoint_entry_required')
   .refine(v=>!v.artifacts.some(a=>a.runtimePath!==undefined)||v.runtimeManifestPath!==undefined,'runtime_manifest_path_required')
-  .refine(v=>v.runtimeManifestPath===undefined||(v.launchPrefixSha256!==undefined&&v.accountLockPath!==undefined),'runtime_launcher_pin_required');
+  .refine(v=>v.runtimeManifestPath===undefined||v.launchPrefixSha256!==undefined,'runtime_launcher_pin_required')
+  .refine(v=>v.endpoint==='pc_render'?v.accountLockPath===undefined:!v.launcher||v.accountLockPath!==undefined,'account_lock_mismatch')
+  .refine(v=>{
+    const paths=new Set<string>();
+    for(const artifact of v.artifacts){
+      for(const path of new Set([artifact.path,artifact.runtimePath??artifact.path])){
+        if(paths.has(path))return false;
+        paths.add(path);
+      }
+    }
+    return true;
+  },'duplicate_endpoint_artifact');
 /** The account-lock prefix of an endpoint launch (specs/academy-mcp/direct-key-lookup.md R10):
  * `flock --nonblock <lock>` (the earlier form), or `flock --wait 45 --conflict-exit-code 75 <lock>`
  * with the two options in either order, whose exit 75 the bridge reports as owner_account_busy. */
@@ -26,9 +38,16 @@ export function accountLockPrefix(prefixArgs:readonly string[],lockPath:string):
   return prefixArgs[1]===lockPath&&prefixArgs[0]==='--nonblock'
     ||prefixArgs[4]===lockPath&&[['--wait','45','--conflict-exit-code','75'],['--conflict-exit-code','75','--wait','45']].some(form=>head===[...form,lockPath].join('\0'));
 }
+export function accountLockPathOf(command:string,args:readonly string[]):string|null{
+  const lock=args[0]==='--nonblock'?args[1]:args[4];
+  return command==='/usr/bin/flock'&&lock&&isAbsolute(lock)&&accountLockPrefix(args,lock)?lock:null;
+}
 export function verifyEndpointLauncher(manifest:z.infer<typeof endpointIdentitySchema>,command:string,prefixArgs:string[]){
   if(manifest.launchPrefixSha256&&createHash('sha256').update(JSON.stringify({command,prefixArgs})).digest('hex')!==manifest.launchPrefixSha256)throw Error('release_endpoint_identity_mismatch');
   if(manifest.accountLockPath&&(command!=='/usr/bin/flock'||!accountLockPrefix(prefixArgs,manifest.accountLockPath)))throw Error('release_endpoint_identity_mismatch');
+  if(manifest.endpoint==='pc_render'&&[command,...prefixArgs].some(arg=>basename(arg)==='flock'))throw Error('release_endpoint_identity_mismatch');
+  if(manifest.endpoint==='direct_probe'&&(command!=='/usr/bin/flock'||!manifest.accountLockPath||
+    JSON.stringify(prefixArgs.slice(0,5))!==JSON.stringify(['--wait','45','--conflict-exit-code','75',manifest.accountLockPath])))throw Error('release_endpoint_identity_mismatch');
 }
 export async function verifyEndpointManifest(ref:z.infer<typeof artifactPinSchema>,environment:'host'|'runtime'='host'){
   const bytes=await readPinnedLocalBytes(ref.path,ref.sha256),manifest=endpointIdentitySchema.parse(JSON.parse(bytes.bytes.toString('utf8')));

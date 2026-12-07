@@ -11,13 +11,19 @@
 # (checked against the pointer's sha256); pin the surface file when given; write bridge-pin and release.json; activate the
 # pointer by rename; read tools/list back through the base's launcher. The copied registry and endpoints.json of the new generation
 # drop the retired tools and endpoints (RETIRED_TOOLS, RETIRED_ENDPOINTS); a surface naming a retired tool is refused; the old files stay as they are.
+# --format 2 assembles the bridge and endpoint bundles under --artifacts/--artifact-name. It stages until --activate is supplied.
 # --paper-admit adds student ids to the paperScopes entry of an endpoint in the copied routing.json (specs/academy-mcp/paper-admit.md);
 # it is computed before any file of the base is written. --paper-admit-preview prints the sha256 of the routing.json an install
 # would write and writes nothing.
 # --check-roster-students fails closed, before any file of the base is written, when an id of the roster is in no paperScopes
 # entry of the routing.json the call would write (roster_student_unrouted@<n>) or in more than one (roster_student_duplicate@<n>),
 # so that no paper read of a roster student ends in paper_scope_unresolved (specs/academy-mcp/paper-admit.md R22-R25).
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, json, os, re, sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import endpoint_install as release
 # The retired surface (specs/academy-mcp/tool-surface.md TS-R3), pruned from the NEW generation only; the kept pointer and the
 # old generation's files are never rewritten, so a restore brings the old generation back byte for byte.
 # tests/tool-surface.test.ts checks these lists against src/consolidated-tools.ts (retiredToolNames, retiredEndpointNames): 38 names.
@@ -53,6 +59,12 @@ ap.add_argument('install', nargs='*', help='<commit> <generation> <surface.json|
 ap.add_argument('--restore', metavar='<kept pointer>')
 ap.add_argument('--base', required=True, metavar='<dir>')
 ap.add_argument('--kept', metavar='<dir>')
+ap.add_argument('--artifacts', metavar='<dir>')
+ap.add_argument('--artifact-name', type=release.name)
+ap.add_argument('--owner-uid', type=int)
+ap.add_argument('--activate', action='store_true')
+ap.add_argument('--probe', action='store_true')
+release.build_options(ap)
 ap.add_argument('--paper-admit', action='append', default=[], metavar='<endpoint>=<id>[,<id>...]')
 ap.add_argument('--paper-admit-preview', action='store_true')
 ap.add_argument('--check-roster-students', metavar='<id>[,<id>...]')
@@ -92,48 +104,10 @@ if o.restore is None and not o.paper_admit_preview:
     except argparse.ArgumentTypeError as e: ap.error(str(e))
 BASE = os.path.abspath(o.base)
 KEEP = os.path.abspath(o.kept) if o.kept else os.path.join(BASE, 'pointers')
-sha = lambda b: hashlib.sha256(b).hexdigest()
-def wfile(path, data):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'wb') as f: f.write(data); f.flush(); os.fsync(f.fileno())
-def readback():
-    p = subprocess.Popen(['/usr/bin/env', 'ACADEMY_MCP_INSTALL_DIR=' + BASE, '/usr/local/bin/bun', '--no-env-file', os.path.join(BASE, 'launcher.mjs')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    msgs = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'loop-readback', 'version': '1'}}},
-            {'jsonrpc': '2.0', 'method': 'notifications/initialized'}, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}]
-    p.stdin.write(''.join(json.dumps(m) + '\n' for m in msgs).encode()); p.stdin.flush()
-    result = None
-    for line in p.stdout:
-        try: m = json.loads(line)
-        except ValueError: continue
-        if m.get('id') == 2: result = m.get('result'); break
-    p.stdin.close(); p.terminate(); err = p.stderr.read().decode()[-300:]; p.wait(timeout=20)
-    if not result: sys.exit('readback_failed: ' + err.replace('\n', ' ')[-160:])
-    names = [t['name'] for t in result['tools']]
-    compact = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode()
-    print('tools', len(names), 'bytes', len(compact), 'names_sha', sha('\n'.join(sorted(names)).encode())[:12])
+sha = release.sha
 if o.restore is not None:
-    b = open(o.restore, 'rb').read(); ptr = json.loads(b)
-    if ptr.get('schemaVersion') not in ('academy.mcp-release/1', 'academy.mcp-release/2'): sys.exit('restore_pointer_schema_unexpected')
-    if ptr['schemaVersion'] == 'academy.mcp-release/2':  # the pinned bridge artifact of a v2 pointer must still match its pin
-        bp = ptr.get('bridge')
-        if not isinstance(bp, dict) or not isinstance(bp.get('path'), str) or sha(open(bp['path'], 'rb').read()) != bp.get('sha256'): sys.exit('restore_hash_mismatch@bridge')
-    for k in ('routing', 'registry', 'endpoints', 'surface'):
-        if k not in ptr: continue
-        if not ptr[k]['path'].startswith(os.path.join(BASE, 'releases') + '/'): sys.exit('restore_outside_base@' + k)
-        if sha(open(ptr[k]['path'], 'rb').read()) != ptr[k]['sha256']: sys.exit('restore_hash_mismatch@' + k)
-    # memory-bindings.json (install/endpoint_install.py --activate keeps its prior state beside the kept pointer): back to that exact state, before the pointer.
-    kname = os.path.basename(o.restore); mkeep = os.path.join(os.path.dirname(os.path.abspath(o.restore)), 'memory-bindings.' + kname[len('pointer.'):-len('.json')]) if kname.startswith('pointer.before-') and kname.endswith('.json') else None
-    mb_path = os.path.join(BASE, 'memory-bindings.json')
-    if mkeep is not None and (os.path.isfile(mkeep + '.json') or os.path.isfile(mkeep + '.absent')):
-        if os.path.isfile(mkeep + '.json'):
-            prior = open(mkeep + '.json', 'rb').read()
-            if os.path.lexists(mb_path) and not os.path.isfile(mb_path): sys.exit('restore_memory_bindings_unqualified')
-            t = os.path.join(BASE, '.memory-bindings.json.' + str(os.getpid())); wfile(t, prior); os.rename(t, mb_path); print('memory-bindings restored', mb_path)
-        elif os.path.lexists(mb_path):
-            if not os.path.isfile(mb_path): sys.exit('restore_memory_bindings_unqualified')
-            os.unlink(mb_path); print('memory-bindings removed (absent before the install)', mb_path)
-    t = os.path.join(BASE, '.release.json.' + str(os.getpid())); wfile(t, b); os.rename(t, os.path.join(BASE, 'release.json'))
-    print('restored', ptr['generation']); readback(); sys.exit(0)
+    release.restore(BASE, o.restore, KEEP)
+    sys.exit(0)
 PREVIEW = o.paper_admit_preview
 if not PREVIEW:
     commit, gen, surface = o.install
@@ -141,7 +115,7 @@ if not PREVIEW:
 if not os.path.isfile(os.path.join(BASE, 'release.json')): sys.exit('base_pointer_missing@' + BASE)
 if not PREVIEW and os.path.exists(final): sys.exit('generation_exists@' + final)
 host = json.load(open(os.path.join(BASE, 'release.json')))
-if host['schemaVersion'] != 'academy.mcp-release/1': sys.exit('host_pointer_schema_unexpected')
+if host.get('schemaVersion') not in (release.V1, release.V2): sys.exit('host_pointer_schema_unexpected')
 # The admission: the active routing.json, after its sha256 matches the pointer's, with the ids added (R9, R10, R11, R14, R15, R19).
 # None when no id is admitted: the copy is then the active file byte for byte.
 def admit():
@@ -182,48 +156,57 @@ def check_roster():
 check_roster()
 if PREVIEW:
     print('routing sha256 %s admitted %d' % (sha(ADMITTED if ADMITTED is not None else open(host['routing']['path'], 'rb').read()), sum(len(ids) for _, ids in ADMIT))); sys.exit(0)
-REPO = subprocess.run(['git', '-C', os.path.dirname(SELF), 'rev-parse', '--show-toplevel'], capture_output=True, text=True, check=True).stdout.strip()
-DEPS = os.path.join(REPO, MOD, 'node_modules')
-if not os.path.isdir(DEPS): sys.exit('module_node_modules_missing@' + DEPS)
-full = subprocess.run(['git', '-C', REPO, 'rev-parse', commit + '^{commit}'], capture_output=True, text=True, check=True).stdout.strip()
-tmp = tempfile.mkdtemp(prefix='.build-', dir=BASE)
-try:
-    arch = subprocess.run(['git', '-C', REPO, 'archive', full, MOD, 'apps/academy/dc-gang-a/src'], capture_output=True, check=True).stdout
-    subprocess.run(['tar', '-x', '-C', tmp], input=arch, check=True)
-    mdir = os.path.join(tmp, MOD); os.symlink(DEPS, os.path.join(mdir, 'node_modules'))
-    out = os.path.join(tmp, 'server.mjs')
-    subprocess.run(['/usr/local/bin/bun', 'build', 'src/neutral-server.ts', '--target=bun', '--outfile=' + out], cwd=mdir, check=True, stdout=subprocess.DEVNULL)
-    server = open(out, 'rb').read()
-finally:
-    shutil.rmtree(tmp)
-stage = os.path.join(rel, '.' + gen + '.staging'); os.mkdir(stage, 0o700)
-pointer = {'schemaVersion': 'academy.mcp-release/1', 'generation': gen}
-for k in ('routing', 'registry', 'endpoints'):
-    b = open(host[k]['path'], 'rb').read()
-    if sha(b) != host[k]['sha256']: sys.exit('copy_hash_mismatch@' + k)
-    if k == 'routing' and ADMITTED is not None: b = ADMITTED
-    if k == 'registry':
-        kept_reg, gone = prune_registry(json.loads(b))
-        if gone: b = json.dumps(kept_reg, indent=2, ensure_ascii=False).encode() + b'\n'
-    if k == 'endpoints': b = prune_endpoints(b)[0]
-    wfile(os.path.join(stage, k + '.json'), b)
-    pointer[k] = {'path': os.path.join(final, k + '.json'), 'sha256': sha(b)}
+release.scratch_paths(release.TEST_BUILD is not None, base=BASE, kept=KEEP, generation=final)
+old = release.active_graph(BASE)
+should_activate = o.activate or o.format is None
+if should_activate or o.probe:
+    release.guard_spawn(BASE, (old,))
+files = old.files.copy()
+if ADMITTED is not None:
+    files['routing.json'] = ADMITTED
+kept_reg, gone = prune_registry(old.registry)
+if gone:
+    files['registry.json'] = json.dumps(kept_reg, indent=2, ensure_ascii=False).encode() + b'\n'
+files['endpoints.json'], pruned = prune_endpoints(files['endpoints.json'])
+identities = {k: v for k, v in old.pointer['endpointIdentities'].items() if k not in pruned} if old.v2 else None
 if surface != 'none':
-    b = open(surface, 'rb').read(); retired = [t['name'] for t in json.loads(b)['tools'] if t['name'] in RETIRED_TOOLS]
-    if retired: shutil.rmtree(stage); sys.exit('surface_names_retired_tool@' + ','.join(retired))
-    wfile(os.path.join(stage, 'surface.json'), b)
-    pointer['surface'] = {'path': os.path.join(final, 'surface.json'), 'sha256': sha(b)}
-wfile(os.path.join(stage, 'server.mjs'), server)
-wfile(os.path.join(stage, 'bridge-pin.json'), json.dumps({'path': os.path.join(final, 'server.mjs'), 'sha256': sha(server)}).encode())
-wfile(os.path.join(stage, 'provenance.json'), json.dumps({'generation': gen, 'sourceCommit': full, 'surface': surface, 'hostGeneration': host['generation'], 'serverSha256': sha(server)}).encode())
-pbytes = json.dumps(pointer, indent=2).encode() + b'\n'
-wfile(os.path.join(stage, 'release.json'), pbytes)
-os.rename(stage, final)
-os.makedirs(KEEP, 0o700, exist_ok=True)
-kept = os.path.join(KEEP, 'pointer.before-%s.%s.json' % (gen, os.path.basename(BASE)))
-wfile(kept, open(os.path.join(BASE, 'release.json'), 'rb').read())
-t = os.path.join(BASE, '.release.json.' + str(os.getpid())); wfile(t, pbytes); os.rename(t, os.path.join(BASE, 'release.json'))
-if ADMITTED is not None: print('routing sha256 %s admitted %d' % (pointer['routing']['sha256'], sum(len(ids) for _, ids in ADMIT)))
-print('restore with: python3 -I %s --restore %s --base %s' % (SELF, kept, BASE))
-print('activated', gen, 'from', full[:12], 'server', sha(server)[:12], 'surface', pointer.get('surface', {}).get('sha256', 'none')[:12])
-readback()
+    data = Path(surface).read_bytes()
+    surface_value = release.parse(data, 'release_surface_unqualified')
+    retired = [t['name'] for t in surface_value['tools'] if t['name'] in RETIRED_TOOLS]
+    if retired:
+        sys.exit('surface_names_retired_tool@' + ','.join(retired))
+    release.validate_surface(surface_value, {r['tool']['name'] for r in kept_reg})
+    files['surface.json'] = data
+elif not old.v2 and o.format is None:
+    files.pop('surface.json', None)
+memory = textbook = None
+o.commit = commit
+o.generation = gen
+if o.format == '2':
+    if o.artifacts is None or o.artifact_name is None:
+        ap.error('--format 2 requires --artifacts and --artifact-name')
+    art = os.path.join(os.path.abspath(o.artifacts), o.artifact_name)
+    release.scratch_paths(release.TEST_BUILD is not None or old.test_build, artifacts=art)
+    full, identities, memory, textbook = release.assemble_v2(old, o, art, o.owner_uid, files)
+else:
+    _, full, outputs = release.build_sources(BASE, commit, {'server.mjs': 'src/neutral-server.ts'})
+    files.update(outputs)
+server = files['server.mjs']
+prov = {'generation': gen, 'sourceCommit': full, 'surface': surface, 'hostGeneration': old.generation,
+        'serverSha256': sha(server)}
+if release.TEST_BUILD is not None:
+    prov['testBuild'] = True
+target = release.save_generation(old, gen, files, prov, identities, memory, textbook)
+if o.probe:
+    release.guard_spawn(BASE, (old, target))
+    for graph in (old, target):
+        for endpoint in graph.endpoints:
+            release.probe(graph, endpoint)
+if should_activate:
+    kept = release.activate(old, target, KEEP)
+    if ADMITTED is not None:
+        print('routing sha256 %s admitted %d' % (target.pointer['routing']['sha256'], sum(len(ids) for _, ids in ADMIT)))
+    print('restore with: python3 -I %s --restore %s --base %s' % (SELF, kept, BASE))
+    release.readback(BASE, gen)
+else:
+    print('staged', gen, 'from', full[:12], 'server', sha(server)[:12])
