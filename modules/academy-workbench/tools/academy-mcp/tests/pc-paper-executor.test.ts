@@ -233,7 +233,7 @@ const runBody=()=>{
       writeLine('__ACADEMY_CHUNK__:'+pdfBytes.subarray(o,Math.min(pdfBytes.length,o+49152)).toString('base64'));
     }
     if(scenario.dropMidPdfStream)process.exit(255);
-    writeLine('__ACADEMY_END__:'+ownedPdfMeta.sha256);
+    writeLine('__ACADEMY_END__:'+(scenario.emptySha?'':ownedPdfMeta.sha256));
     if(scenario.skipAckWait)process.exit(0);
     waitingAck=true;
     return;
@@ -494,6 +494,13 @@ describe('the paper executor on the PC',()=>{
     const hung=await fixture({hangAfterBefore:true},{},{stepTimeoutMs:100,exeWaitMs:50,deadlineMs:400,recoveryGraceMs:5000});
     expect(await code(print(hung))).toMatchObject({code:'pc_unreachable',pcCleanup:'uncertain'});
     expect(existsSync(resolve(hung.out,'p.pdf'))).toBe(false);
+  });
+
+  test('pc_paper_executor_rejects_empty_end_digest',async()=>{
+    const f=await fixture({emptySha:true});
+    expect(await code(print(f))).toEqual({code:'pc_executor_failed',pcCleanup:'done'});
+    expect(await readdir(f.out)).toEqual([]);
+    expect((await f.log()).find((e:any)=>e.inv==='inv1_ack')?.ack).toBe('__ACADEMY_ACK_CLEANUP__');
   });
 
   test('pc_paper_executor_output_that_appeared_meanwhile_is_output_exists',async()=>{

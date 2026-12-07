@@ -604,8 +604,7 @@ export class StreamingPdfSink {
       closeSync(this.fd);
       this.fd=null;
       const actualSha=this.hash.digest('hex');
-      if(expectedSha256&&!/^[0-9a-f]{64}$/.test(expectedSha256))return {ok:false,code:'pc_executor_failed'};
-      if(expectedSha256&&actualSha!==expectedSha256)return {ok:false,code:'pc_executor_failed'};
+      if(!/^[0-9a-f]{64}$/.test(expectedSha256)||actualSha!==expectedSha256)return {ok:false,code:'pc_executor_failed'};
       if(this.header.toString('latin1')!=='%PDF-'||!this.producer?.startsWith(PC_PDF_PRODUCER)){
         return {ok:false,code:'pc_output_invalid',detailCode:'pc_pdf_header_or_producer_invalid'};
       }

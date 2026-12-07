@@ -229,7 +229,7 @@ const runBody=()=>{
       writeLine('__ACADEMY_CHUNK__:'+pdfBytes.subarray(o,Math.min(pdfBytes.length,o+49152)).toString('base64'));
     }
     if(scenario.dropMidPdfStream){process.exit(255);}
-    writeLine('__ACADEMY_END__:'+(scenario.corruptSha?'0'.repeat(64):ownedPdfMeta.sha256));
+    writeLine('__ACADEMY_END__:'+(scenario.emptySha?'':(scenario.corruptSha?'0'.repeat(64):ownedPdfMeta.sha256)));
     if(scenario.skipAckWait){process.exit(0);}
     waitingAck=true;
     return;
@@ -569,6 +569,13 @@ describe('one call streaming, ownership, recovery and caps',()=>{
     expect(await code(render(g))).toEqual({code:'pc_host_key_mismatch',pcCleanup:undefined});
     const j=await fixture({hang:['inv1']},{},{stepTimeoutMs:200,exeWaitMs:50});
     expect(await code(render(j))).toEqual({code:'pc_unreachable',pcCleanup:undefined});
+  });
+
+  test('pc_executor_rejects_empty_end_digest',async()=>{
+    const f=await fixture({emptySha:true});
+    expect(await code(render(f))).toEqual({code:'pc_executor_failed',pcCleanup:'done'});
+    expect(await readdir(f.out)).toEqual([]);
+    expect((await f.log()).find((e:any)=>e.inv==='inv1_ack')?.ack).toBe('__ACADEMY_ACK_CLEANUP__');
   });
 
   test('pc_executor_output_that_appeared_meanwhile_is_output_exists',async()=>{
