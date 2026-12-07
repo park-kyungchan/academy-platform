@@ -1,4 +1,5 @@
 import {expect,test} from 'bun:test';
+import {createHash} from 'node:crypto';
 import {NativeDailyRecordBackend,nativeDailyRecordConfigSchema,nativeDailyRecordConfiguration} from '../src/native-dailyrecord-backend.ts';
 import {DailyRecordService} from '../src/dailyrecord.ts';
 import {readItemInfo} from '../src/entity-read-tools.ts';
@@ -16,6 +17,29 @@ function fixture(){
   journalState:async()=>({target,fields:{...row.fields,dailyTestAssessment:'0',previousHomeworkAssessment:'3'},previousRecordKey:'12',previousDate:prior.date,wireDigest:'a'.repeat(64)}),close:()=>{}};
  return {calls,port,backend:new NativeDailyRecordBackend(port,admission,()=>({username:'fictional',password:'fictional'}))};
 }
+
+test('the native textbook PDF read authenticates and uses the admitted principal',async()=>{
+ const {calls,port}=fixture();
+ const bytes=new TextEncoder().encode('%PDF-1.7\nsynthetic transport fixture\n%%EOF\n');
+ const documentRef='a'.repeat(64);
+ const observation={
+  schoolLevel:'middle' as const,kind:'sample' as const,documentRef,
+  filename:'invented_sample.pdf',sourceUrl:'https://example.invalid/invented_sample.pdf',
+  sourceLabels:['Invented Textbook'],catalogSha256:'b'.repeat(64),observedAt:'2040-01-01T00:00:00Z',
+  sha256:createHash('sha256').update(bytes).digest('hex'),bytes,byteLength:bytes.length,sourceRequests:2 as const,
+ };
+ const backend=new NativeDailyRecordBackend({...port,readTextbookPdf:async input=>{
+  expect(calls.auth).toBe(1);
+  calls.requests.push(input);
+  return observation;
+ }},admission,()=>({username:'fictional',password:'fictional'}));
+
+ await expect(backend.readTextbookPdf('middle','bad')).rejects.toThrow('textbook_pdf_input_rejected');
+ expect(calls).toEqual({auth:0,requests:[]});
+ expect(await backend.readTextbookPdf('middle',documentRef)).toEqual(observation);
+ await expect(backend.readTextbookPdf('middle','bad')).rejects.toThrow('textbook_pdf_input_rejected');
+ expect(calls).toEqual({auth:1,requests:[{teacherLabel:admission.teacherLabel,schoolLevel:'middle',documentRef}]});
+});
 
 test('the item entity port validates labels before authenticating and sends the admitted batch',async()=>{
  const {calls,port}=fixture();
