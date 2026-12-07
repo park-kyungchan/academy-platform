@@ -281,7 +281,7 @@ type Scenario={
   hang?:string[];sshFail?:Record<string,{code:number;stderr?:string}>;raceOutput?:string;busy?:boolean;
   dropPreReady?:boolean;dropPreReadyCode?:number;dropAfterReady?:boolean;dropAfterReadyCode?:number;
   dropAfterSent?:boolean;dropAfterSentCode?:number;dropAfterSentStderr?:string;hangAfterSent?:boolean;
-  dropMidPdfStream?:boolean;corruptSha?:boolean;skipAckWait?:boolean;cleanupFail?:boolean;
+  dropMidPdfStream?:boolean;emptySha?:boolean;corruptSha?:boolean;skipAckWait?:boolean;cleanupFail?:boolean;
   nativeInterferenceDuringRun?:boolean;checkToDeleteInterference?:boolean;nativePidAtDelete?:boolean;
   interveningNativePdf?:string;leaveResultUnchanged?:boolean;largeBeforePad?:number;largeResultPad?:number;
   emitUnterminatedLine?:boolean;

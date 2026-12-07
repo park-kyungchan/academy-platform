@@ -279,7 +279,7 @@ type Scenario={
   busy?:boolean;managerTimeout?:boolean;managerFail?:boolean;makerTimeout?:boolean;result?:unknown;
   made?:{name:string;content:string}[];pages?:number;hang?:string[];sshFail?:Record<string,{code:number;stderr?:string}>;
   raceOutput?:string;cleanupFail?:boolean;dropAfterSent?:boolean;dropAfterSentCode?:number;dropAfterSentStderr?:string;
-  hangAfterBefore?:boolean;dropMidPdfStream?:boolean;skipAckWait?:boolean;nativeInterferenceDuringRun?:boolean;
+  hangAfterBefore?:boolean;dropMidPdfStream?:boolean;emptySha?:boolean;skipAckWait?:boolean;nativeInterferenceDuringRun?:boolean;
   checkToDeleteInterference?:boolean;nativePidAtDelete?:boolean;interveningNativePdf?:string;leaveResultUnchanged?:boolean;
   largeEarlyBeforePad?:number;largeBeforePad?:number;largeResultPad?:number;
 };
