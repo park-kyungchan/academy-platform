@@ -542,7 +542,7 @@ test('direct_reads_r11_tools_list_names_no_probe_and_the_surface_sha256_is_uncha
  expect(sha(join(MODULE,'release/surface.json'))).toBe('07449a153faadd0ba8d993e9a86a4ce89c71a74fabdd8407cd4b938fbc2660c3');
  const surface=JSON.parse(readFileSync(join(MODULE,'release/surface.json'),'utf8'));
  expect(surface.tools.filter((t:any)=>/probe|direct_read/i.test(t.name+' '+t.description))).toEqual([]);
- expect([...NON_MCP_ENDPOINTS]).toEqual(['direct_probe']);
+ expect([...NON_MCP_ENDPOINTS]).toEqual(['direct_probe','pc_render']);
  // The bridge's discovery lists the tools of every endpoint but the probe, which it never starts.
  const base=await mkdtemp(join(tmpdir(),'direct-probe-discovery-'));roots.push(base);
  const events=join(base,'events.txt'),deny=join(import.meta.dir,'network-deny.ts'),started=join(base,'probe-started');

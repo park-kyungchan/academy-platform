@@ -12,8 +12,7 @@ import {ClinicPaperService,registerClinicPaperTools} from './clinic-write-tools.
 import {ExamPaperService,registerExamPaperTools} from './exam-write-tools.ts';
 import {gatedWriteLedgerConfiguration} from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger';
 import {droppedMemoryBindingArguments} from './historical-binding-reader.ts';
-import {pcExecutorConfiguration} from './pc-executor.ts';
-import {pcPaperExecutor} from './pc-paper-executor.ts';
+import {droppedPcExecutorArguments} from './pc-executor.ts';
 import {OfficialReportPdfService} from './official-report-pdf.ts';
 import {PaperPrintPdfService,withoutRetiredStudyqRunnerArguments} from './paper-print-pdf.ts';
 import {join} from 'node:path';
@@ -29,12 +28,9 @@ const textbookReader=await textbookPdfReaderConfiguration(gatedLedger.remainingA
 // opens the root-only store, so a launch that still carries the option has it dropped unread. The bridge forwards `preResolvedBindings`.
 const memoryBindings=droppedMemoryBindingArguments(textbookReader.remainingArgs);
 const studyq=withoutRetiredStudyqRunnerArguments(memoryBindings.remainingArgs);
-// --pc-executor <user@host> <identityFile> <knownHostsFile> <exeDir>: the official report PDFs are made by StudyQReport.exe
-// on the user's PC (specs/academy-mcp/pc-executor.md), the paper PDFs by StudyQPdfManager.exe and ETestMaker.exe of the same
-// install (specs/academy-mcp/pc-paper-executor.md); without it every report and paper answers pc_executor_not_configured.
+// PC rendering runs in the lock-free uid 10000 `pc_render` endpoint; drop any legacy `--pc-executor` words unread.
 const officialReportsRoot=join(nativeOwnerArtifactsRoot,'official-reports');
-const pc=await pcExecutorConfiguration(studyq.remainingArgs,{lockDir:officialReportsRoot});
-const paperExecutor=pc.config?pcPaperExecutor(pc.config):null;
+const pc=droppedPcExecutorArguments(studyq.remainingArgs);
 const learning=withoutRetiredLearningArguments(pc.remainingArgs);
 const config=await dailyRecordToolConfiguration(learning.remainingArgs);
 // Native launches always run the owner workflow with its store inside the owner
@@ -58,8 +54,8 @@ registerRuntimeIdentity(server,runtimeIdentity.identity);
 registerCismWeeklyTools(server,native?.backend??null,nativeOwnerArtifactsRoot+'cism-weekly');
 const daily=new DailyRecordService(native?.backend??null,config.parentSafeguard,Date.now,null,native?.backend??null,workflow);
 registerDailyRecordTools(server,daily);
-const official=new OfficialReportPdfService(native?.backend??null,pc.executor,officialReportsRoot);
-const paperPrint=new PaperPrintPdfService(native?.backend??null,paperExecutor,join(nativeOwnerArtifactsRoot,'print-pdfs'));
+const official=new OfficialReportPdfService(native?.backend??null,null,officialReportsRoot,()=>new Date(),{deferredPcRender:true});
+const paperPrint=new PaperPrintPdfService(native?.backend??null,null,join(nativeOwnerArtifactsRoot,'print-pdfs'),()=>new Date(),{deferredPcRender:true});
 const ports=native?()=>native.backend.entityPorts():null;
 registerEntitySurface(server,{ports,daily,official,paperPrint});
 // An LMS write answer the clinic save cannot parse is kept here as private evidence (specs/academy-mcp/gated-writes.md, "Clinic and wrong-note papers").

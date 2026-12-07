@@ -1,31 +1,20 @@
-import {createHash,randomBytes} from 'node:crypto';
-import {chmod,link,mkdtemp,readFile,rm,stat,unlink,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname,isAbsolute,join} from 'node:path';
+import {isAbsolute} from 'node:path';
 import {sshOptionArgv} from './ssh-argv.ts';
 import {
-  CONNECT,HOST_KEY,MAX_PDF_BYTES,PC_EXE_DIR,PC_PDF_NAME,PC_PDF_PRODUCER,PcExecutorError,acquireLock,decodeCp949,encodeCp949,pcOutputDiagnostic,pdfProducer,type PcOutputDiagnostic,
-  powershellWords,runFixed,sleep,type PcCleanup,type PcExecutorConfig,type PcExecutorOptions,type Ran,
+  CONNECT,HOST_KEY,MAX_CP949_PAYLOAD_BYTES,PC_ALL_PROGRAMS,PC_EXE_DIR,PC_PDF_NAME,PcExecutorError,PS_BOOTSTRAP,PS_COMMON_HELPERS,StreamingPdfSink,
+  acquireLock,assertSshCommandLength,cp949JsonText,createControlAccumulator,decodeCp949,encodeCp949,frameScriptAndPayload,pcOutputDiagnostic,
+  powershellWords,psStopProofLock,psStopProofOnly,runSshStream,sleep,type PcCleanup,type PcExecutorConfig,type PcExecutorOptions,type PcOutputDiagnostic,type StreamRan,
 } from './pc-executor.ts';
 
-/** The PC paper executor (specs/academy-mcp/pc-paper-executor.md): one paper PDF (exam, answer, score or clinic paper) per
- * print item, made by the native programs of the StudyQ install on the user's Windows PC, reached over SSH with fixed argv
- * only and the configuration of `--pc-executor`. `StudyQPdfManager.exe` reads `pdf.info`, prepares the images and QR codes
- * and writes `examset\examset.info`; it is stopped with its own child processes as soon as that file is written, and
- * `ETestMaker.exe` is started alone, so that it writes the PDF file `examset\<17 digits>.pdf` named by
- * `examset\examset_result.info`. Nothing here draws a page. Each item holds the host-wide lock of src/pc-executor.ts.
- * Nothing on the PC is created or removed but `pdf.info`, `examset.info`, `examset_result.info` and the PDF that result
- * names, besides the native cache (`exam\`, `examtext\`, `examset\theme\`); only processes the call started are stopped. */
+export {acquireLock};
 
-/** The StudyQ data directory under the user's home (scp form and PowerShell form). */
 export const PC_STUDYQ_DIR='AppData/Roaming/otwoline/studyq';
 const PS_STUDYQ_DIR='AppData\\Roaming\\otwoline\\studyq';
-const EXE_WAIT_SECONDS=120,EXE_TIMEOUT_EXIT=124,MANAGER_FAILED_EXIT=3;
+export const PC_PAPER_WIN_LOCK_REL='AppData\\Roaming\\otwoline\\studyq\\.academy-render.lock';
+const EXE_WAIT_MS_DEFAULT=120000,EXE_TIMEOUT_EXIT=124,MANAGER_FAILED_EXIT=3;
 const EXE_TIMEOUT_WORD='pc-executor-timeout',BUSY_WORD='pc-busy';
-/** The native programs whose running instance means the teacher is printing. */
-export const PC_PRINT_PROGRAMS=['StudyQPdfManager','ETestMaker','PDFMerge'] as const;
+export const PC_PRINT_PROGRAMS=PC_ALL_PROGRAMS;
 
-/** The StudyQ install root on the PC: the parent folder of `exeDir` (`<root>\report`), or null when it has none. */
 export function studyqInstallRoot(exeDir:string):string|null{
   const trimmed=exeDir.replace(/\\+$/,''),at=trimmed.lastIndexOf('\\');
   if(at<0)return null;
@@ -33,11 +22,9 @@ export function studyqInstallRoot(exeDir:string):string|null{
   return PC_EXE_DIR.test(root)&&/\\./.test(root)?root:null;
 }
 
-/** The members a print item must hold before any PC step: an `examset.info` without one of them crashed `ETestMaker.exe`
- * (measured). An item built from `getTestExamList` also needs `add_incorrect_comment` (from its `add_comment`). */
 export const PRINT_ITEM_MEMBERS=['add_answer','add_code','add_difficulty','add_explain','add_pat','exam_dispose_type','exam_spacer'] as const;
 const isRecord=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==='object'&&!Array.isArray(value);
-/** One exam row with its `exam_size_list` as a JSON array (a string is parsed); anything else refuses. */
+
 function examForPc(exam:unknown):Record<string,unknown>{
   if(!isRecord(exam))throw Error('paper_print_item_incomplete');
   if(exam.exam_size_list===undefined)return exam;
@@ -46,14 +33,9 @@ function examForPc(exam:unknown):Record<string,unknown>{
   if(!Array.isArray(sizes))throw Error('paper_print_item_incomplete');
   return {...exam,exam_size_list:sizes};
 }
-/** The answer paper of a multi-testing clinic write (measured): `paper_type` `'answer'`, no `exam_list`, and a `user_list` array. */
+
 const isAnswerForm=(raw:Record<string,unknown>)=>raw.paper_type==='answer'&&raw.exam_list===undefined&&Array.isArray(raw.user_list);
-/** One print item as the PC takes it: an object holding the members of `PRINT_ITEM_MEMBERS` (and `add_incorrect_comment` when
- * `fromExamList`) and a non-empty `exam_list`, each `exam_size_list` a JSON array (the server sends it as a string, which
- * `StudyQPdfManager.exe` would copy into a broken `examset.info`). In place of `exam_list` the answer paper of a clinic write
- * holds `user_list`: 1 to 200 entries, each with a non-empty `exam_list` (at most 5000 rows, each with an `exam_no`), whose
- * `exam_size_list` strings are parsed the same way. Anything else refuses with `paper_print_item_incomplete`.
- * The input is not changed. */
+
 export function printItemForPc(raw:unknown,options:{fromExamList:boolean}):Record<string,unknown>{
   if(!isRecord(raw))throw Error('paper_print_item_incomplete');
   const required=options.fromExamList?[...PRINT_ITEM_MEMBERS,'add_incorrect_comment']:PRINT_ITEM_MEMBERS;
@@ -77,8 +59,7 @@ export function printItemForPc(raw:unknown,options:{fromExamList:boolean}):Recor
 
 const KEY=/^[1-9][0-9]{0,15}$/;
 export interface PrintPrincipal {schoolKey:string;teacherKey:string}
-/** The text of `pdf.info`: the print command of the page with one item, `sk` and `uk` the principal's keys as numbers (without
- * `sk` the native program writes `clg_no` 0), `pid` the time in milliseconds. */
+
 export function pdfInfoText(item:Record<string,unknown>,principal:PrintPrincipal,pid:string):string{
   if(!KEY.test(principal.schoolKey)||!KEY.test(principal.teacherKey)||!/^[0-9]{1,16}$/.test(pid))throw new PcExecutorError('pc_executor_failed');
   return '{"app_ver":"8.6","cmd":"Print","pid":"'+pid+'","print_list":['+JSON.stringify(item)+'],"sk":'+principal.schoolKey+',"uk":'+principal.teacherKey+'}';
@@ -86,188 +67,352 @@ export function pdfInfoText(item:Record<string,unknown>,principal:PrintPrincipal
 
 export interface PcPrintInput {item:Record<string,unknown>;fromExamList:boolean;principal:PrintPrincipal;outputPath:string}
 export interface PcPrinted {status:'rendered';paperType:string;pageCount:number;sha256:string;outputPath:string;pcCleanup:PcCleanup}
-export interface PcPaperExecutor {print(input:PcPrintInput):Promise<PcPrinted>}
+export interface PcPaperExecutor {
+  print(input:PcPrintInput):Promise<PcPrinted>;
+  printUnlocked?(input:PcPrintInput,deadline?:number):Promise<PcPrinted>;
+  lockDir?:string;
+  lockPollMs?:number;
+  deadlineMs?:number;
+}
 
-// The fixed PowerShell programs, each sent as one -EncodedCommand. Only the two program folders (from exeDir, checked at launch)
-// and a PDF name that matched ^\d{17}\.pdf$ and was not listed before ETestMaker ran are ever part of one.
-const PS_HEAD="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';$d=Join-Path $env:USERPROFILE '"+PS_STUDYQ_DIR+"';"
-  +"$x=Join-Path $d 'examset';$i=Join-Path $d 'pdf.info';$e=Join-Path $x 'examset.info';$r=Join-Path $x 'examset_result.info';";
 const programFolder=(folder:string)=>{if(!PC_EXE_DIR.test(folder))throw new PcExecutorError('pc_executor_failed');return folder;};
+
+// Paper Inv#1 (fed over stdin to PS_BOOTSTRAP) & Inv#2 (READ-ONLY stop-proof):
+// WIN_LOCK (.academy-render.lock) + 5-exe stop-proof, __ACADEMY_EARLY_BEFORE__ pre-manager (pdf.info),
+// FileShare::Read on pdf.info, StudyQPdfManager tree-kill, __ACADEMY_BEFORE__ post-manager (0 pre-run deletes),
+// ETestMaker, __ACADEMY_RESULT__ (rejects unchanged pre-run stale), 48 KiB PDF chunks + post-__ACADEMY_END__ ACK,
+// ownership-bound FileShare::None/DeleteOnClose cleanup (R13/MJ-9).
 export const pcPaperScripts={
-  busy:()=>PS_HEAD+"if(Get-Process -Name "+PC_PRINT_PROGRAMS.map(n=>"'"+n+"'").join(',')+" -ErrorAction SilentlyContinue){'"+BUSY_WORD+"'};exit 0",
-  /** StudyQPdfManager, until it has written examset.info after its start; then it and every process whose parent it is are stopped by id. */
-  manager:(studylinkDir:string)=>{
-    const dir=programFolder(studylinkDir);
-    return PS_HEAD+"$s=(Get-Date).ToUniversalTime();$p=Start-Process -FilePath '"+dir+"\\StudyQPdfManager.exe' -WorkingDirectory '"+dir+"' -PassThru;"
-      +"$w=[Diagnostics.Stopwatch]::StartNew();$ok=$false;"
-      +"while($w.ElapsedMilliseconds -lt "+EXE_WAIT_SECONDS*1000+"){if((Test-Path -LiteralPath $e) -and (Get-Item -LiteralPath $e).LastWriteTimeUtc -gt $s){"
-      +"try{$h=[IO.File]::Open($e,'Open','Read','None');$h.Close();$ok=$true;break}catch{}};if($p.HasExited){break};Start-Sleep -Milliseconds 200};"
-      +"Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id)|ForEach-Object{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue;Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue};"
-      +"if(-not $p.HasExited){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue};"
-      +"if(-not $ok){if($w.ElapsedMilliseconds -ge "+EXE_WAIT_SECONDS*1000+"){'"+EXE_TIMEOUT_WORD+"';exit "+EXE_TIMEOUT_EXIT+"};exit "+MANAGER_FAILED_EXIT+"};exit 0";
+  bootstrap:()=>PS_BOOTSTRAP,
+  print:(rootDir:string,exeWaitMs=EXE_WAIT_MS_DEFAULT,afterTimeoutMs=5000,stopProofMs=5000)=>{
+    const root=programFolder(rootDir);
+    const sd=programFolder(root+'\\studylink'),id=programFolder(root+'\\ipm');
+    const wait=Math.max(1,Math.floor(exeWaitMs)),delay=Math.max(0,Math.floor(afterTimeoutMs));
+    return [
+      PS_COMMON_HELPERS,
+      `$d=Join-Path $env:USERPROFILE '${PS_STUDYQ_DIR}';$x=Join-Path $d 'examset';$i=Join-Path $d 'pdf.info';$e=Join-Path $x 'examset.info';$r=Join-Path $x 'examset_result.info';`,
+      `$sd='${sd}';$id='${id}';`,
+      "$raw=ReadPayload;",
+      "$rh=$null;$lf=$null;",
+      "try{",
+      psStopProofLock(stopProofMs),
+      "[IO.Directory]::CreateDirectory($x)|Out-Null;",
+      "$eb=$e8.GetBytes((@{pdfInfo=(M $i)}|ConvertTo-Json -Compress -Depth 4));S '__ACADEMY_EARLY_BEFORE' $eb;",
+      "[IO.File]::WriteAllBytes($i,$raw);$ish=H $i;$rh=[IO.File]::Open($i,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);",
+      "W '__ACADEMY_SENT__';",
+      "$s=(Get-Date).ToUniversalTime();$p=Start-Process -FilePath ($sd+'\\StudyQPdfManager.exe') -WorkingDirectory $sd -PassThru;",
+      `$w=[Diagnostics.Stopwatch]::StartNew();$ok=$false;`,
+      `while($w.ElapsedMilliseconds -lt ${wait}){if([IO.File]::Exists($e) -and (Get-Item -LiteralPath $e).LastWriteTimeUtc -gt $s){try{$h=[IO.File]::Open($e,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None);$h.Close();$ok=$true;break}catch{}};if($p.HasExited){break};Start-Sleep -Milliseconds 100}`,
+      "Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id)|ForEach-Object{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue;Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue};",
+      "if(-not $p.HasExited){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue}",
+      `if((G) -or -not [IO.File]::Exists($i) -or (H $i) -ne $ish){W '${BUSY_WORD}';W '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
+      `if(-not $ok){$esh=if([IO.File]::Exists($e)){H $e}else{''};if($rh){$rh.Close();$rh=$null};$c1=(D $e $esh) -and (D $i $ish);W ('__ACADEMY_CLEANUP__:'+$(if($c1){'done'}else{'incomplete'}));if($w.ElapsedMilliseconds -ge ${wait}){W '${EXE_TIMEOUT_WORD}';exit ${EXE_TIMEOUT_EXIT}};exit ${MANAGER_FAILED_EXIT}}`,
+      "$esh=H $e;",
+      "$bp=@(Get-ChildItem -LiteralPath $x -File|Where-Object{$_.Name -like '*.pdf'}|ForEach-Object{$_.Name});",
+      "$bm=M $r;$bj=$e8.GetBytes((@{pdfs=$bp;result=$bm}|ConvertTo-Json -Compress -Depth 4));S '__ACADEMY_BEFORE' $bj;",
+      `$p=Start-Process -FilePath ($id+'\\ETestMaker.exe') -WorkingDirectory $id -PassThru;$to=-not $p.WaitForExit(${wait});`,
+      `if($to){Stop-Process -Id $p.Id -Force;W '${EXE_TIMEOUT_WORD}';if(${delay} -gt 0){Start-Sleep -Milliseconds ${delay}}}`,
+      `if((G) -or -not [IO.File]::Exists($i) -or (H $i) -ne $ish -or -not [IO.File]::Exists($e) -or (H $e) -ne $esh){W '${BUSY_WORD}';W '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
+      "$rm=M $r;$rb=$null;$rNew=$false;",
+      "if($rm.exists -and -not($bm.exists -and $rm.size -eq $bm.size -and $rm.mtime -eq $bm.mtime -and $rm.sha256 -eq $bm.sha256)){$rNew=$true;$rb=[IO.File]::ReadAllBytes($r);S '__ACADEMY_RESULT' $rb}else{W '__ACADEMY_RESULT__:-'}",
+      "$rj=$null;if($rb){try{$rj=$e9.GetString($rb)|ConvertFrom-Json}catch{}}",
+      "$q=@();$unid=$false;if($rj -and $rj.pdf_list -ne $null -and ($rj.pdf_list -is [Array] -or $rj.pdf_list -is [PSCustomObject])){foreach($it in @($rj.pdf_list)){$c=$null;if($it -is [PSCustomObject]){$c=$it.pdf_file};if($c -is [string] -and $c -cmatch '^[0-9]{17}\\.pdf$' -and ($bp -notcontains $c)){if($q -notcontains $c){$q+=$c}}else{$unid=$true}}}",
+      "$np=if($q.Count -eq 1 -and -not $unid -and @($rj.pdf_list).Count -eq 1){$q[0]}else{$null};",
+      "$okPdf=$false;$pf=$null;if(-not $to -and $np -and $rj.result -eq 'ok' -and (@($rj.pdf_list)[0].page_cnt -is [int] -or @($rj.pdf_list)[0].page_cnt -is [long]) -and @($rj.pdf_list)[0].page_cnt -ge 1){$pf=Join-Path $x $np;if([IO.File]::Exists($pf)){if((Get-Item -LiteralPath $pf).Length -le 67108864){$okPdf=$true}else{W '__ACADEMY_SIZE_EXCEEDED__'}}}",
+      "$psh='';",
+      "if($okPdf){",
+      "  $sha=[Security.Cryptography.SHA256]::Create();$buf=New-Object byte[] 49152;$fs=[IO.File]::Open($pf,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);",
+      "  try{while(($n=$fs.Read($buf,0,49152)) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);W ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}",
+      "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();",
+      "  W ('__ACADEMY_END__:'+$psh);",
+      "  $ack=[Console]::In.ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
+      "  if((G) -or -not [IO.File]::Exists($i) -or (H $i) -ne $ish -or -not [IO.File]::Exists($e) -or (H $e) -ne $esh -or ($rNew -and [IO.File]::Exists($r) -and (H $r) -ne $rm.sha256) -or ([IO.File]::Exists($pf) -and (H $pf) -ne $psh)){W '__ACADEMY_CLEANUP__:uncertain';exit 5}",
+      "}",
+      "if($rh){$rh.Close();$rh=$null}",
+      "$c1=$true;foreach($nm in $q){$fp=Join-Path $x $nm;$fsh=if($fp -eq $pf -and $psh){$psh}elseif([IO.File]::Exists($fp)){H $fp}else{''};if(-not (D $fp $fsh)){$c1=$false}}",
+      "if($rNew -and -not (D $r $rm.sha256)){$c1=$false};if(-not (D $e $esh)){$c1=$false};if(-not (D $i $ish)){$c1=$false};",
+      "W ('__ACADEMY_CLEANUP__:'+$(if($c1 -and -not $unid){'done'}else{'incomplete'}));",
+      `exit $(if($to){${EXE_TIMEOUT_EXIT}}else{0})`,
+      "}finally{if($rh){try{$rh.Close()}catch{}};if($lf){try{$lf.Close()}catch{}}}",
+    ].join('\n');
   },
-  /** A stale examset_result.info is deleted and the names of the PDFs already in examset\ are listed. */
-  list:()=>PS_HEAD+"if(Test-Path -LiteralPath $r){Remove-Item -LiteralPath $r -Force};if(Test-Path -LiteralPath $x){Get-ChildItem -LiteralPath $x -File|Where-Object{$_.Name -like '*.pdf'}|ForEach-Object{$_.Name}};exit 0",
-  maker:(ipmDir:string)=>{
-    const dir=programFolder(ipmDir);
-    return PS_HEAD+"$p=Start-Process -FilePath '"+dir+"\\ETestMaker.exe' -WorkingDirectory '"+dir+"' -PassThru;"
-      +"if(-not $p.WaitForExit("+EXE_WAIT_SECONDS*1000+")){Stop-Process -Id $p.Id -Force;'"+EXE_TIMEOUT_WORD+"';exit "+EXE_TIMEOUT_EXIT+"};exit 0";
-  },
-  collect:()=>PS_HEAD+"if(Test-Path -LiteralPath $r){[Convert]::ToBase64String([IO.File]::ReadAllBytes($r))}else{'-'};exit 0",
-  /** pdf.info, examset.info and examset_result.info, and every PDF the result named that ETestMaker made (one name, none, or the several of a failed run). */
-  cleanup:(names:string|readonly string[]|null)=>{
-    const list=names===null?[]:typeof names==='string'?[names]:[...new Set(names)];
-    if(list.some(name=>!PC_PDF_NAME.test(name)))throw new PcExecutorError('pc_executor_failed');
-    return PS_HEAD+list.map(name=>"$f=Join-Path $x '"+name+"';if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f -Force};").join('')
-      +"foreach($f in @($r,$e,$i)){if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f -Force}};exit 0";
-  },
+  stopProof:(stopProofMs=5000)=>psStopProofOnly(stopProofMs),
 };
 
-/** The paper executor of one `--pc-executor` configuration, or null when exeDir has no parent folder. `options` replace the ssh
- * and scp programs and the time limits in tests; `deadlineMs` (default 300 s) bounds each item, waiting for the lock included. */
 export function pcPaperExecutor(config:PcExecutorConfig,options:PcExecutorOptions={}):PcPaperExecutor|null{
   const root=studyqInstallRoot(config.exeDir);
   if(root===null)return null;
-  const studylinkDir=root+'\\studylink',ipmDir=root+'\\ipm';
-  const ssh=options.sshPath??'/usr/bin/ssh',scp=options.scpPath??'/usr/bin/scp';
-  const stepMs=options.stepTimeoutMs??30000,deadlineMs=options.deadlineMs??300000,afterTimeoutMs=options.afterTimeoutDelayMs??5000;
-  const words=sshOptionArgv({connectTimeoutSeconds:10,identityFile:config.identityFile,knownHostsFile:config.knownHostsFile,noConfig:true});
-  const remote=(path:string)=>config.target+':'+PC_STUDYQ_DIR+'/'+path;
+  const ssh=options.sshPath??'/usr/bin/ssh';
+  const stepMs=options.stepTimeoutMs??30000;
+  const deadlineMs=options.deadlineMs??300000;
+  const exeWaitMs=options.exeWaitMs??EXE_WAIT_MS_DEFAULT;
+  const afterTimeoutMs=options.afterTimeoutDelayMs??5000;
+  const recoveryGraceMs=options.recoveryGraceMs??30000;
+  const stopProofMs=options.stopProofMs??5000;
+  const lockPollMs=options.lockPollMs??250;
+  const words=sshOptionArgv({connectTimeoutSeconds:10,identityFile:config.identityFile,knownHostsFile:config.knownHostsFile,noConfig:true,serverAliveIntervalSeconds:15,serverAliveCountMax:3});
   let tail:Promise<unknown>=Promise.resolve();
 
-  async function call(input:PcPrintInput,bytes:Buffer,deadline:number):Promise<PcPrinted>{
-    let sent=false,listed:Set<string>|null=null,makerStarted=false,makerTimedOut=false,collected=false;
-    let result:Record<string,unknown>|null=null,name:string|null=null;
-    const fail=(code:string,diagnostic?:PcOutputDiagnostic):never=>{throw new PcExecutorError(code,undefined,diagnostic,diagnostic?'src/pc-paper-executor.ts:render':undefined);};
-    const limit=(ms:number)=>{const left=deadline-Date.now();if(left<=0)fail('pc_executor_timeout');return {ms:Math.min(ms,left),byDeadline:left<ms};};
-    const connectFailure=(ran:Ran,byDeadline:boolean,isScp:boolean)=>{
+  const inv1Bootstrap=pcPaperScripts.bootstrap();
+  const inv1Script=pcPaperScripts.print(root,exeWaitMs,afterTimeoutMs,stopProofMs);
+  const inv2Script=pcPaperScripts.stopProof(stopProofMs);
+
+  async function callUnlocked(input:PcPrintInput,deadline:number):Promise<PcPrinted>{
+    if(!isAbsolute(input.outputPath))throw new PcExecutorError('output_path_invalid');
+    assertSshCommandLength(ssh,words,config.target,inv1Bootstrap);
+    assertSshCommandLength(ssh,words,config.target,inv2Script);
+
+    const item=printItemForPc(input.item,{fromExamList:input.fromExamList});
+    // H5: escape non-CP949 characters as JSON \uxxxx before CP949 encoding.
+    const escaped=cp949JsonText(pdfInfoText(item,input.principal,String(Date.now())));
+    const payloadBytes=encodeCp949(escaped.text);
+    if(payloadBytes.length>MAX_CP949_PAYLOAD_BYTES)throw new PcExecutorError('pc_input_unencodable');
+
+    const limit=(ms:number)=>{const left=deadline-Date.now();if(left<=0)throw new PcExecutorError('pc_executor_timeout');return {ms:Math.min(ms,left),byDeadline:left<ms};};
+    const connectFailure=(ran:StreamRan,byDeadline:boolean)=>{
       if(ran.timedOut)return byDeadline?'pc_executor_timeout':'pc_unreachable';
       if(ran.failedToStart)return 'pc_executor_failed';
       if(HOST_KEY.test(ran.stderr))return 'pc_host_key_mismatch';
-      if(!isScp&&ran.code===255)return 'pc_unreachable';
-      if(isScp&&CONNECT.test(ran.stderr))return 'pc_unreachable';
+      if(ran.code===255)return 'pc_unreachable';
+      if(CONNECT.test(ran.stderr)&&ran.code!==0)return 'pc_unreachable';
       return null;
     };
-    const sshStep=async(script:string,ms=stepMs)=>{
-      const {ms:timeout,byDeadline}=limit(ms);
-      const ran=await runFixed(ssh,[...words,config.target,powershellWords(script)],timeout);
-      const failure=connectFailure(ran,byDeadline,false);
-      if(failure)fail(failure);
-      return ran;
-    };
-    const scpStep=async(from:string,to:string,cwd:string)=>{
-      const {ms:timeout,byDeadline}=limit(stepMs);
-      const ran=await runFixed(scp,[...words,from,to],timeout,cwd);
-      const failure=connectFailure(ran,byDeadline,true);
-      if(failure)fail(failure);
-      if(ran.code!==0)fail('pc_executor_failed');
-    };
-    const timedOut=(ran:Ran)=>ran.code===EXE_TIMEOUT_EXIT||ran.stdout.split(/\r?\n/).some(line=>line.trim()===EXE_TIMEOUT_WORD);
-    /** The answer of examset_result.info, null when the PC holds none, {} when it is not a JSON object. */
-    const collect=async()=>{
-      const ran=await sshStep(pcPaperScripts.collect());
-      if(ran.code!==0)fail('pc_executor_failed');
-      collected=true;
-      const word=ran.stdout.trim();
-      if(word==='-')return null;
-      if(!/^[A-Za-z0-9+/]+={0,2}$/.test(word))fail('pc_executor_failed');
-      try{const value=JSON.parse(decodeCp949(Buffer.from(word,'base64')));return isRecord(value)?value:{};}catch{return {};}
-    };
-    /** The one PDF a result names: exactly one entry whose name matches and was not in examset\ before ETestMaker ran. */
-    const namedPdf=()=>{
-      const list=result?.pdf_list;
-      if(listed===null||!Array.isArray(list)||list.length!==1||!isRecord(list[0]))return null;
-      const file=list[0].pdf_file;
-      return typeof file==='string'&&PC_PDF_NAME.test(file)&&!listed.has(file)?file:null;
-    };
 
-    /** MJ-9: every PDF a result names that was not in examset\ before ETestMaker ran (qualified names only), and whether an entry could not be identified as one
-     * of them (a name that does not qualify, one that was already listed, an entry that is no record): those are never deleted and the cleanup is then `incomplete`. */
-    const newPdfs=()=>{
-      const list=result?.pdf_list;
-      if(!Array.isArray(list))return {names:[] as string[],unidentified:false};
-      const names:string[]=[];let unidentified=false;
-      for(const entry of list){
-        const file=isRecord(entry)?entry.pdf_file:undefined;
-        if(typeof file==='string'&&PC_PDF_NAME.test(file)&&listed!==null&&!listed.has(file))names.push(file);else unidentified=true;
-      }
-      return {names:[...new Set(names)],unidentified};
-    };
+    const earlyBeforeAcc=createControlAccumulator();
+    const beforeAcc=createControlAccumulator();
+    const resultAcc=createControlAccumulator();
+    const st:{
+      listed:Set<string>|null;
+      resultObj:Record<string,unknown>|null;
+      pdfCommitError:{code:string;detailCode?:PcOutputDiagnostic['detailCode']}|null;
+      cleanupState:PcCleanup|undefined;
+    }={listed:null,resultObj:null,pdfCommitError:null,cleanupState:undefined};
+    let readyReceived=false,uncertainDelivery=false,deliveryConfirmed=false,beforeSnapshotComplete=false;
+    let busyRefused=false,timeoutWordSeen=false,sizeExceeded=false;
+    let cleanupConfirmed=false;
+    let resultReceived=false;
+    let pdfCommittedSha:string|null=null;
+    const sink=new StreamingPdfSink(input.outputPath);
 
-    // 1. Refuse while the teacher is printing: nothing has been sent yet.
-    const busy=await sshStep(pcPaperScripts.busy());
-    if(busy.code!==0)fail('pc_executor_failed');
-    if(busy.stdout.split(/\r?\n/).some(line=>line.trim()===BUSY_WORD))fail('pc_busy');
-    let printed:PcPrinted|null=null,error:unknown=null;
+    // 270 s dual-exe window (2 * 120 s + 30 s) within 300 s item deadline.
+    const {ms:inv1Timeout,byDeadline}=limit(2*exeWaitMs+stepMs);
+    const stdinFrame=frameScriptAndPayload(inv1Script,payloadBytes);
+
+    let ran:StreamRan;
     try{
-      // 2. pdf.info, written in CP949 under a private temporary directory, then StudyQPdfManager until examset.info is written.
-      const local=await mkdtemp(join(tmpdir(),'pc-paper-'));
-      try{
-        await writeFile(join(local,'pdf.info'),bytes,{mode:0o600,flag:'wx'});
-        sent=true;
-        await scpStep('./pdf.info',remote('pdf.info'),local);
-      }finally{await rm(local,{recursive:true,force:true});}
-      const manager=await sshStep(pcPaperScripts.manager(studylinkDir),EXE_WAIT_SECONDS*1000+stepMs);
-      if(timedOut(manager))fail('pc_executor_timeout');
-      if(manager.code!==0)fail('pc_executor_failed');
-      // 3. ETestMaker alone, after a stale result is deleted and the PDFs already there are listed.
-      const listing=await sshStep(pcPaperScripts.list());
-      if(listing.code!==0)fail('pc_executor_failed');
-      listed=new Set(listing.stdout.split(/\r?\n/).map(line=>line.trim()).filter(Boolean));
-      makerStarted=true;
-      let maker:Ran;
-      try{maker=await sshStep(pcPaperScripts.maker(ipmDir),EXE_WAIT_SECONDS*1000+stepMs);}
-      catch(e){if(e instanceof PcExecutorError&&e.message==='pc_executor_timeout')makerTimedOut=true;throw e;}
-      if(timedOut(maker)){makerTimedOut=true;fail('pc_executor_timeout');}
-      if(maker.code!==0)fail('pc_executor_failed');
-      result=await collect();
-      name=namedPdf();
-      if(!result||result.result!=='ok')fail('pc_output_invalid',pcOutputDiagnostic('pc_result_not_ok',result));
-      if(name===null)fail('pc_output_invalid',pcOutputDiagnostic('pc_pdf_not_named',result));
-      const entry=(result!.pdf_list as Record<string,unknown>[])[0]!,pages=entry.page_cnt;
-      if(typeof pages!=='number'||!Number.isInteger(pages)||pages<1)fail('pc_output_invalid',pcOutputDiagnostic('pc_page_count_invalid',result));
-      // 4. The PDF, copied beside the output path under a fixed temporary name, checked, then linked into place.
-      const directory=dirname(input.outputPath),temp='.pc-executor-'+randomBytes(8).toString('hex')+'.tmp';
-      try{
-        await scpStep(remote('examset/'+name),'./'+temp,directory);
-        const file=join(directory,temp);
-        if((await stat(file)).size>MAX_PDF_BYTES)fail('pc_output_invalid',pcOutputDiagnostic('pc_pdf_size_exceeded',result));
-        const pdf=await readFile(file);
-        if(pdf.subarray(0,5).toString('latin1')!=='%PDF-'||!pdfProducer(pdf)?.startsWith(PC_PDF_PRODUCER))fail('pc_output_invalid',pcOutputDiagnostic('pc_pdf_header_or_producer_invalid',result));
-        await chmod(file,0o600);
-        try{await link(file,input.outputPath);}
-        catch(e){fail((e as NodeJS.ErrnoException).code==='EEXIST'?'output_exists':'output_path_invalid');}
-        const paperType=typeof input.item.paper_type==='string'?input.item.paper_type:typeof entry.pdf_type==='string'?entry.pdf_type:'';
-        printed={status:'rendered',paperType:paperType.slice(0,32),pageCount:pages as number,sha256:createHash('sha256').update(pdf).digest('hex'),outputPath:input.outputPath,pcCleanup:'incomplete'};
-      }finally{await unlink(join(directory,temp)).catch(()=>{});}
-    }catch(e){error=e;}
-    // A failure after ETestMaker started reads its result once more (after a timeout, 5 s later) to learn the PDF it named.
-    if(!printed&&makerStarted&&!collected){
-      try{if(makerTimedOut)await sleep(Math.min(afterTimeoutMs,deadline-Date.now()));result=await collect();name=namedPdf();}catch{name=null;}
+      ran=await runSshStream(ssh,[...words,'-T',config.target,powershellWords(inv1Bootstrap)],{
+        timeoutMs:inv1Timeout,
+        stdin:stdinFrame,
+        writeStdinAfterLinePrefix:'__ACADEMY_READY__',
+        keepStdinOpen:true,
+        onLine:(line,controls)=>{
+          if(line==='__ACADEMY_READY__'){
+            readyReceived=true;
+            uncertainDelivery=true;
+            return;
+          }
+          if(line===BUSY_WORD){
+            busyRefused=true;
+            if(!deliveryConfirmed)uncertainDelivery=false;
+            return;
+          }
+          if(line===EXE_TIMEOUT_WORD){timeoutWordSeen=true;return;}
+          if(line==='__ACADEMY_SIZE_EXCEEDED__'){sizeExceeded=true;return;}
+          if(line==='__ACADEMY_SENT__'){
+            deliveryConfirmed=true;
+            uncertainDelivery=false;
+            return;
+          }
+          if(line.startsWith('__ACADEMY_EARLY_BEFORE_CHUNK__:')){
+            earlyBeforeAcc.push(line.slice('__ACADEMY_EARLY_BEFORE_CHUNK__:'.length));
+            return;
+          }
+          if(line.startsWith('__ACADEMY_EARLY_BEFORE__:')){
+            const inline=line.slice('__ACADEMY_EARLY_BEFORE__:'.length);
+            const buf=earlyBeforeAcc.finish(inline);
+            if(buf&&buf.length>0){
+              try{JSON.parse(buf.toString('utf8'));beforeSnapshotComplete=true;}catch{}
+            }
+            return;
+          }
+          if(line.startsWith('__ACADEMY_BEFORE_CHUNK__:')){
+            beforeAcc.push(line.slice('__ACADEMY_BEFORE_CHUNK__:'.length));
+            return;
+          }
+          if(line.startsWith('__ACADEMY_BEFORE__:')){
+            const inline=line.slice('__ACADEMY_BEFORE__:'.length);
+            const buf=beforeAcc.finish(inline);
+            if(buf&&buf.length>0){
+              try{
+                const parsed=JSON.parse(buf.toString('utf8'));
+                if(Array.isArray(parsed))st.listed=new Set(parsed.filter((x):x is string=>typeof x==='string'));
+                else if(parsed&&typeof parsed==='object'&&Array.isArray((parsed as {pdfs?:unknown}).pdfs)){
+                  st.listed=new Set(((parsed as {pdfs:unknown[]}).pdfs).filter((x):x is string=>typeof x==='string'));
+                }
+                beforeSnapshotComplete=true;
+              }catch{}
+            }
+            return;
+          }
+          if(line.startsWith('__ACADEMY_RESULT_CHUNK__:')){
+            resultAcc.push(line.slice('__ACADEMY_RESULT_CHUNK__:'.length));
+            return;
+          }
+          if(line.startsWith('__ACADEMY_RESULT__:')){
+            resultReceived=true;
+            const inline=line.slice('__ACADEMY_RESULT__:'.length);
+            if(inline==='-'){st.resultObj=null;return;}
+            const buf=resultAcc.finish(undefined);
+            let rawBytes:Buffer|null=buf;
+            if((!rawBytes||rawBytes.length===0)&&inline!=='ok'&&/^[A-Za-z0-9+/]+={0,2}$/.test(inline)){
+              rawBytes=Buffer.from(inline,'base64');
+            }
+            if(rawBytes&&rawBytes.length>0){
+              try{
+                const val=JSON.parse(decodeCp949(rawBytes));
+                st.resultObj=isRecord(val)?val:{};
+              }catch{st.resultObj={};}
+            }else st.resultObj=null;
+            return;
+          }
+          if(line.startsWith('__ACADEMY_CHUNK__:')){
+            sink.pushBase64(line.slice('__ACADEMY_CHUNK__:'.length));
+            return;
+          }
+          if(line.startsWith('__ACADEMY_END__:')){
+            const expectedSha=line.slice('__ACADEMY_END__:'.length).trim();
+            const committed=sink.commit(expectedSha);
+            if(committed.ok){
+              pdfCommittedSha=committed.sha256;
+              controls.write('__ACADEMY_ACK_COMMIT__\n');
+              controls.end();
+            }else{
+              st.pdfCommitError=committed;
+              controls.write('__ACADEMY_ACK_CLEANUP__\n');
+              controls.end();
+            }
+            return;
+          }
+          if(line.startsWith('__ACADEMY_CLEANUP__:')){
+            const state=line.slice('__ACADEMY_CLEANUP__:'.length).trim();
+            if(state==='done'||state==='incomplete'||state==='uncertain'){
+              cleanupConfirmed=true;
+              st.cleanupState=state;
+            }
+            return;
+          }
+        },
+      });
+    }finally{
+      sink.cleanup();
     }
-    // 5. pdf.info, examset.info, examset_result.info and the named PDF are deleted on the PC, after a failure too.
-    // Every qualified new PDF the result names is deleted, not only the one a successful run names; an entry that cannot be identified, or a deletion that fails,
-    // is `incomplete` (R13), never `done`.
-    let pcCleanup:PcCleanup='incomplete';
-    if(sent&&deadline-Date.now()>0){
-      const made=newPdfs();
-      try{const ran=await sshStep(pcPaperScripts.cleanup(made.names));pcCleanup=ran.code===0&&!made.unidentified?'done':'incomplete';}catch{pcCleanup='incomplete';}
+
+    const needsRecovery=(beforeSnapshotComplete||deliveryConfirmed||uncertainDelivery)&&!cleanupConfirmed&&!(busyRefused&&!deliveryConfirmed);
+    const inv1TimedOut=ran.timedOut||ran.code===EXE_TIMEOUT_EXIT||timeoutWordSeen;
+    if(needsRecovery){
+      const recoveryDeadline=Math.max(deadline,Date.now())+recoveryGraceMs;
+      if(inv1TimedOut&&afterTimeoutMs>0){
+        const waitLeft=recoveryDeadline-Date.now();
+        if(waitLeft>0)await sleep(Math.min(afterTimeoutMs,waitLeft));
+      }
+      const left=recoveryDeadline-Date.now();
+      if(left>0){
+        await runSshStream(ssh,[...words,'-T',config.target,powershellWords(inv2Script)],{
+          timeoutMs:Math.min(stepMs,left),
+        }).catch(()=>{});
+      }
+      st.cleanupState='uncertain';
     }
-    if(printed)return {...printed,pcCleanup};
-    throw new PcExecutorError(error instanceof Error?error.message:'pc_executor_failed',sent?pcCleanup:undefined,error instanceof PcExecutorError?error.diagnostic:undefined,error instanceof PcExecutorError?error.evidenceLocator:undefined);
+
+    const effectiveCleanup:PcCleanup|undefined=(beforeSnapshotComplete||deliveryConfirmed||uncertainDelivery)?(st.cleanupState??'uncertain'):undefined;
+
+    if(busyRefused&&!deliveryConfirmed){
+      throw new PcExecutorError('pc_busy',undefined);
+    }
+    if(busyRefused&&deliveryConfirmed){
+      throw new PcExecutorError('pc_busy',effectiveCleanup??'uncertain');
+    }
+    if(st.cleanupState==='uncertain'&&!needsRecovery){
+      throw new PcExecutorError('pc_busy','uncertain');
+    }
+
+    const connErr=connectFailure(ran,byDeadline);
+    if(connErr==='pc_host_key_mismatch'||connErr==='pc_unreachable'){
+      throw new PcExecutorError(connErr,effectiveCleanup);
+    }
+    if(connErr==='pc_executor_timeout'||ran.code===EXE_TIMEOUT_EXIT||timeoutWordSeen){
+      throw new PcExecutorError('pc_executor_timeout',effectiveCleanup??'incomplete');
+    }
+    if(connErr==='pc_executor_failed'||ran.lineLimitExceeded||earlyBeforeAcc.exceeded||earlyBeforeAcc.invalid||beforeAcc.exceeded||beforeAcc.invalid||resultAcc.exceeded||resultAcc.invalid){
+      throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
+    }
+    if(!readyReceived){
+      throw new PcExecutorError('pc_executor_failed',undefined);
+    }
+    if(ran.code===MANAGER_FAILED_EXIT){
+      throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
+    }
+
+    if(pdfCommittedSha!==null){
+      const entry=(st.resultObj?.pdf_list as Record<string,unknown>[])?.[0];
+      const pages=typeof entry?.page_cnt==='number'?entry.page_cnt:0;
+      if(!Number.isInteger(pages)||pages<1){
+        throw new PcExecutorError('pc_output_invalid',effectiveCleanup,pcOutputDiagnostic('pc_page_count_invalid',st.resultObj),'src/pc-paper-executor.ts:render');
+      }
+      const paperType=typeof item.paper_type==='string'?item.paper_type:typeof entry?.pdf_type==='string'?entry.pdf_type:'';
+      return {status:'rendered',paperType:paperType.slice(0,32),pageCount:pages,sha256:pdfCommittedSha,outputPath:input.outputPath,pcCleanup:effectiveCleanup??'uncertain'};
+    }
+
+    if(st.pdfCommitError){
+      const diag=st.pdfCommitError.detailCode?pcOutputDiagnostic(st.pdfCommitError.detailCode,st.resultObj):undefined;
+      throw new PcExecutorError(st.pdfCommitError.code,effectiveCleanup,diag,diag?'src/pc-paper-executor.ts:render':undefined);
+    }
+
+    if(sizeExceeded){
+      throw new PcExecutorError('pc_output_invalid',effectiveCleanup,pcOutputDiagnostic('pc_pdf_size_exceeded',st.resultObj),'src/pc-paper-executor.ts:render');
+    }
+
+    if(ran.code!==0&&!resultReceived){
+      throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
+    }
+
+    if(!st.resultObj||st.resultObj.result!=='ok'){
+      throw new PcExecutorError('pc_output_invalid',effectiveCleanup,pcOutputDiagnostic('pc_result_not_ok',st.resultObj),'src/pc-paper-executor.ts:render');
+    }
+    const list=st.resultObj.pdf_list;
+    const namedFile=st.listed!==null&&Array.isArray(list)&&list.length===1&&isRecord(list[0])&&typeof list[0].pdf_file==='string'&&PC_PDF_NAME.test(list[0].pdf_file)&&!st.listed.has(list[0].pdf_file)?list[0].pdf_file:null;
+    if(namedFile===null){
+      throw new PcExecutorError('pc_output_invalid',effectiveCleanup,pcOutputDiagnostic('pc_pdf_not_named',st.resultObj),'src/pc-paper-executor.ts:render');
+    }
+    const entry=(list as Record<string,unknown>[])[0]!;
+    const pages=entry.page_cnt;
+    if(typeof pages!=='number'||!Number.isInteger(pages)||pages<1){
+      throw new PcExecutorError('pc_output_invalid',effectiveCleanup,pcOutputDiagnostic('pc_page_count_invalid',st.resultObj),'src/pc-paper-executor.ts:render');
+    }
+    throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
   }
 
-  return {async print(input){
-    if(!isAbsolute(input.outputPath))throw new PcExecutorError('output_path_invalid');
-    // The item and a character outside CP949 are refused before the lock and any remote step.
-    const item=printItemForPc(input.item,{fromExamList:input.fromExamList});
-    const bytes=encodeCp949(pdfInfoText(item,input.principal,String(Date.now())));
-    const deadline=Date.now()+deadlineMs;
-    const result=tail.then(async()=>{
-      const release=await acquireLock(config.lockDir,deadline,options.lockPollMs??250);
-      try{return await call({...input,item},bytes,deadline);}finally{await release();}
-    });
-    tail=result.catch(()=>{});
-    return result;
-  }};
+  return {
+    lockDir:config.lockDir,
+    lockPollMs,
+    deadlineMs,
+    async printUnlocked(input,deadline=Date.now()+deadlineMs){
+      return callUnlocked(input,deadline);
+    },
+    async print(input){
+      if(!isAbsolute(input.outputPath))throw new PcExecutorError('output_path_invalid');
+      assertSshCommandLength(ssh,words,config.target,inv1Bootstrap);
+      assertSshCommandLength(ssh,words,config.target,inv2Script);
+      const item=printItemForPc(input.item,{fromExamList:input.fromExamList});
+      const bytes=encodeCp949(cp949JsonText(pdfInfoText(item,input.principal,String(Date.now()))).text);
+      if(bytes.length>MAX_CP949_PAYLOAD_BYTES)throw new PcExecutorError('pc_input_unencodable');
+      const deadline=Date.now()+deadlineMs;
+      const result=tail.then(async()=>{
+        const lock=await acquireLock(config.lockDir,deadline,lockPollMs);
+        try{return await callUnlocked({...input,item},deadline);}finally{await lock.release();}
+      });
+      tail=result.catch(()=>{});
+      return result;
+    },
+  };
 }

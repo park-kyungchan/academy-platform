@@ -19,7 +19,12 @@ async function withNeutralClient(run:(fixture:{base:string;events:string;client:
   let client:Client|undefined,transport:StdioClientTransport|undefined;
   try{
     await writeFile(admissionPath,bytes);await writeFile(resolve(base,'routing.json'),JSON.stringify({admissionPath,admissionSha256:createHash('sha256').update(bytes).digest('hex')}));
-    const endpoints={dailyrecord:{command:process.execPath,args:['--preload',deny,...(kind==='strict'?[resolve(import.meta.dir,'neutral-upstream-fixture.ts'),events]:[resolve(import.meta.dir,'tool-surface-fixture.ts'),'dailyrecord',events])]}};
+    const endpoints:Record<string,unknown>={dailyrecord:{command:process.execPath,args:['--preload',deny,...(kind==='strict'?[resolve(import.meta.dir,'neutral-upstream-fixture.ts'),events]:[resolve(import.meta.dir,'tool-surface-fixture.ts'),'dailyrecord',events])]}};
+    if(kind==='surface'){
+      const idFile=resolve(base,'id_invented'),khFile=resolve(base,'known_hosts_invented');
+      await writeFile(idFile,'invented\n');await writeFile(khFile,'invented\n');
+      endpoints.pc_render={command:process.execPath,args:['--preload',deny,resolve(import.meta.dir,'../src/pc-render-server.ts'),'--artifacts-root',resolve(base,'artifacts'),'--lock-dir',resolve(base,'locks'),'--pc-executor','tester@pc.invalid',idFile,khFile,'C:\\Program Files (x86)\\otwoline\\studyq\\report']};
+    }
     await writeFile(resolve(base,'endpoints.json'),JSON.stringify(endpoints));
     const discovery=Bun.spawn([process.execPath,'--preload',deny,entry,'--discover'],{env,stdout:'pipe',stderr:'pipe'});
     expect(await discovery.exited).toBe(0);if(kind==='strict')expect((await readFile(events,'utf8')).trim().split('\n')).toEqual(['start']);

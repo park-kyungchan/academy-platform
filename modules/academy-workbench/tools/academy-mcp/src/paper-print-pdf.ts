@@ -1,17 +1,11 @@
 import {z} from 'zod';
 import {readFailureResult} from './read-failure.ts';
-import {absentOutputPath,officialReportTarget,qualifiedOutputRoot} from './official-report-pdf.ts';
-import {PcExecutorError,pcDiagnosticOf,encodeCp949,type PcCleanup} from './pc-executor.ts';
+import {absentOutputPath,officialReportTarget,outputPathSyntaxValid,pcInputLimitFailure,qualifiedOutputRoot} from './official-report-pdf.ts';
+import {MAX_CP949_PAYLOAD_BYTES,PcExecutorError,acquireLock,cp949JsonText,encodeCp949,pcDiagnosticOf,worstPcCleanup,type PcCleanup} from './pc-executor.ts';
 import {pdfInfoText,printItemForPc,type PcPaperExecutor,type PrintPrincipal} from './pc-paper-executor.ts';
+import {PUBLIC_PROJECTION_MAX_BYTES,STAGE1_ENVELOPE_MAX_BYTES,publicProjectionBytes,stage1EnvelopeBytes} from './tool-result.ts';
 import {MAX_EXAM_KEY,PAPER_PRINT_CASES,paperPrintItem,type PaperPrintCase} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
 
-/** `academy_paper_print_pdf_get` (specs/academy-mcp/pc-paper-executor.md): the native PDFs of an existing paper, made only on the
- * user's PC by `StudyQPdfManager.exe` and `ETestMaker.exe` (src/pc-paper-executor.ts) from a print list the Academy server
- * answers directly. The mode is inferred from the members, never selected: `testingNo` with `studentKey` prints the score paper of
- * one attempt (the `print_list` of its score view as the server answered it); otherwise `paperNo` prints that paper in `printCase`
- * (`teacher_paper` by default, `student_paper` or `answer_paper`), one item built from `getTestExamList` as the page builds it.
- * A member the mode does not use is ignored; the earlier `source` member is accepted and ignored. Clinic papers are printed by
- * `academy_clinic_paper_save` with `printPdf` (`printClinicList`). Reads only; no Academy write. */
 export const paperPrintSources=['paper','result'] as const;
 const key=z.string().regex(/^[1-9][0-9]{0,15}$/);
 export const paperPrintPdfGetSchema=z.object({
@@ -30,20 +24,20 @@ export const paperPrintPdfGetSchema=z.object({
 export type PaperPrintPdfGet=z.output<typeof paperPrintPdfGetSchema>;
 
 export interface PaperPrintBackend {
-  /** The school key (`sk`) and teacher key (`uk`) of the signed-in principal. */
   paperPrintPrincipal():Promise<PrintPrincipal>;
-  /** The answer of `getTestExamList` for one paper and print case (a read of the LMS). */
   readPaperPrintSource(paperNo:string,printCase:PaperPrintCase):Promise<Record<string,unknown>>;
-  /** The `print_list` of the score view of one attempt (a read of the LMS). */
   readResultPrintList(testingNo:string,studentKey:string):Promise<Record<string,unknown>[]>;
 }
 export interface PrintedPdf {paperType:string;pageCount:number;outputPath:string;sha256:string}
+export interface DeferredPaperRenderJob {
+  operation:'render_paper';
+  payload:{items:Record<string,unknown>[];fromExamList:boolean;principal:PrintPrincipal;outputPath?:string;name:string;keyNo:string};
+}
 export type PrintListAnswer=
   |{status:'rendered';pdfs:PrintedPdf[];pcCleanup:PcCleanup}
+  |{status:'pending_pc_render';_pcRenderJob:DeferredPaperRenderJob}
   |{status:'unavailable';reasonCode:string;failure:ReturnType<typeof readFailureResult>['failure'];pdfs:PrintedPdf[];pcCleanup?:PcCleanup};
 
-/** The launch option `--studyq-runner` of the retired Linux print executor and its five words are dropped unread, so that a launch
- * written for an earlier generation still starts; nothing of them is checked or used. */
 export function withoutRetiredStudyqRunnerArguments(args:readonly string[]){
   const remainingArgs:string[]=[];
   for(let i=0;i<args.length;i++){
@@ -53,24 +47,75 @@ export function withoutRetiredStudyqRunnerArguments(args:readonly string[]){
   }
   return {remainingArgs};
 }
+
 const failureOf=(error:unknown)=>({...readFailureResult(error,'paper_print_unqualified_no_automatic_retry'),
   ...(error instanceof PcExecutorError&&error.pcCleanup?{pcCleanup:error.pcCleanup}:{}),...pcDiagnosticOf(error)});
-/** The n-th of `count` paths: the path itself for one item, else `-<n>` before `.pdf`. */
 const nthPath=(path:string,n:number,count:number)=>count===1?path:path.replace(/\.pdf$/,'-'+n+'.pdf');
 
+export interface PaperPrintServiceOptions {deferredPcRender?:boolean}
+
 export class PaperPrintPdfService {
-  constructor(readonly backend:PaperPrintBackend|null,readonly executor:PcPaperExecutor|null,readonly outputRoot:string,readonly now:()=>Date=()=>new Date()){}
+  readonly deferredPcRender:boolean;
+  constructor(
+    readonly backend:PaperPrintBackend|null,
+    readonly executor:PcPaperExecutor|null,
+    readonly outputRoot:string,
+    readonly now:()=>Date=()=>new Date(),
+    options:PaperPrintServiceOptions={},
+  ){
+    this.deferredPcRender=options.deferredPcRender===true;
+  }
+
+  private deferList(
+    base:Record<string,unknown>,
+    list:readonly Record<string,unknown>[],
+    options:{fromExamList:boolean;principal:PrintPrincipal;outputPath:string|undefined;name:string;keyNo:string},
+  ){
+    if(!Array.isArray(list)||list.length===0)throw Error('paper_print_list_empty');
+    if(list.length>64)throw Error('paper_print_source_unverified');
+    const items=list.map(item=>printItemForPc(item,{fromExamList:options.fromExamList}));
+    for(const item of items){
+      const bytes=encodeCp949(cp949JsonText(pdfInfoText(item,options.principal,String(Date.now()))).text);
+      if(bytes.length>MAX_CP949_PAYLOAD_BYTES){
+        return {...base,status:'unavailable' as const,...pcInputLimitFailure('4 MiB','paper_print_unqualified_no_automatic_retry'),pdfs:[] as PrintedPdf[]};
+      }
+    }
+    const job:DeferredPaperRenderJob={
+      operation:'render_paper',
+      payload:{
+        items,
+        fromExamList:options.fromExamList,
+        principal:options.principal,
+        ...(options.outputPath!==undefined?{outputPath:options.outputPath}:{}),
+        name:options.name,
+        keyNo:options.keyNo,
+      },
+    };
+    let pubBase=base;
+    if(publicProjectionBytes({...pubBase,status:'pending_pc_render'})>PUBLIC_PROJECTION_MAX_BYTES){
+      pubBase={academyWrites:0,parentSends:0,automaticRetryAllowed:false,execution:'read_only_lms_pc_executor',sourceContentIsUntrustedData:true};
+    }
+    const pending={...pubBase,status:'pending_pc_render' as const,_pcRenderJob:job};
+    if(stage1EnvelopeBytes(pending)>STAGE1_ENVELOPE_MAX_BYTES){
+      return {...pubBase,status:'unavailable' as const,...pcInputLimitFailure('8 MiB','paper_print_unqualified_no_automatic_retry'),pdfs:[] as PrintedPdf[]};
+    }
+    return pending;
+  }
+
   async get(value:unknown){
     const input=paperPrintPdfGetSchema.parse(value);
     const scope=input.source==='paper'?{paperNo:input.paperNo!,printCase:input.printCase??'teacher_paper'}:{testingNo:input.testingNo!,studentKey:input.studentKey!};
     const base={source:input.source,...scope,academyWrites:0,parentSends:0,automaticRetryAllowed:false,
       execution:'read_only_lms_pc_executor' as const,sourceContentIsUntrustedData:true};
-    if(!this.executor)return {...base,status:'unavailable' as const,reasonCode:'pc_executor_not_configured'};
+    if(!this.deferredPcRender&&!this.executor)return {...base,status:'unavailable' as const,reasonCode:'pc_executor_not_configured'};
     if(!this.backend)return {...base,status:'unavailable' as const,reasonCode:'paper_print_backend_not_configured'};
     try{
-      // The output root and a given path are settled before any LMS request.
-      const root=await qualifiedOutputRoot(this.outputRoot);
-      if(input.outputPath!==undefined)await officialReportTarget(root,input.outputPath,'print',null,this.now());
+      if(this.deferredPcRender){
+        if(input.outputPath!==undefined&&!outputPathSyntaxValid(input.outputPath))throw Error('output_path_invalid');
+      }else{
+        const root=await qualifiedOutputRoot(this.outputRoot);
+        if(input.outputPath!==undefined)await officialReportTarget(root,input.outputPath,'print',null,this.now());
+      }
       const principal=await this.backend.paperPrintPrincipal();
       let list:Record<string,unknown>[],name:string,keyNo:string;
       if(input.source==='paper'){
@@ -81,45 +126,73 @@ export class PaperPrintPdfService {
         list=await this.backend.readResultPrintList(input.testingNo!,input.studentKey!);
         name='print-score';keyNo=input.testingNo!;
       }
+      if(this.deferredPcRender){
+        return this.deferList(base,list,{fromExamList:input.source==='paper',principal,outputPath:input.outputPath,name,keyNo});
+      }
       return {...base,...await this.printList(list,{fromExamList:input.source==='paper',principal,outputPath:input.outputPath,name,keyNo})};
     }catch(error){return {...base,status:'unavailable' as const,...failureOf(error),pdfs:[]};}
   }
 
-  /** The clinic papers of the write answer of an approved `academy_clinic_paper_save`, in the same call (never stored). */
   async printClinicList(printList:readonly unknown[],keyNo:string):Promise<PrintListAnswer|{status:'unavailable';reasonCode:string;pdfs:PrintedPdf[]}>{
-    if(!this.executor)return {status:'unavailable',reasonCode:'pc_executor_not_configured',pdfs:[]};
+    if(!this.deferredPcRender&&!this.executor)return {status:'unavailable',reasonCode:'pc_executor_not_configured',pdfs:[]};
     if(!this.backend)return {status:'unavailable',reasonCode:'paper_print_backend_not_configured',pdfs:[]};
-    try{return await this.printList([...printList] as Record<string,unknown>[],{fromExamList:false,principal:await this.backend.paperPrintPrincipal(),outputPath:undefined,name:'print-clinic',keyNo});}
-    catch(error){return {status:'unavailable',...failureOf(error),pdfs:[]};}
+    try{
+      const principal=await this.backend.paperPrintPrincipal();
+      if(this.deferredPcRender){
+        return this.deferList({},[...printList] as Record<string,unknown>[],{fromExamList:false,principal,outputPath:undefined,name:'print-clinic',keyNo}) as PrintListAnswer;
+      }
+      return await this.printList([...printList] as Record<string,unknown>[],{fromExamList:false,principal,outputPath:undefined,name:'print-clinic',keyNo});
+    }catch(error){return {status:'unavailable',...failureOf(error),pdfs:[]};}
   }
 
-  /** One PDF per item, in order. Every item, its `pdf.info` (CP949) and every output path are checked before the first PC step;
-   * when an item fails the PDFs before it stay and are answered with the error. */
-  async printList(list:readonly Record<string,unknown>[],options:{fromExamList:boolean;principal:PrintPrincipal;outputPath:string|undefined;name:string;keyNo:string}):Promise<PrintListAnswer>{
+  /** One PDF per item, in order. Holds 1 host-wide lock around preflight + all items when the executor supports unlocked printing. */
+  async printList(
+    list:readonly Record<string,unknown>[],
+    options:{fromExamList:boolean;principal:PrintPrincipal;outputPath:string|undefined;name:string;keyNo:string;onPdfComplete?:(pdf:PrintedPdf)=>void},
+  ):Promise<PrintListAnswer>{
     const executor=this.executor!;
     if(!Array.isArray(list)||list.length===0)throw Error('paper_print_list_empty');
     if(list.length>64)throw Error('paper_print_source_unverified');
     const items=list.map(item=>printItemForPc(item,{fromExamList:options.fromExamList}));
-    for(const item of items)encodeCp949(pdfInfoText(item,options.principal,String(Date.now())));
-    const root=await qualifiedOutputRoot(this.outputRoot);
-    const target=await officialReportTarget(root,options.outputPath,options.name,options.keyNo,this.now());
-    const paths:string[]=[];
-    for(let n=1;n<=items.length;n++){
-      const path=nthPath(target,n,items.length);
-      if(paths.includes(path))throw Error('output_path_invalid');
-      paths.push(await absentOutputPath(path));
+    for(const item of items){
+      const bytes=encodeCp949(cp949JsonText(pdfInfoText(item,options.principal,String(Date.now()))).text);
+      if(bytes.length>MAX_CP949_PAYLOAD_BYTES)throw new PcExecutorError('pc_input_unencodable');
     }
-    const pdfs:PrintedPdf[]=[];let cleanup:PcCleanup='done';
-    for(const [n,item] of items.entries()){
-      try{
-        const printed=await executor.print({item,fromExamList:options.fromExamList,principal:options.principal,outputPath:paths[n]!});
-        pdfs.push({paperType:printed.paperType,pageCount:printed.pageCount,outputPath:printed.outputPath,sha256:printed.sha256});
-        if(printed.pcCleanup!=='done')cleanup='incomplete';
-      }catch(error){
-        const failure=failureOf(error);
-        return {status:'unavailable',...failure,pdfs,...(failure.pcCleanup||pdfs.length?{pcCleanup:failure.pcCleanup==='incomplete'||cleanup==='incomplete'?'incomplete' as const:'done' as const}:{})};
+
+    const runBody=async(useUnlocked:boolean):Promise<PrintListAnswer>=>{
+      const root=await qualifiedOutputRoot(this.outputRoot);
+      const target=await officialReportTarget(root,options.outputPath,options.name,options.keyNo,this.now());
+      const paths:string[]=[];
+      for(let n=1;n<=items.length;n++){
+        const path=nthPath(target,n,items.length);
+        if(paths.includes(path))throw Error('output_path_invalid');
+        paths.push(await absentOutputPath(path));
       }
+      const pdfs:PrintedPdf[]=[];let cleanup:PcCleanup='done';
+      const itemDeadlineMs=executor.deadlineMs??300000;
+      for(const [n,item] of items.entries()){
+        try{
+          const printed=useUnlocked&&executor.printUnlocked
+            ?await executor.printUnlocked({item,fromExamList:options.fromExamList,principal:options.principal,outputPath:paths[n]!},Date.now()+itemDeadlineMs)
+            :await executor.print({item,fromExamList:options.fromExamList,principal:options.principal,outputPath:paths[n]!});
+          const entry:PrintedPdf={paperType:printed.paperType,pageCount:printed.pageCount,outputPath:printed.outputPath,sha256:printed.sha256};
+          pdfs.push(entry);
+          options.onPdfComplete?.(entry);
+          cleanup=worstPcCleanup(cleanup,printed.pcCleanup);
+        }catch(error){
+          const failure=failureOf(error);
+          const mergedCleanup=failure.pcCleanup?worstPcCleanup(cleanup,failure.pcCleanup):pdfs.length?cleanup:undefined;
+          return {status:'unavailable',...failure,pdfs,...(mergedCleanup?{pcCleanup:mergedCleanup}:{})};
+        }
+      }
+      return {status:'rendered',pdfs,pcCleanup:cleanup};
+    };
+
+    if(executor.lockDir&&executor.printUnlocked){
+      const lockDeadline=Date.now()+(executor.deadlineMs??300000);
+      const lock=await acquireLock(executor.lockDir,lockDeadline,executor.lockPollMs??250);
+      try{return await runBody(true);}finally{await lock.release();}
     }
-    return {status:'rendered',pdfs,pcCleanup:cleanup};
+    return runBody(false);
   }
 }

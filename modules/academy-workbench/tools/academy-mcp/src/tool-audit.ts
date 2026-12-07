@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {publicReadFailure,publicFailureFromData} from './read-failure.ts';
 import {toolResult,withToolMeta} from './tool-result.ts';
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)??'null').digest('hex');
-const statuses=new Set(['observed','resolved','configured','ready_for_review','prepared','reviewed','saved','persisted','partially_persisted','held','unavailable','failed','blocked','interview_required','settled','partial','page','refused','available','plan_only','unverified','consistent_caller_reported','ready']);
+const statuses=new Set(['observed','resolved','configured','ready_for_review','prepared','reviewed','saved','persisted','partially_persisted','held','unavailable','failed','blocked','interview_required','settled','partial','page','refused','available','plan_only','unverified','consistent_caller_reported','ready','pending_pc_render']);
 function issuePathPart(p:PropertyKey,keys:ReadonlySet<string>):string|number{
  if(typeof p==='number'&&Number.isInteger(p)&&p>=0&&p<=100000)return p;
  if(typeof p==='string'){

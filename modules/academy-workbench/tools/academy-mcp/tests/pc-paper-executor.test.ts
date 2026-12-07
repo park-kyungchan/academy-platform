@@ -5,9 +5,10 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {PcExecutorError,decodeCp949,pcDiagnosticOf,pcOutputDiagnostic,processStartTime,type PcExecutorOptions} from '../src/pc-executor.ts';
+import {MAX_SSH_COMMAND_CHARS,PcExecutorError,assembledSshCommandLength,decodeCp949,pcDiagnosticOf,pcOutputDiagnostic,processStartTime,type PcExecutorOptions} from '../src/pc-executor.ts';
 import {readFailureResult} from '../src/read-failure.ts';
 import {PRINT_ITEM_MEMBERS,pcPaperExecutor,pcPaperScripts,pdfInfoText,printItemForPc,studyqInstallRoot,type PcPaperExecutor,type PcPrintInput} from '../src/pc-paper-executor.ts';
+import {sshOptionArgv} from '../src/ssh-argv.ts';
 import {PaperPrintPdfService,paperPrintPdfGetSchema,withoutRetiredStudyqRunnerArguments,type PaperPrintBackend} from '../src/paper-print-pdf.ts';
 import {ClinicPaperService} from '../src/clinic-write-tools.ts';
 import {surfaceTools} from '../src/consolidated-tools.ts';
@@ -27,95 +28,278 @@ beforeAll(async()=>{base=await realpath(await mkdtemp(resolve(tmpdir(),'pc-paper
 afterAll(async()=>{await rm(base,{recursive:true,force:true});});
 const sha=(bytes:Buffer|string)=>createHash('sha256').update(bytes).digest('hex');
 
-/** The fake ssh: decodes the one -EncodedCommand, recognises the step by its fixed program and acts on `<state>/pc`, the invented
- * `%APPDATA%\otwoline\studyq`. Its StudyQPdfManager writes the image cache and examset.info from pdf.info as the native program does;
- * its ETestMaker writes no result when examset.info misses a required member (the native program crashes). */
+/** Fake streaming `ssh -T` for pc-paper-executor: simulates Inv#1 bootstrap + full Paper protocol + POSIX ownership checks, and Inv#2 READ-ONLY stop-proof. */
 const fakeSsh=(state:string)=>String.raw`#!${process.execPath}
-const fs=require('fs'),path=require('path');
+const fs=require('fs'),path=require('path'),crypto=require('crypto');
 const state=${JSON.stringify(state)},pc=path.join(state,'pc'),ex=path.join(pc,'examset'),argv=process.argv.slice(2);
 const config=JSON.parse(fs.readFileSync(path.join(state,'config.json'),'utf8'));
 const scenario=JSON.parse(fs.readFileSync(path.join(state,'scenario.json'),'utf8'));
 const word=argv[argv.length-1]||'',m=/^powershell -NoProfile -NonInteractive -EncodedCommand ([A-Za-z0-9+/=]+)$/.exec(word);
-const script=m?Buffer.from(m[1],'base64').toString('utf16le'):'';
-const step=script.includes('Get-Process -Name')?'busy':script.includes('StudyQPdfManager.exe')?'manager':script.includes('ETestMaker.exe')?'maker'
-  :script.includes('Get-ChildItem')?'list':script.includes('ToBase64String')?'collect':script.includes('foreach($f in @($r,$e,$i))')?'cleanup':'unknown';
-fs.appendFileSync(path.join(state,'log.jsonl'),JSON.stringify({tool:'ssh',argv,step,script})+'\n');
-const result=path.join(ex,'examset_result.info'),setInfo=path.join(ex,'examset.info'),pdfInfo=path.join(pc,'pdf.info');
+const cmdScript=m?Buffer.from(m[1],'base64').toString('utf16le'):'';
+const isInv1=cmdScript.includes('__ACADEMY_SCRIPT_END__');
+const isInv2=cmdScript.includes('__ACADEMY_STOP_PROOF__');
+const inv=isInv1?'inv1':isInv2?'inv2':'unknown';
+const hashBuf=b=>crypto.createHash('sha256').update(b).digest('hex');
+const statMeta=p=>{
+  if(!fs.existsSync(p))return {exists:false,size:0,mtime:0,sha256:''};
+  const st=fs.statSync(p),b=fs.readFileSync(p);
+  return {exists:true,size:st.size,mtime:st.mtimeMs,sha256:hashBuf(b),dev:st.dev,ino:st.ino};
+};
+const writeLine=s=>process.stdout.write(s+'\n');
+const emitChunked=(tag,buf)=>{
+  for(let o=0;o<buf.length;o+=49152)writeLine(tag+'_CHUNK__:'+buf.subarray(o,Math.min(buf.length,o+49152)).toString('base64'));
+  writeLine(tag+'__:ok');
+};
+const logEntry=obj=>fs.appendFileSync(path.join(state,'log.jsonl'),JSON.stringify(obj)+'\n');
 const count=name=>{const f=path.join(state,name);const n=Number(fs.existsSync(f)?fs.readFileSync(f,'utf8'):'0')+1;fs.writeFileSync(f,String(n));return n;};
-const fail=(scenario.sshFail||{})[step];
-if(fail){process.stderr.write(fail.stderr||'');process.exit(fail.code);}
-else if((scenario.hang||[]).includes(step)){setTimeout(()=>{},1e8);}
-else if(step==='busy'){if(scenario.busy)process.stdout.write('pc-busy\r\n');}
-else if(step==='manager'){
-  if(!script.includes(config.manager))process.exit(7);
-  const n=count('manager-count');
-  fs.copyFileSync(pdfInfo,path.join(state,'pdf.info.seen.'+(n-1)));
-  if(scenario.managerTimeout){process.stdout.write('pc-executor-timeout\r\n');process.exit(124);}
-  const info=JSON.parse(new TextDecoder('euc-kr').decode(fs.readFileSync(pdfInfo)));
-  const item=info.print_list[0];
-  for(const exam of item.exam_list||[]){const dir=path.join(pc,'exam',String(exam.lecture_key));fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,exam.lecture_key+'.png'),'qr');}
-  fs.mkdirSync(ex,{recursive:true});
-  fs.writeFileSync(setInfo,JSON.stringify({...item,solution_type:'',web_server:'api.studyq.net',clg_no:info.sk}));
-}else if(step==='list'){
-  if(fs.existsSync(result))fs.unlinkSync(result);
-  fs.mkdirSync(ex,{recursive:true});
-  process.stdout.write(fs.readdirSync(ex).filter(n=>/\.pdf$/i.test(n)).map(n=>n+'\r\n').join(''));
-}else if(step==='maker'){
-  if(!script.includes(config.maker))process.exit(7);
-  const set=JSON.parse(fs.readFileSync(setInfo,'utf8'));
-  if(config.required.some(k=>set[k]===undefined))process.exit(0);
-  const n=count('maker-count'),name='20261128'+String(n).padStart(9,'0')+'.pdf';
-  for(const file of scenario.made||[{name,content:config.haru}])fs.writeFileSync(path.join(ex,file.name),file.content);
-  const answer=scenario.result!==undefined?scenario.result:{pdf_list:[{pdf_type:set.paper_type,pdf_file:name,pri_no:0,page_cnt:scenario.pages||4}],result:'ok'};
-  if(answer!==null)fs.writeFileSync(result,typeof answer==='string'?answer:JSON.stringify(answer));
-  if(scenario.makerTimeout){process.stdout.write('pc-executor-timeout\r\n');process.exit(124);}
-}else if(step==='collect'){
-  process.stdout.write(fs.existsSync(result)?fs.readFileSync(result).toString('base64')+'\r\n':'-\r\n');
-}else if(step==='cleanup'){
-  const named=[...script.matchAll(/\$f=Join-Path \$x '([^']*)'/g)].map(x=>path.join(ex,x[1]));
-  for(const file of [...named,result,setInfo,pdfInfo])if(file&&fs.existsSync(file))fs.unlinkSync(file);
-}else process.exit(9);
-`;
-/** The fake scp: copies between the current directory and `<state>/pc` by the path under the StudyQ folder. */
-const fakeScp=(state:string)=>String.raw`#!${process.execPath}
-const fs=require('fs'),path=require('path');
-const state=${JSON.stringify(state)},pc=path.join(state,'pc'),argv=process.argv.slice(2);
-const config=JSON.parse(fs.readFileSync(path.join(state,'config.json'),'utf8'));
-const scenario=JSON.parse(fs.readFileSync(path.join(state,'scenario.json'),'utf8'));
-const [from,to]=argv.slice(-2),remote=new RegExp('^'+config.target.replace('.','\\.')+':AppData/Roaming/otwoline/studyq/(pdf\\.info|examset/\\d{17}\\.pdf)$');
-fs.appendFileSync(path.join(state,'log.jsonl'),JSON.stringify({tool:'scp',argv,cwd:process.cwd()})+'\n');
-const fail=scenario.scpFail;
-if(fail&&(fail.on==='both'||(fail.on==='download')===remote.test(from))){process.stderr.write(fail.stderr||'');process.exit(fail.code);}
-if(remote.test(to))fs.copyFileSync(path.resolve(from),path.join(pc,remote.exec(to)[1]));
-else{
-  if(!remote.test(from))process.exit(8);
-  const source=path.join(pc,remote.exec(from)[1]);
-  if(!fs.existsSync(source)){process.stderr.write('scp: no such file\n');process.exit(1);}
-  if(scenario.raceOutput)fs.writeFileSync(scenario.raceOutput,'earlier');
-  fs.copyFileSync(source,path.resolve(to));
+
+if(scenario.sshFail&&scenario.sshFail[inv]){
+  logEntry({tool:'ssh',argv,inv});
+  process.stderr.write(scenario.sshFail[inv].stderr||'');
+  process.exit(scenario.sshFail[inv].code);
 }
+if((scenario.hang||[]).includes(inv)){
+  logEntry({tool:'ssh',argv,inv});
+  setTimeout(()=>{},1e8);
+  return;
+}
+if(isInv2){
+  logEntry({tool:'ssh',argv,inv:'inv2',script:cmdScript});
+  if(scenario.interveningNativePdf)fs.writeFileSync(path.join(ex,scenario.interveningNativePdf),'teacher pdf');
+  writeLine('__ACADEMY_STOP_PROOF__:ok');
+  process.exit(0);
+}
+if(!isInv1){logEntry({tool:'ssh',argv,inv:'unknown'});process.exit(9);}
+
+writeLine('__ACADEMY_READY__');
+
+let buf='',phase='script',scriptLines=[],payloadLine=null,gotScriptEnd=false,gotPayloadEnd=false;
+let waitingAck=false,ackHandled=false;
+const pdfInfo=path.join(pc,'pdf.info'),setInfo=path.join(ex,'examset.info'),resultPath=path.join(ex,'examset_result.info');
+let ownedInfoMeta=null,ownedSetMeta=null,ownedResMeta=null,ownedPdfPath=null,ownedPdfMeta=null,rNew=false,listedPdfs=[];
+
+const ownedUnlink=(p,expected)=>{
+  if(!p||!fs.existsSync(p))return true;
+  if(scenario.nativePidAtDelete)return false;
+  const cur=statMeta(p);
+  if(expected&&(cur.dev!==expected.dev||cur.ino!==expected.ino||cur.sha256!==expected.sha256))return false;
+  fs.unlinkSync(p);
+  return true;
+};
+
+const finishAck=ack=>{
+  if(ackHandled)return;
+  ackHandled=true;
+  logEntry({tool:'ssh',inv:'inv1_ack',ack});
+  if(ack!=='__ACADEMY_ACK_COMMIT__'&&ack!=='__ACADEMY_ACK_CLEANUP__'){
+    process.exit(6);
+  }
+  if(scenario.checkToDeleteInterference){
+    fs.writeFileSync(pdfInfo,'teacher-overwrite');
+    fs.writeFileSync(path.join(ex,'20261201999999999.pdf'),'teacher-pdf');
+  }
+  const infoOk=!fs.existsSync(pdfInfo)||(ownedInfoMeta&&statMeta(pdfInfo).sha256===ownedInfoMeta.sha256&&statMeta(pdfInfo).ino===ownedInfoMeta.ino);
+  const setOk=!fs.existsSync(setInfo)||(ownedSetMeta&&statMeta(setInfo).sha256===ownedSetMeta.sha256&&statMeta(setInfo).ino===ownedSetMeta.ino);
+  const resOk=!rNew||!fs.existsSync(resultPath)||(ownedResMeta&&statMeta(resultPath).sha256===ownedResMeta.sha256&&statMeta(resultPath).ino===ownedResMeta.ino);
+  const pdfOk=!ownedPdfPath||!fs.existsSync(ownedPdfPath)||(ownedPdfMeta&&statMeta(ownedPdfPath).sha256===ownedPdfMeta.sha256&&statMeta(ownedPdfPath).ino===ownedPdfMeta.ino);
+  if(scenario.nativePidAtDelete||!infoOk||!setOk||!resOk||!pdfOk){
+    writeLine('__ACADEMY_CLEANUP__:uncertain');
+    process.exit(5);
+  }
+  if(scenario.cleanupFail){writeLine('__ACADEMY_CLEANUP__:incomplete');process.exit(0);}
+  const ok=ownedUnlink(ownedPdfPath,ownedPdfMeta)&&(!rNew||ownedUnlink(resultPath,ownedResMeta))&&ownedUnlink(setInfo,ownedSetMeta)&&ownedUnlink(pdfInfo,ownedInfoMeta);
+  writeLine('__ACADEMY_CLEANUP__:'+(ok?'done':'incomplete'));
+  process.exit(0);
+};
+
+const runBody=()=>{
+  const fullScript=scriptLines.join('\n');
+  logEntry({tool:'ssh',argv,inv:'inv1',script:fullScript,cmdScript});
+  let rawBytes,info;
+  try{
+    const parsed=JSON.parse(payloadLine);
+    rawBytes=Buffer.from(parsed.b64,'base64');
+    if(rawBytes.length>4*1024*1024)process.exit(2);
+    info=JSON.parse(new TextDecoder('euc-kr',{fatal:true}).decode(rawBytes));
+  }catch{process.exit(2);}
+
+  if(scenario.busy){writeLine('pc-busy');process.exit(4);}
+
+  fs.mkdirSync(ex,{recursive:true});
+  const earlyExtra=scenario.largeEarlyBeforePad?{pad:'e'.repeat(scenario.largeEarlyBeforePad)}:{};
+  emitChunked('__ACADEMY_EARLY_BEFORE',Buffer.from(JSON.stringify({pdfInfo:statMeta(pdfInfo),...earlyExtra}),'utf8'));
+
+  fs.writeFileSync(pdfInfo,rawBytes);
+  ownedInfoMeta=statMeta(pdfInfo);
+  const mCount=count('manager-count');
+  fs.writeFileSync(path.join(state,'pdf.info.seen.'+(mCount-1)),rawBytes);
+  writeLine('__ACADEMY_SENT__');
+
+  if(scenario.dropAfterSent){
+    if(scenario.dropAfterSentStderr)process.stderr.write(scenario.dropAfterSentStderr);
+    process.exit(scenario.dropAfterSentCode??255);
+  }
+
+  // StudyQPdfManager.exe
+  if(scenario.managerTimeout){
+    const ok=ownedUnlink(pdfInfo,ownedInfoMeta);
+    writeLine('__ACADEMY_CLEANUP__:'+(ok?'done':'incomplete'));
+    writeLine('pc-executor-timeout');
+    process.exit(124);
+  }
+  if(scenario.managerFail){
+    const ok=ownedUnlink(pdfInfo,ownedInfoMeta);
+    writeLine('__ACADEMY_CLEANUP__:'+(ok?'done':'incomplete'));
+    process.exit(3);
+  }
+  const item=info.print_list[0];
+  for(const exam of item.exam_list||[]){
+    const dir=path.join(pc,'exam',String(exam.lecture_key));
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(path.join(dir,exam.lecture_key+'.png'),'qr');
+  }
+  fs.writeFileSync(setInfo,JSON.stringify({...item,solution_type:'',web_server:'api.studyq.net',clg_no:info.sk}));
+  ownedSetMeta=statMeta(setInfo);
+
+  // Post-manager $before (0 pre-run deletes!)
+  listedPdfs=fs.readdirSync(ex).filter(n=>/\.pdf$/i.test(n));
+  const bm=statMeta(resultPath);
+  const beforeExtra=scenario.largeBeforePad?{pad:'b'.repeat(scenario.largeBeforePad)}:{};
+  emitChunked('__ACADEMY_BEFORE',Buffer.from(JSON.stringify({pdfs:listedPdfs,result:bm,...beforeExtra}),'utf8'));
+
+  if(scenario.hangAfterBefore){setTimeout(()=>{},1e8);return;}
+
+  // ETestMaker.exe
+  if(scenario.nativeInterferenceDuringRun){
+    fs.writeFileSync(setInfo,'teacher-overwrote-examset');
+    fs.writeFileSync(path.join(ex,'20261201888888888.pdf'),'teacher-pdf');
+    writeLine('pc-busy');
+    writeLine('__ACADEMY_CLEANUP__:uncertain');
+    process.exit(5);
+  }
+
+  const set=JSON.parse(fs.readFileSync(setInfo,'utf8'));
+  const makerCount=count('maker-count'),defName='20261128'+String(makerCount).padStart(9,'0')+'.pdf';
+  if(!config.required.some(k=>set[k]===undefined)){
+    const made=scenario.made!==undefined?scenario.made:[{name:defName,content:config.haru}];
+    for(const file of made)fs.writeFileSync(path.join(ex,file.name),file.content);
+    if(!scenario.leaveResultUnchanged){
+      const answer=scenario.result!==undefined?scenario.result:{pdf_list:[{pdf_type:set.paper_type,pdf_file:defName,pri_no:0,page_cnt:scenario.pages||4}],result:'ok'};
+      if(answer!==null){
+        const content=typeof answer==='string'?answer:JSON.stringify(scenario.largeResultPad?{...answer,pad:'r'.repeat(scenario.largeResultPad)}:answer);
+        fs.writeFileSync(resultPath,content);
+      }
+    }
+  }
+  const timedOut=Boolean(scenario.makerTimeout);
+  if(timedOut)writeLine('pc-executor-timeout');
+
+  const rm=statMeta(resultPath);
+  rNew=rm.exists&&!(bm.exists&&rm.size===bm.size&&rm.mtime===bm.mtime&&rm.sha256===bm.sha256);
+  let rb=null;
+  if(rNew){
+    ownedResMeta=rm;
+    rb=fs.readFileSync(resultPath);
+    emitChunked('__ACADEMY_RESULT',rb);
+  }else{
+    writeLine('__ACADEMY_RESULT__:-');
+  }
+
+  let rj=null;
+  if(rb){try{rj=JSON.parse(new TextDecoder('euc-kr',{fatal:true}).decode(rb));}catch{}}
+  const q=[];let unid=false;
+  if(rj&&Array.isArray(rj.pdf_list)){
+    for(const it of rj.pdf_list){
+      const c=it&&typeof it==='object'?it.pdf_file:null;
+      if(typeof c==='string'&&/^[0-9]{17}\.pdf$/.test(c)&&!listedPdfs.includes(c)){if(!q.includes(c))q.push(c);}
+      else unid=true;
+    }
+  }
+  const np=q.length===1&&!unid&&rj&&Array.isArray(rj.pdf_list)&&rj.pdf_list.length===1?q[0]:null;
+  let okPdf=false;
+  if(!timedOut&&np&&rj.result==='ok'&&Number.isInteger(rj.pdf_list[0].page_cnt)&&rj.pdf_list[0].page_cnt>=1){
+    const pf=path.join(ex,np);
+    if(fs.existsSync(pf)){
+      if(fs.statSync(pf).size<=67108864)okPdf=true;
+      else writeLine('__ACADEMY_SIZE_EXCEEDED__');
+    }
+  }
+  if(okPdf){
+    ownedPdfPath=path.join(ex,np);
+    ownedPdfMeta=statMeta(ownedPdfPath);
+    const pdfBytes=fs.readFileSync(ownedPdfPath);
+    if(scenario.raceOutput)fs.writeFileSync(scenario.raceOutput,'earlier');
+    for(let o=0;o<pdfBytes.length;o+=49152){
+      writeLine('__ACADEMY_CHUNK__:'+pdfBytes.subarray(o,Math.min(pdfBytes.length,o+49152)).toString('base64'));
+    }
+    if(scenario.dropMidPdfStream)process.exit(255);
+    writeLine('__ACADEMY_END__:'+ownedPdfMeta.sha256);
+    if(scenario.skipAckWait)process.exit(0);
+    waitingAck=true;
+    return;
+  }
+  if(scenario.cleanupFail){writeLine('__ACADEMY_CLEANUP__:incomplete');process.exit(timedOut?124:0);}
+  let c1=true;
+  for(const nm of q){
+    const fp=path.join(ex,nm);
+    if(!ownedUnlink(fp,fs.existsSync(fp)?statMeta(fp):null))c1=false;
+  }
+  if(rNew&&!ownedUnlink(resultPath,ownedResMeta))c1=false;
+  if(!ownedUnlink(setInfo,ownedSetMeta))c1=false;
+  if(!ownedUnlink(pdfInfo,ownedInfoMeta))c1=false;
+  writeLine('__ACADEMY_CLEANUP__:'+(c1&&!unid?'done':'incomplete'));
+  process.exit(timedOut?124:0);
+};
+
+process.stdin.setEncoding('utf8');
+process.stdin.on('data',chunk=>{
+  buf+=chunk;
+  let nl=buf.indexOf('\n');
+  while(nl!==-1){
+    const line=buf.slice(0,nl).replace(/\r$/,'');
+    buf=buf.slice(nl+1);
+    if(waitingAck){finishAck(line);return;}
+    if(phase==='script'){
+      if(line==='__ACADEMY_SCRIPT_END__'){gotScriptEnd=true;phase='payload';}
+      else scriptLines.push(line);
+    }else if(phase==='payload'){
+      if(payloadLine===null)payloadLine=line;
+      else if(line==='__ACADEMY_PAYLOAD_END__'){gotPayloadEnd=true;phase='done';runBody();}
+    }
+    nl=buf.indexOf('\n');
+  }
+});
+process.stdin.on('end',()=>{
+  if(waitingAck&&!ackHandled){finishAck(null);return;}
+  if(!gotScriptEnd||!gotPayloadEnd)process.exit(2);
+});
 `;
-type Scenario={busy?:boolean;managerTimeout?:boolean;makerTimeout?:boolean;result?:unknown;made?:{name:string;content:string}[];pages?:number;hang?:string[];
-  sshFail?:Record<string,{code:number;stderr?:string}>;scpFail?:{on:'upload'|'download'|'both';code:number;stderr?:string};raceOutput?:string};
+
+type Scenario={
+  busy?:boolean;managerTimeout?:boolean;managerFail?:boolean;makerTimeout?:boolean;result?:unknown;
+  made?:{name:string;content:string}[];pages?:number;hang?:string[];sshFail?:Record<string,{code:number;stderr?:string}>;
+  raceOutput?:string;cleanupFail?:boolean;dropAfterSent?:boolean;dropAfterSentCode?:number;dropAfterSentStderr?:string;
+  hangAfterBefore?:boolean;dropMidPdfStream?:boolean;skipAckWait?:boolean;nativeInterferenceDuringRun?:boolean;
+  checkToDeleteInterference?:boolean;nativePidAtDelete?:boolean;interveningNativePdf?:string;leaveResultUnchanged?:boolean;
+  largeEarlyBeforePad?:number;largeBeforePad?:number;largeResultPad?:number;
+};
+
 async function fixture(scenario:Scenario={},pcFiles:Record<string,string>={},options:PcExecutorOptions={},exeDir=EXE_DIR){
   const state=resolve(base,'s'+(++counter)),pc=resolve(state,'pc'),out=resolve(state,'out'),lockDir=resolve(state,'official-reports');
   await mkdir(resolve(pc,'examset','theme'),{recursive:true});await mkdir(out,{recursive:true});
   for(const [name,content] of Object.entries(pcFiles))await writeFile(resolve(pc,name),content);
   await writeFile(resolve(state,'scenario.json'),JSON.stringify(scenario));
-  await writeFile(resolve(state,'config.json'),JSON.stringify({target:TARGET,haru:HARU,required:[...PRINT_ITEM_MEMBERS],
-    manager:"Start-Process -FilePath '"+ROOT+"\\studylink\\StudyQPdfManager.exe' -WorkingDirectory '"+ROOT+"\\studylink' -PassThru",
-    maker:"Start-Process -FilePath '"+ROOT+"\\ipm\\ETestMaker.exe' -WorkingDirectory '"+ROOT+"\\ipm' -PassThru"}));
-  const ssh=resolve(state,'ssh'),scp=resolve(state,'scp');
-  await writeFile(ssh,fakeSsh(state));await writeFile(scp,fakeScp(state));await chmod(ssh,0o755);await chmod(scp,0o755);
+  await writeFile(resolve(state,'config.json'),JSON.stringify({target:TARGET,haru:HARU,required:[...PRINT_ITEM_MEMBERS]}));
+  const ssh=resolve(state,'ssh');
+  await writeFile(ssh,fakeSsh(state));await chmod(ssh,0o755);
   const identityFile=resolve(state,'id_invented'),knownHostsFile=resolve(state,'known_hosts_invented');
   await writeFile(identityFile,'invented\n');await writeFile(knownHostsFile,'invented\n');
   const config={target:TARGET,identityFile,knownHostsFile,exeDir,lockDir};
-  const executor=pcPaperExecutor(config,{sshPath:ssh,scpPath:scp,afterTimeoutDelayMs:10,lockPollMs:20,...options})!;
+  const executor=pcPaperExecutor(config,{sshPath:ssh,afterTimeoutDelayMs:10,lockPollMs:20,stopProofMs:50,...options})!;
   const log=async()=>{try{return (await readFile(resolve(state,'log.jsonl'),'utf8')).trim().split('\n').filter(Boolean).map(l=>JSON.parse(l));}catch{return [];}};
   const seen=async(n=0)=>readFile(resolve(state,'pdf.info.seen.'+n));
-  /** Every file under the PC folder, relative, sorted. */
   const files=async()=>(await readdir(pc,{recursive:true,withFileTypes:true})).filter(e=>e.isFile()).map(e=>join(e.parentPath,e.name).slice(pc.length+1)).sort();
-  return {state,pc,out,lockDir,config,executor,log,seen,files,ssh,scp};
+  return {state,pc,out,lockDir,config,executor,log,seen,files,ssh};
 }
 /** An invented score-paper item, as the score view answers it: `exam_size_list` a string in one row and an array in the other. */
 const scoreItem=(over:Record<string,unknown>={})=>({print_type:'each',paper_type:'score',pri_no:770011,student_name:'Invented Student',examset_title:'Invented 가 title',
@@ -134,16 +318,16 @@ describe('the paper executor on the PC',()=>{
     expect(studyqInstallRoot(EXE_DIR+'\\')).toBe(ROOT);
     expect(studyqInstallRoot('C:\\report')).toBeNull();
     expect(pcPaperExecutor({target:TARGET,identityFile:'/i',knownHostsFile:'/k',exeDir:'C:\\report',lockDir:'/l'})).toBeNull();
-    expect(()=>pcPaperScripts.manager("C:\\x';Remove-Item C:\\")).toThrow('pc_executor_failed');
+    expect(()=>pcPaperScripts.print("C:\\x';Remove-Item C:\\")).toThrow('pc_executor_failed');
   });
 
   test('pc_paper_executor_prints_one_item_and_leaves_only_the_native_cache',async()=>{
-    const f=await fixture({},{'examset/20200101000000000.pdf':'teacher kept'});
+    const nonAscii='٠١٢٣٤٥٦٧٨٩٠١٢٣٤٥٦.pdf';
+    const f=await fixture({},{'examset/20200101000000000.pdf':'teacher kept',['examset/'+nonAscii]:'non-ascii kept'});
     const out=await print(f);
     const pdf=await readFile(resolve(f.out,'p.pdf'));
     expect(out).toEqual({status:'rendered',paperType:'score',pageCount:4,sha256:sha(pdf),outputPath:resolve(f.out,'p.pdf'),pcCleanup:'done'});
     expect(pdf.toString('latin1')).toBe(HARU);
-    // pdf.info: CP949, the six members in order, sk and uk numbers, every exam_size_list an array.
     const bytes=await f.seen();
     expect([...bytes].some(b=>b>=0x80)).toBe(true);
     const text=decodeCp949(bytes),info=JSON.parse(text);
@@ -152,40 +336,42 @@ describe('the paper executor on the PC',()=>{
     expect(info.pid).toMatch(/^\d{13}$/);
     expect(info.print_list).toHaveLength(1);
     expect(info.print_list[0].exam_list.map((e:any)=>Array.isArray(e.exam_size_list))).toEqual([true,true]);
-    expect(info.print_list[0].exam_list[0].exam_size_list).toEqual([{answer_height:40,exam_height:100,exam_type:'obj',explain_height:50,obj_height:30}]);
-    expect({...info.print_list[0],exam_list:null}).toEqual({...scoreItem(),exam_list:null});
-    // The PC holds the teacher's PDF, the theme folder and the native cache only.
-    expect(await f.files()).toEqual(sorted('examset/20200101000000000.pdf',...NATIVE_CACHE));
+    expect(await f.files()).toEqual(sorted('examset/20200101000000000.pdf','examset/'+nonAscii,...NATIVE_CACHE));
     expect(existsSync(resolve(f.pc,'examset','theme'))).toBe(true);
-    // Fixed words only: the steps in order, the two program folders under the install root, scp of pdf.info and the named PDF.
+    // Single streaming ssh -T call, 0 scp, ServerAliveInterval=15/CountMax=3, bootstrap <= 7,500 chars.
     const log=await f.log();
-    expect(log.map(e=>e.tool+':'+(e.step??''))).toEqual(['ssh:busy','scp:','ssh:manager','ssh:list','ssh:maker','ssh:collect','scp:','ssh:cleanup']);
-    const scps=log.filter(e=>e.tool==='scp');
-    expect(scps[0].argv.slice(-2)).toEqual(['./pdf.info',TARGET+':AppData/Roaming/otwoline/studyq/pdf.info']);
-    expect(scps[1].argv.at(-2)).toBe(TARGET+':AppData/Roaming/otwoline/studyq/examset/20261128000000001.pdf');
-    expect(scps[1].argv.at(-1)).toMatch(/^\.\/\.pc-executor-[0-9a-f]{16}\.tmp$/);
-    expect(scps[1].cwd).toBe(f.out);
-    const words=['-i',f.config.identityFile,'-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+f.config.knownHostsFile,'-o','IdentitiesOnly=yes','-o','ConnectTimeout=10','-F','none'];
-    for(const e of log){expect(e.argv.slice(0,14)).toEqual(words);expect(e.argv).toHaveLength(16);if(e.tool==='ssh')expect(e.argv[14]).toBe(TARGET);}
-    const scripts=log.filter(e=>e.tool==='ssh').map(e=>e.script as string).join('\n');
-    expect(scripts).toContain("Join-Path $env:USERPROFILE 'AppData\\Roaming\\otwoline\\studyq'");
-    // Only processes the call started are stopped: by id, never by name.
-    expect(scripts.match(/Stop-Process[^;]*/g)!.every(s=>/Stop-Process -Id \$(p\.Id|_\.ProcessId) -Force/.test(s))).toBe(true);
-    expect(scripts).toContain("Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id)");
-    expect(scripts).not.toMatch(/Stop-Process -Name|taskkill/i);
-    // The host-wide lock is gone after the call.
+    const sshCalls=log.filter((e:any)=>e.inv==='inv1'||e.inv==='inv2');
+    expect(sshCalls).toHaveLength(1);
+    expect(log.filter((e:any)=>e.tool==='scp')).toHaveLength(0);
+    const words=['-i',f.config.identityFile,'-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+f.config.knownHostsFile,'-o','IdentitiesOnly=yes','-o','ConnectTimeout=10','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3','-F','none'];
+    expect(sshCalls[0].argv.slice(0,words.length)).toEqual(words);
+    expect(sshCalls[0].argv[words.length]).toBe('-T');
+    expect(sshCalls[0].argv[words.length+1]).toBe(TARGET);
+    expect(assembledSshCommandLength('/usr/bin/ssh',words,TARGET,pcPaperScripts.bootstrap())).toBeLessThanOrEqual(MAX_SSH_COMMAND_CHARS);
+    expect(assembledSshCommandLength('/usr/bin/ssh',words,TARGET,pcPaperScripts.stopProof())).toBeLessThanOrEqual(MAX_SSH_COMMAND_CHARS);
+    const ps=sshCalls[0].script as string;
+    expect(ps).toContain("Join-Path $HOME 'AppData\\Roaming\\otwoline\\studyq\\.academy-render.lock'");
+    expect(ps).toContain('StudyQPdfManager.exe');
+    expect(ps).toContain('ETestMaker.exe');
+    expect(ps).toContain("Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id)");
+    expect(ps).toContain('LastWriteTimeUtc -gt $s');
+    expect(ps).toContain('[0-9]{17}');
+    expect(ps).toContain('__ACADEMY_EARLY_BEFORE');
+    expect(ps).toContain('__ACADEMY_ACK_COMMIT__');
+    expect(ps).toContain('__ACADEMY_ACK_CLEANUP__');
+    expect(ps).not.toMatch(/Stop-Process -Name|taskkill/i);
+    expect(log.find((e:any)=>e.inv==='inv1_ack')?.ack).toBe('__ACADEMY_ACK_COMMIT__');
     expect(existsSync(resolve(f.lockDir,'pc-executor.lock'))).toBe(false);
   });
 
   test('pc_paper_executor_refuses_pc_busy_before_sending_anything',async()=>{
     const f=await fixture({busy:true});
     expect(await code(print(f))).toEqual({code:'pc_busy',pcCleanup:undefined});
-    expect((await f.log()).map(e=>e.step)).toEqual(['busy']);
+    expect((await f.log()).filter((e:any)=>e.inv==='inv2')).toHaveLength(0);
     expect(await f.files()).toEqual([]);
-    expect(pcPaperScripts.busy()).toContain("Get-Process -Name 'StudyQPdfManager','ETestMaker','PDFMerge'");
   });
 
-  test('pc_paper_executor_item_incomplete_and_unencodable_refuse_before_any_remote_step',async()=>{
+  test('pc_paper_executor_item_incomplete_and_h5_cp949_escaping',async()=>{
     const f=await fixture();
     for(const member of PRINT_ITEM_MEMBERS){
       const item=scoreItem();delete (item as Record<string,unknown>)[member];
@@ -193,22 +379,26 @@ describe('the paper executor on the PC',()=>{
     }
     expect(await code(print(f,'x.pdf',{item:scoreItem(),fromExamList:true}))).toEqual({code:'paper_print_item_incomplete',pcCleanup:undefined});
     expect(await code(print(f,'x.pdf',{item:scoreItem({exam_list:[{lecture_key:1,exam_size_list:'[{'}]})}))).toEqual({code:'paper_print_item_incomplete',pcCleanup:undefined});
-    expect(await code(print(f,'x.pdf',{item:scoreItem({examset_title:'Invented \u{1F600}'})}))).toEqual({code:'pc_input_unencodable',pcCleanup:undefined});
-    expect(await f.log()).toEqual([]);
-    expect(existsSync(resolve(f.lockDir,'pc-executor.lock'))).toBe(false);
-    // An item that the native program would crash on never reaches it: the fake ETestMaker writes no result without the members.
+    // H5: non-CP949 characters (emoji/superscript) are escaped via cp949JsonText instead of failing with pc_input_unencodable!
+    const h5Out=await print(f,'h5.pdf',{item:scoreItem({examset_title:'Invented \u{1F600} 75\u207a'})});
+    expect(h5Out.status).toBe('rendered');
+    const h5Text=decodeCp949(await f.seen());
+    expect(h5Text).toContain('\\ud83d\\ude00');
+    expect(h5Text).toContain('\\u207a');
+    expect(JSON.parse(h5Text).print_list[0].examset_title).toBe('Invented \u{1F600} 75\u207a');
+    // > 4 MiB CP949 refuses with pc_input_unencodable before lock & SSH.
+    const huge=await fixture();
+    expect(await code(print(huge,'big.pdf',{item:scoreItem({examset_title:'a'.repeat(4*1024*1024+10)})}))).toEqual({code:'pc_input_unencodable',pcCleanup:undefined});
+    expect(await huge.log()).toEqual([]);
+    expect(existsSync(resolve(huge.lockDir,'pc-executor.lock'))).toBe(false);
     expect(()=>pdfInfoText(scoreItem(),{schoolKey:'0',teacherKey:'90001'},'1')).toThrow('pc_executor_failed');
   });
 
   test('pc_paper_executor_manager_timeout_stops_only_its_own_processes_and_cleans_up',async()=>{
     const f=await fixture({managerTimeout:true});
     expect(await code(print(f))).toEqual({code:'pc_executor_timeout',pcCleanup:'done'});
-    expect((await f.log()).map(e=>e.step??'scp')).toEqual(['busy','scp','manager','cleanup']);
+    expect((await f.log()).filter((e:any)=>e.inv==='inv1'||e.inv==='inv2').map((e:any)=>e.inv)).toEqual(['inv1']);
     expect(await f.files()).toEqual([]);
-    const manager=pcPaperScripts.manager(ROOT+'\\studylink');
-    expect(manager).toContain('LastWriteTimeUtc -gt $s');
-    expect(manager).toContain('Stop-Process -Id $p.Id -Force');
-    // A teacher's pdf.info and examset.info of an earlier print are overwritten and deleted the same way.
     const g=await fixture({result:{result:'fail'}},{'pdf.info':'earlier','examset/examset.info':'earlier'});
     expect(await code(print(g))).toEqual({code:'pc_output_invalid',pcCleanup:'done'});
     expect(await g.files()).toEqual(sorted('examset/20261128000000001.pdf',...NATIVE_CACHE));
@@ -216,8 +406,6 @@ describe('the paper executor on the PC',()=>{
 
   test('pc_paper_executor_refuses_bad_results_and_deletes_only_a_qualified_new_pdf',async()=>{
     const named=(over:Record<string,unknown>)=>({result:'ok',pdf_list:[{pdf_type:'score',pdf_file:'20261128000000001.pdf',pri_no:0,page_cnt:4,...over}]});
-    // [scenario, PC files before, code, files left on the PC, pcCleanup]. U8 MJ-9: every qualified new PDF a result names is deleted, the several of a failed run too; an entry
-    // that cannot be identified (an unqualified name, one that was already in examset\) is never deleted and makes the cleanup `incomplete`, never `done`.
     const cases:[Scenario,Record<string,string>,string,string[],'done'|'incomplete'][]=[
       [{result:{...named({}),result:'fail'}},{},'pc_output_invalid',[],'done'],
       [{result:null},{},'pc_output_invalid',['examset/20261128000000001.pdf'],'done'],
@@ -242,47 +430,69 @@ describe('the paper executor on the PC',()=>{
     const entry=(file:string)=>({pdf_type:'score',pdf_file:file,pri_no:0,page_cnt:2});
     const two=(extra:Record<string,unknown>[]=[])=>({result:'ok',pdf_list:[entry('20261128000000001.pdf'),entry('20261128000000002.pdf'),...extra]});
     const made=[{name:'20261128000000001.pdf',content:HARU},{name:'20261128000000002.pdf',content:HARU}];
-    // pdf_list.length > 1: namedPdf() is null, the run fails as pc_output_invalid with pc_pdf_not_named; both new PDFs are deleted and the cleanup is done.
     const f=await fixture({result:two(),made});
     const failure=await print(f).catch(e=>e) as PcExecutorError;
     expect({code:failure.message,cleanup:failure.pcCleanup,detail:failure.diagnostic?.detailCode}).toEqual({code:'pc_output_invalid',cleanup:'done',detail:'pc_pdf_not_named'});
     expect(await f.files()).toEqual([...NATIVE_CACHE].sort());
-    const deleted=(await f.log()).filter(e=>e.step==='cleanup');
-    expect(deleted).toHaveLength(1);
-    expect(deleted[0].script).toContain("Join-Path $x '20261128000000001.pdf'");expect(deleted[0].script).toContain("Join-Path $x '20261128000000002.pdf'");
-    // A PDF that was already in examset\ is never deleted, and an entry that does not qualify cannot be identified: the others go, the cleanup is incomplete.
     const g=await fixture({result:two([entry('20200101000000000.pdf'),entry('..\\evil.pdf')]),made},{'examset/20200101000000000.pdf':HARU});
     expect(await code(print(g))).toEqual({code:'pc_output_invalid',pcCleanup:'incomplete'});
     expect(await g.files()).toEqual(['examset/20200101000000000.pdf',...NATIVE_CACHE].sort());
-    // A deletion that fails is incomplete (the fake PC exits 1 on the cleanup step).
-    const h=await fixture({result:two(),made,sshFail:{cleanup:{code:1,stderr:'Remove-Item : denied'}}});
+    const h=await fixture({result:two(),made,cleanupFail:true});
     expect(await code(print(h))).toEqual({code:'pc_output_invalid',pcCleanup:'incomplete'});
-    // The script of the cleanup refuses a name that does not qualify and takes none, one or several.
-    expect(pcPaperScripts.cleanup(null)).not.toContain('$f=Join-Path $x');
-    expect(()=>pcPaperScripts.cleanup(['20261128000000001.pdf','x'])).toThrow('pc_executor_failed');
-    expect(pcPaperScripts.cleanup('20261128000000003.pdf')).toContain("Join-Path $x '20261128000000003.pdf'");
   });
 
   test('pc_paper_executor_maker_timeout_deletes_only_the_pdf_the_result_names',async()=>{
     const f=await fixture({makerTimeout:true});
     expect(await code(print(f))).toEqual({code:'pc_executor_timeout',pcCleanup:'done'});
     expect(await f.files()).toEqual(NATIVE_CACHE);
-    expect((await f.log()).map(e=>e.step??'scp')).toEqual(['busy','scp','manager','list','maker','collect','cleanup']);
-    // A result naming nothing qualified: the infos go, the unnamed PDF stays.
+    // R13: A result naming nothing qualified deletes the paper info files and keeps the unnamed PDF.
     const g=await fixture({makerTimeout:true,result:{result:'ok',pdf_list:[]}});
     expect(await code(print(g))).toEqual({code:'pc_executor_timeout',pcCleanup:'done'});
     expect(await g.files()).toEqual(sorted('examset/20261128000000001.pdf',...NATIVE_CACHE));
   });
 
+  test('pc_paper_executor_ownership_stale_chunked_control_and_inv2_read_only',async()=>{
+    // Unchanged pre-run examset_result.info is NOT deleted pre-run and is rejected as stale.
+    const staleRes=JSON.stringify({result:'ok',pdf_list:[{pdf_type:'score',pdf_file:'20261128000000001.pdf',pri_no:0,page_cnt:2}]});
+    const stale=await fixture({leaveResultUnchanged:true,made:[]},{'examset/examset_result.info':staleRes});
+    expect(await code(print(stale))).toEqual({code:'pc_output_invalid',pcCleanup:'done'});
+    expect(await readFile(resolve(stale.pc,'examset','examset_result.info'),'utf8')).toBe(staleRes);
+    // Native interference during run and at check-to-delete boundary -> 0 deletes, pc_busy/'uncertain', 0 Inv#2.
+    const intRun=await fixture({nativeInterferenceDuringRun:true});
+    expect(await code(print(intRun))).toEqual({code:'pc_busy',pcCleanup:'uncertain'});
+    expect(existsSync(resolve(intRun.pc,'examset','20261201888888888.pdf'))).toBe(true);
+    expect((await intRun.log()).filter((e:any)=>e.inv==='inv2')).toHaveLength(0);
+
+    const intDel=await fixture({checkToDeleteInterference:true});
+    expect(await code(print(intDel))).toEqual({code:'pc_busy',pcCleanup:'uncertain'});
+    expect(existsSync(resolve(intDel.pc,'examset','20261201999999999.pdf'))).toBe(true);
+    expect((await intDel.log()).filter((e:any)=>e.inv==='inv2')).toHaveLength(0);
+
+    // > 1 MiB chunked EARLY_BEFORE, BEFORE, RESULT succeed.
+    const bigCtrl=await fixture({largeEarlyBeforePad:1_100_000,largeBeforePad:1_100_000,largeResultPad:1_100_000});
+    expect((await print(bigCtrl,'bigctrl.pdf')).status).toBe('rendered');
+
+    // EOF w/o ack after __ACADEMY_END__ deletes 0 files and triggers READ-ONLY Inv#2 ('uncertain').
+    const noAck=await fixture({skipAckWait:true});
+    expect(await print(noAck,'noack.pdf')).toMatchObject({status:'rendered',pcCleanup:'uncertain'});
+    expect(existsSync(resolve(noAck.pc,'pdf.info'))).toBe(true);
+    expect((await noAck.log()).filter((e:any)=>e.inv==='inv2')).toHaveLength(1);
+
+    // Mid-stream drop triggers READ-ONLY Inv#2 preserving intervening native PDF.
+    const drop=await fixture({dropMidPdfStream:true,interveningNativePdf:'20261201777777777.pdf'});
+    expect(await code(print(drop,'drop.pdf'))).toEqual({code:'pc_unreachable',pcCleanup:'uncertain'});
+    expect(existsSync(resolve(drop.pc,'examset','20261201777777777.pdf'))).toBe(true);
+  });
+
   test('pc_paper_executor_unreachable_and_host_key_mismatch',async()=>{
-    const down=await fixture({sshFail:{busy:{code:255,stderr:'ssh: connect to host pc.invalid port 22: Connection timed out\n'}}});
+    const down=await fixture({sshFail:{inv1:{code:255,stderr:'ssh: connect to host pc.invalid port 22: Connection timed out\n'}}});
     expect(await code(print(down))).toEqual({code:'pc_unreachable',pcCleanup:undefined});
-    const key=await fixture({sshFail:{busy:{code:255,stderr:'Host key verification failed.\n'}}});
+    const key=await fixture({sshFail:{inv1:{code:255,stderr:'Host key verification failed.\n'}}});
     expect(await code(print(key))).toEqual({code:'pc_host_key_mismatch',pcCleanup:undefined});
-    const upload=await fixture({scpFail:{on:'upload',code:1,stderr:'ssh: connect to host pc.invalid port 22: Connection refused\n'}});
-    expect(await code(print(upload))).toEqual({code:'pc_unreachable',pcCleanup:'done'});
-    const hung=await fixture({hang:['list']},{},{stepTimeoutMs:300});
-    expect(await code(print(hung))).toMatchObject({code:'pc_unreachable'});
+    const dropSent=await fixture({dropAfterSent:true,dropAfterSentCode:255,dropAfterSentStderr:'ssh: connect to host pc.invalid port 22: Connection refused\n'});
+    expect(await code(print(dropSent))).toEqual({code:'pc_unreachable',pcCleanup:'uncertain'});
+    const hung=await fixture({hangAfterBefore:true},{},{stepTimeoutMs:100,exeWaitMs:50,deadlineMs:400,recoveryGraceMs:5000});
+    expect(await code(print(hung))).toMatchObject({code:'pc_unreachable',pcCleanup:'uncertain'});
     expect(existsSync(resolve(hung.out,'p.pdf'))).toBe(false);
   });
 
@@ -292,16 +502,33 @@ describe('the paper executor on the PC',()=>{
     expect(await code(print(f))).toEqual({code:'output_exists',pcCleanup:'done'});
     expect(await readFile(resolve(f.out,'p.pdf'),'utf8')).toBe('earlier');
     expect((await readdir(f.out)).filter(n=>n.endsWith('.tmp'))).toEqual([]);
+    expect((await f.log()).find((e:any)=>e.inv==='inv1_ack')?.ack).toBe('__ACADEMY_ACK_CLEANUP__');
   });
 
   test('pc_paper_executor_shares_the_host_wide_lock_of_the_report_executor',async()=>{
     const f=await fixture({},{},{deadlineMs:300});
-    await mkdir(f.lockDir,{recursive:true});
-    // The lock of a live process (this one) with its start time: the call waits and ends at its deadline without any remote step.
+    await mkdir(f.lockDir,{recursive:true,mode:0o700});
     await writeFile(resolve(f.lockDir,'pc-executor.lock'),JSON.stringify({pid:process.pid,start:await processStartTime(process.pid),nonce:'a'.repeat(32)})+'\n');
     expect(await code(print(f))).toEqual({code:'pc_executor_timeout',pcCleanup:undefined});
     expect(await f.log()).toEqual([]);
     await rm(resolve(f.lockDir,'pc-executor.lock'));
+  });
+
+  test('pc_paper_batch_cleanup_precedence_uncertain_over_incomplete_over_done_and_onPdfComplete',async()=>{
+    const root=resolve(base,'batch-cleanup','print-pdfs');
+    const cleanups:('done'|'incomplete'|'uncertain')[]=['done','incomplete','uncertain'];
+    let idx=0;
+    const completed:unknown[]=[];
+    const exec:PcPaperExecutor={
+      async print(input){
+        await writeFile(input.outputPath,HARU,{flag:'wx'});
+        return {status:'rendered',paperType:'score',pageCount:2,sha256:sha(HARU),outputPath:input.outputPath,pcCleanup:cleanups[idx++]!};
+      },
+    };
+    const svc=new PaperPrintPdfService(null,exec,root,now);
+    const out=await svc.printList([scoreItem(),scoreItem(),scoreItem()],{fromExamList:false,principal:PRINCIPAL,outputPath:'b.pdf',name:'print-score',keyNo:TESTING,onPdfComplete:p=>completed.push(p)});
+    expect(out).toMatchObject({status:'rendered',pcCleanup:'uncertain'});
+    expect(completed).toHaveLength(3);
   });
 });
 

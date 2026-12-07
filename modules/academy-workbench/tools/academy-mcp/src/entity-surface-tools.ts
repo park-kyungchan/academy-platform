@@ -8,6 +8,7 @@ import type {McpServer} from '@modelcontextprotocol/server';
 import {readOnlyAnnotations} from './contracts.ts';
 import {academyRoutingDescription} from './routing-context.ts';
 import {structuredFailure} from './read-failure.ts';
+import {toolResult} from './tool-result.ts';
 import {
   readAssessmentResults,readItemInfo,readPaperGet,readStudentBrief,readStudentGet,readTextbookResults,resolveStudent,toEntityFailure,ASSESSMENT_TEST_TYPES,
   type EntityReadContext,
@@ -30,8 +31,7 @@ export interface SurfaceDeps {
   paperPrint:PaperPrintPdfService;
 }
 
-const result=(value:unknown)=>{const structuredContent=JSON.parse(JSON.stringify(value)) as Record<string,unknown>;
-  return {content:[{type:'text' as const,text:JSON.stringify(structuredContent)}],structuredContent};};
+const result=toolResult;
 const unavailable=()=>result({...structuredFailure({status:'unavailable',causeClass:'system_error',reasonCode:'lms_backend_not_configured',checked:['lms_backend'],
   nextAction:'Configure the owner LMS backend, then retry.'}),contract:'academy.read-failure/1'});
 const invalid=(reasonCode:string,checked:string[],nextAction:string)=>result({...structuredFailure({status:'refused',causeClass:'invalid_input',reasonCode,checked,nextAction}),contract:'academy.read-failure/1'});
