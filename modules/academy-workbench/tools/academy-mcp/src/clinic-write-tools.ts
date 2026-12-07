@@ -5,6 +5,8 @@ import {z} from 'zod';
 import type {McpServer} from '@modelcontextprotocol/server';
 import {publicReadFailure,readFailureResult} from './read-failure.ts';
 import {pcDiagnosticOf} from './pc-executor.ts';
+import {pcInputLimitFailure} from './official-report-pdf.ts';
+import {PUBLIC_PROJECTION_MAX_BYTES,STAGE1_ENVELOPE_MAX_BYTES,publicProjectionBytes,stage1EnvelopeBytes,toolResult} from './tool-result.ts';
 import {academyRoutingDescription} from './routing-context.ts';
 import {
   GatedWriteLedger,GatedWriteRefusal,REVIEW_TOKEN_TTL_MS,changeSha256Of,openAttempts,reviewTokenOf,sha256Hex,stepsOf,verifyReviewToken,
@@ -73,7 +75,7 @@ export function keepClinicWriteEvidence(root:string,value:{attemptId:string;scop
   const directory=openSync(root,constants.O_RDONLY);
   try{fsyncSync(directory);}finally{closeSync(directory);}
 }
-export interface ClinicPaperPrinter {printClinicList(printList:readonly unknown[],keyNo:string):Promise<{status:string;pdfs:unknown[]}&Record<string,unknown>>}
+export interface ClinicPaperPrinter {printClinicList(printList:readonly unknown[],keyNo:string):Promise<{status:string;pdfs?:unknown[]}&Record<string,unknown>>}
 
 const optional=z.unknown().optional();
 /** The review input. Target keys are checked by the service (a missing or non-numeric key is `public_scope_forbidden`, R7), and unknown members are kept so that a public-scope flag is refused by name. */
@@ -99,6 +101,18 @@ export function inferClinicKind(raw:unknown):unknown{
   const hasSource=rest.testingNo!==undefined||sourceTestingNo!==undefined;
   const kind=rest.kind??(sourceTestingNo!==undefined?'clinic':rest.courseKey!==undefined&&rest.bookNo!==undefined?'book_incorrect':hasSource?'clinic':undefined);
   return {...rest,...(kind!==undefined?{kind}:{}),...(sourceTestingNo!==undefined&&rest.testingNo===undefined?{testingNo:sourceTestingNo}:{})};
+}
+
+export function clinicPdfNextStep(paperKeys:readonly string[]):string{
+  return paperKeys.length
+    ?'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper; never call the save again.'
+    :'The save stands; this PDF part cannot be repeated (the answer names no paperKey). Never call the save again.';
+}
+
+function compactClinicAnswer(answer:Record<string,unknown>,extra:Record<string,unknown>={}){
+  if(publicProjectionBytes({...answer,...extra})<=PUBLIC_PROJECTION_MAX_BYTES)return answer;
+  const {printListKeys:_k,...minimal}=answer;
+  return minimal;
 }
 
 export class ClinicPaperService {
@@ -129,10 +143,16 @@ export class ClinicPaperService {
     }catch(error){pdf={status:'unavailable',...readFailureResult(error,'paper_print_unqualified_no_automatic_retry'),...pcDiagnosticOf(error),pdfs:[]};}
     finally{delete carry.printList;}
     const paperKeys=Array.isArray((answer as {paperKeys?:unknown}).paperKeys)?(answer as {paperKeys:string[]}).paperKeys:[];
-    if(pdf.status!=='rendered')pdf={...pdf,nextStep:paperKeys.length
-      ?'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey of this answer, when the LMS lists that paper; never call the save again.'
-      :'The save stands; this PDF part cannot be repeated (the answer names no paperKey). Never call the save again.'};
-    return {...answer,pdf};
+    if(status==='saved'&&pdf.status==='pending_pc_render'&&pdf._pcRenderJob&&typeof pdf._pcRenderJob==='object'){
+      const _pcRenderJob=pdf._pcRenderJob;
+      const compacted=compactClinicAnswer(answer as Record<string,unknown>);
+      const withJob={...compacted,_pcRenderJob};
+      if(stage1EnvelopeBytes(withJob)<=STAGE1_ENVELOPE_MAX_BYTES)return withJob;
+      const overPdf={status:'unavailable' as const,...pcInputLimitFailure('8 MiB','paper_print_unqualified_no_automatic_retry'),pdfs:[],nextStep:clinicPdfNextStep(paperKeys)};
+      return {...compactClinicAnswer(answer as Record<string,unknown>,{pdf:overPdf}),pdf:overPdf};
+    }
+    if(pdf.status!=='rendered')pdf={...pdf,nextStep:clinicPdfNextStep(paperKeys)};
+    return {...compactClinicAnswer(answer as Record<string,unknown>,{pdf}),pdf};
   }
 
   async #wire(kind:ClinicKind){
@@ -321,8 +341,7 @@ export class ClinicPaperService {
 
 /** The two tools on the dailyrecord endpoint (src/dailyrecord-server.ts). */
 export function registerClinicPaperTools(server:McpServer,service:ClinicPaperService,prepareReview:(raw:Record<string,unknown>)=>Promise<Record<string,unknown>>=async raw=>raw){
-  const result=(value:unknown)=>{const structuredContent=JSON.parse(JSON.stringify(value)) as Record<string,unknown>;
-    return {content:[{type:'text' as const,text:JSON.stringify(structuredContent)}],structuredContent};};
+  const result=toolResult;
   server.registerTool('academy_clinic_paper_review',{
     title:'오답·클리닉지 검토',
     description:academyRoutingDescription('academy_clinic_paper_review','Read-only review of a wrong-note or clinic paper: kind book_incorrect (studentKey, courseKey, bookNo, testingNos from sections[].testingNo of academy_textbook_results_get) or clinic (studentKey, testingNo, clinicMode multiply/divide/custom, createSimilar, createAdvance). Answers the exact change, testingSources and a reviewToken (15 minutes).'),

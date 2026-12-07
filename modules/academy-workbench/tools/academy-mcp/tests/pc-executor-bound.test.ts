@@ -18,8 +18,14 @@ test('bridge_pc_executor_tools_get_600_s_upstream_bound_and_others_keep_the_defa
   const env={PATH:process.env.PATH??'/usr/bin:/bin',ACADEMY_MCP_INSTALL_DIR:base,ACADEMY_MCP_UPSTREAM_TIMEOUT_MS:'1000'};
   let client:Client|undefined,transport:StdioClientTransport|undefined;
   try{
-    await writeFile(resolve(base,'endpoints.json'),JSON.stringify({dailyrecord:{command:'flock',
-      args:['--wait','5',resolve(base,'account.lock'),process.execPath,'--preload',deny,resolve(import.meta.dir,'pc-bound-upstream-fixture.ts'),events,'3000','30000']}}));
+    const idFile=resolve(base,'id_invented'),khFile=resolve(base,'known_hosts_invented');
+    await writeFile(idFile,'invented\n');await writeFile(khFile,'invented\n');
+    await writeFile(resolve(base,'endpoints.json'),JSON.stringify({
+      dailyrecord:{command:'flock',
+        args:['--wait','5',resolve(base,'account.lock'),process.execPath,'--preload',deny,resolve(import.meta.dir,'pc-bound-upstream-fixture.ts'),events,'3000','30000']},
+      pc_render:{command:process.execPath,
+        args:['--preload',deny,resolve(import.meta.dir,'../src/pc-render-server.ts'),'--artifacts-root',resolve(base,'artifacts'),'--lock-dir',resolve(base,'locks'),'--pc-executor','tester@pc.invalid',idFile,khFile,'C:\\Program Files (x86)\\otwoline\\studyq\\report']},
+    }));
     const discovery=Bun.spawn([process.execPath,'--preload',deny,entry,'--discover'],{env,stdout:'pipe',stderr:'pipe'});
     expect(await discovery.exited).toBe(0);
     client=new Client({name:'fictional-pc-bound-client',version:'1.0.0'});

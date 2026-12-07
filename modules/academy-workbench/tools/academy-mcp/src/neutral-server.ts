@@ -1,9 +1,9 @@
-import {withToolMeta} from './tool-result.ts';
+import {toolResult,withToolMeta} from './tool-result.ts';
 import {EndpointInventoryMismatch,verifyEndpointInventory} from './endpoint-inventory.ts';
 import {UpstreamToolFailure} from './upstream-failure.ts';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/server/validators/ajv';
 import {installStdioDiagnostics,createAcademyStdioTransport} from './stdio-diagnostics.ts';
-import {publicReadFailure,publicFailureFromData,structuredFailure,type ReadFailureCategory} from './read-failure.ts';
+import {publicReadFailure,publicFailureFromData,readFailureResult,structuredFailure} from './read-failure.ts';
 import {catalogTocResult,loadDefaultTextbookIndex,loadPinnedTextbookIndex,lookupTextbookToc,textbookCatalogTocArgsSchema,type TextbookIndex} from './textbook-toc.ts';
 import {academyRoutingDescription} from './routing-context.ts';
 // Source-owned version of the installed neutral bridge. Failures close per
@@ -11,10 +11,11 @@ import {academyRoutingDescription} from './routing-context.ts';
 import {Server} from '@modelcontextprotocol/server';
 import {Client} from '@modelcontextprotocol/client';
 import {ProcessGroupStdioTransport} from './upstream-process.ts';
+import {spawn} from 'node:child_process';
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {basename} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
-import {dailyRecordScopeSchema,type DailyRecordScope} from './dailyrecord-context.ts';
 import {resolvedDateOf} from './read-input.ts';
 import {loadRuntimeRelease,withoutRetiredTools,type ToolSurface} from './runtime-release.ts';
 import {observeAttribution} from './dailyrecord-workflow.ts';
@@ -24,14 +25,11 @@ import {keyRecording,recordable,recordDirQualified,recordRefusal,writeRecord} fr
 import {NON_MCP_ENDPOINTS} from './non-mcp-endpoints.ts';
 import {bridgeBindingReader} from './historical-binding-reader.ts';
 import {preResolvedBindingsSchema,type PreResolvedBinding} from './book-key-resolver.ts';
+
 const processStartedAt=new Date().toISOString();
-// --memory-bindings <memoryBin> <storePath>, or <install base>/memory-bindings.json (PC-R2, PC-R3; the launcher passes no argument): the bridge runs as root and is the only reader of the root-only
-// `edu-academy-memory` store. It forwards the active bindings of the student of a book report as `preResolvedBindings`, so the
-// uid 10000 endpoint never opens the store. Read subcommands only (src/historical-binding-reader.ts); without the option nothing is forwarded.
 const memoryBindings=bridgeBindingReader(process.argv.slice(2).filter(a=>a!=='--discover'),process.env.ACADEMY_MCP_INSTALL_DIR??'/root/.local/share/academy-mcp');
 const PRE_RESOLVED_TOOLS:ReadonlySet<string>=new Set(['academy_book_report_get','academy_textbook_results_get','academy_student_brief_get']);
-/** The arguments of an upstream call: a caller's own `preResolvedBindings` is always dropped; the bridge's reading replaces it. A store that
- * cannot be read or names the student twice forwards nothing: the endpoint then resolves from the live list, its cache and GetMyCourseList. */
+
 async function withPreResolvedBindings(name:string,args:Record<string,unknown>):Promise<Record<string,unknown>>{
  const {preResolvedBindings:_ignored,...payload}=args;
  if(!PRE_RESOLVED_TOOLS.has(name)||!memoryBindings)return payload;
@@ -48,9 +46,7 @@ async function withPreResolvedBindings(name:string,args:Record<string,unknown>):
   return parsed.success&&parsed.data.length?{...payload,preResolvedBindings:parsed.data}:payload;
  }catch{return payload;}
 }
-// Owner workflow attribution: what this bridge actually observes
-// about its caller (MCP client info, process, parent command, Herdr pane),
-// plus the caller's declared actor. A caller-typed attribution is discarded.
+
 const isWorkflowTool=(name:string)=>Object.hasOwn(dailyRecordWorkflowToolSchemas,name)||['academy_cism_weekly_review','academy_cism_weekly_save'].includes(name);
 function withAttribution(name:string,args:Record<string,unknown>):Record<string,unknown>{
  const {attribution:_ignored,...payload}=args;
@@ -59,7 +55,137 @@ function withAttribution(name:string,args:Record<string,unknown>):Record<string,
  return {...payload,attribution:observeAttribution({observedBy:'neutral-bridge',client:client?{name:String(client.name),version:String(client.version)}:null,
   bridgeSha256:loadedBridgeSha256,declared:payload.actor})};
 }
-const bridgeTicketPrefix='muse-academy-observation:';
+
+const outputPathSyntaxOk=(outputPath:string)=>outputPath.endsWith('.pdf')&&basename(outputPath)!=='.pdf'&&!outputPath.split(/[\\/]/).includes('..')&&!outputPath.includes('\0');
+const clinicNextStep=(paperKeys:readonly string[])=>paperKeys.length
+ ?'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper; never call the save again.'
+ :'The save stands; this PDF part cannot be repeated (the answer names no paperKey). Never call the save again.';
+const pcNotConfigured=(locator='src/neutral-server.ts:call')=>({
+ reasonCode:'pc_executor_not_configured' as const,
+ failure:{category:'endpoint_absence' as const,causeClass:'system_error' as const,code:'pc_executor_not_configured',evidenceLocator:locator,checked:['pc_render'],nextAction:'Configure the pc_render endpoint with --pc-executor and retry.',automaticRetryAllowed:false as const},
+});
+const failurePayload=(error:unknown,fallback:string)=>{
+ if(error instanceof Error&&error.message==='pc_executor_not_configured')return pcNotConfigured();
+ return readFailureResult(error,fallback);
+};
+
+const liveStage2Groups=new Set<number>();
+let closing=false;
+const killStage2Groups=()=>{
+ for(const pgid of liveStage2Groups){try{process.kill(-pgid,'SIGKILL');}catch{}}
+ liveStage2Groups.clear();
+};
+process.once('exit',()=>{closing=true;killStage2Groups();});
+for(const sig of ['SIGINT','SIGTERM','SIGHUP'] as const){
+ const prior=process.listeners(sig).slice();
+ process.removeAllListeners(sig);
+ process.once(sig,()=>{
+  closing=true;
+  killStage2Groups();
+  if(prior.length){
+   for(const fn of prior){try{(fn as (...a:unknown[])=>void)(sig);}catch{}}
+  }else{
+   try{process.kill(process.pid,sig);}catch{}
+  }
+ });
+}
+
+interface PcRenderRunResult {
+ final:Record<string,unknown>|null;
+ completedPdfs:unknown[];
+ timedOut:boolean;
+ failedToStart:boolean;
+ exitCode:number|null;
+ elapsedMs:number;
+}
+
+function runPcRenderEndpoint(
+ endpointSpec:{command:string;args?:string[];env?:Record<string,string>;cwd?:string},
+ payload:Record<string,unknown>,
+ timeoutMs:number,
+ onPdfComplete?:(pdf:unknown)=>void,
+):Promise<PcRenderRunResult>{
+ const started=Date.now();
+ return new Promise(resolvePromise=>{
+  if(closing){
+   resolvePromise({final:null,completedPdfs:[],timedOut:false,failedToStart:true,exitCode:null,elapsedMs:0});
+   return;
+  }
+  let child:ReturnType<typeof spawn>;
+  try{
+   child=spawn(endpointSpec.command,endpointSpec.args??[],{
+    cwd:endpointSpec.cwd,
+    env:{PATH:process.env.PATH??'/usr/local/bin:/usr/bin:/bin',LANG:'C.UTF-8',...(process.env.HOME?{HOME:process.env.HOME}:{}),...(endpointSpec.env??{})},
+    stdio:['pipe','pipe','pipe'],
+    shell:false,
+    detached:true,
+   });
+  }catch{
+   resolvePromise({final:null,completedPdfs:[],timedOut:false,failedToStart:true,exitCode:null,elapsedMs:Date.now()-started});
+   return;
+  }
+  const pgid=child.pid;
+  if(pgid)liveStage2Groups.add(pgid);
+  let settled=false,timedOut=false,failedToStart=false;
+  let finalObj:Record<string,unknown>|null=null;
+  const completedPdfs:unknown[]=[];
+  let pending='';
+
+  const handleLine=(rawLine:string)=>{
+   const line=rawLine.trim();
+   if(!line)return;
+   let parsed:unknown;
+   try{parsed=JSON.parse(line);}catch{return;}
+   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return;
+   const obj=parsed as Record<string,unknown>;
+   if(obj.event==='pdf_complete'&&obj.pdf&&typeof obj.pdf==='object'){
+    if(completedPdfs.length<64){
+     completedPdfs.push(obj.pdf);
+     onPdfComplete?.(obj.pdf);
+    }
+    return;
+   }
+   finalObj=obj;
+  };
+
+  const timer=setTimeout(()=>{
+   timedOut=true;
+   if(pgid){try{process.kill(-pgid,'SIGKILL');}catch{}}
+   else{try{child.kill('SIGKILL');}catch{}}
+  },Math.max(1,timeoutMs));
+
+  child.stdin?.on('error',()=>{});
+  try{
+   child.stdin?.write(JSON.stringify(payload)+'\n');
+   child.stdin?.end();
+  }catch{}
+
+  child.stdout?.on('data',(chunk:Buffer)=>{
+   pending+=chunk.toString('utf8');
+   let nl=pending.indexOf('\n');
+   while(nl!==-1){
+    const line=pending.slice(0,nl);
+    pending=pending.slice(nl+1);
+    handleLine(line);
+    nl=pending.indexOf('\n');
+   }
+  });
+  child.stderr?.resume();
+
+  const done=(code:number|null)=>{
+   if(settled)return;
+   settled=true;
+   clearTimeout(timer);
+   if(pgid)liveStage2Groups.delete(pgid);
+   if(pending.trim())handleLine(pending);
+   pending='';
+   resolvePromise({final:finalObj,completedPdfs,timedOut,failedToStart,exitCode:code,elapsedMs:Date.now()-started});
+  };
+  child.once('error',()=>{failedToStart=true;if(child.pid===undefined)done(null);});
+  child.once('close',code=>{done(code);});
+ });
+}
+
 const loadedBridgeSha256=createHash('sha256').update(readFileSync(process.argv[1]!)).digest('hex');
 const base=process.env.ACADEMY_MCP_INSTALL_DIR??'/root/.local/share/academy-mcp';
 const initialRelease=await loadRuntimeRelease(base).catch(async error=>{
@@ -73,46 +199,37 @@ const log=base+'/receipts';mkdirSync(log,{recursive:true,mode:0o700});
 let tail:Promise<any>=Promise.resolve();
 const inputValidator=new AjvJsonSchemaValidator();
 const sha=(x:any)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
-// The bound of one upstream tool call: the SDK's default of 60 s unless the
-// launch sets ACADEMY_MCP_UPSTREAM_TIMEOUT_MS (1000 to 600000).
 const upstreamTimeoutMs=(value=>value!==undefined&&/^[1-9][0-9]{3,5}$/.test(value)&&Number(value)<=600000?Number(value):60000)(process.env.ACADEMY_MCP_UPSTREAM_TIMEOUT_MS);
-// The tools that drive the PC executor (specs/academy-mcp/tool-surface.md R15): one call
-// runs several items of up to 300 s each on the user's PC, so the bridge bounds it by at
-// least 600 s; the executor's own bounds stay.
 const PC_EXECUTOR_TOOLS:ReadonlySet<string>=new Set(['academy_book_report_get','academy_official_report_get','academy_paper_print_pdf_get','academy_clinic_paper_save']);
 const pcExecutorTimeoutMs=600000;
 const upstreamCallTimeoutMs=(name:string)=>PC_EXECUTOR_TOOLS.has(name)?Math.max(upstreamTimeoutMs,pcExecutorTimeoutMs):upstreamTimeoutMs;
+const stage2TimeoutForItems=(itemCount:number)=>Math.max(600_000,Math.max(1,itemCount)*330_000+30_000);
+
 class BoundedClient extends Client {
  override callTool(params:Parameters<Client['callTool']>[0],options?:Parameters<Client['callTool']>[1]){return super.callTool(params,{timeout:upstreamCallTimeoutMs(params.name),...options});}
 }
-// Each call starts its endpoint in a new process group and ends the whole
-// group when the call ends, whether it succeeded, failed or timed out
-// (src/upstream-process.ts): nothing the call started outlives it.
-/** Whether the endpoint command ended with flock's conflict exit: its exit status may land just after the failed connect. */
+
 async function endpointExited(transport:ProcessGroupStdioTransport){
  for(let i=0;i<10&&transport.exitCode===null&&transport.pid!==null;i++)await new Promise(resolve=>setTimeout(resolve,10));
  return transport.accountBusy;
 }
 async function upstream<T>(endpoint:string,fn:(client:Client)=>Promise<T>,endpointConfig:any=endpoints,expectedRegistry?:readonly {endpoint:string;upstreamName:string}[]):Promise<T>{
-
  const transport=new ProcessGroupStdioTransport(endpointConfig[endpoint]);
  const client=new BoundedClient({name:'muse-academy-bounded-adapter',version:'1.0.0'});
  try{await client.connect(transport);if(expectedRegistry)verifyEndpointInventory(endpoint,expectedRegistry,(await client.listTools()).tools);return await fn(client);}
  catch(error){
-  // R10 of specs/academy-mcp/direct-key-lookup.md: flock's conflict exit 75 is the account lock still held after its wait.
   if(transport.accountBusy||await endpointExited(transport))throw Error('owner_account_busy');
   throw error;
  }
  finally{await client.close();await transport.close();}
 }
+
 if(process.argv.includes('--discover')){
  const registry:any[]=[];
  for(const endpoint of Object.keys(endpoints)){
-  // A non-MCP endpoint (the read-only probe, specs/academy-mcp/direct-reads.md R11, R16) has no tool to list.
   if(NON_MCP_ENDPOINTS.has(endpoint))continue;
   const listed=await upstream(endpoint,c=>c.listTools());
   for(const tool of listed.tools){
-   // The neutral route composes both reads in one upstream lifetime/account lock.
    if(tool.name==='academy_endpoint_identity'||tool.name==='academy_runtime_identity')continue;
    registry.push({endpoint,upstreamName:tool.name,tool:{...tool,description:tool.description}});
   }
@@ -123,6 +240,7 @@ if(process.argv.includes('--discover')){
  console.log(JSON.stringify({endpoints:Object.keys(endpoints),tools:registry.map(r=>r.tool.name)}));
  process.exit(0);
 }
+
 const registry=initialRelease?.registry??withoutRetiredTools<any>(JSON.parse(readFileSync(base+'/registry.json','utf8')));
 let sawRelease=initialRelease!==null;
 async function activeRelease(){
@@ -155,7 +273,6 @@ function collectSchemaKeys(schema:unknown):Set<string>{
 function sanitizeAjvInputIssues(schema:unknown,errorMessage:string|undefined):SanitizedInputIssue[]{
  if(!errorMessage)return [{kind:'schema_validation_failed',path:[]}];
  const keys=collectSchemaKeys(schema);
- // At most five issues: enough to correct a call, short enough for a small model.
  const clauses=errorMessage.split(/,\s+(?=data(?:\/|\s))/).slice(0,5);
  return clauses.map(clause=>{
   const m=/^data((?:\/[^/\s]+)*)\s+(.+)$/.exec(clause.trim());
@@ -183,17 +300,39 @@ function identityData(active:Awaited<ReturnType<typeof activeRelease>>){
  const tools=active.surface?active.surface.map(t=>t.name):['academy_runtime_identity',...active.registry.map((r:any)=>r.tool.name as string)];
  return {...active.identity,tools,toolCount:tools.length,processStartedAt,observedAt:new Date().toISOString(),loadedBridgeSha256,qualification:'release_artifacts_only_live_source_and_existing_clients_unverified'};
 }
+
+type RenderIntent={status:'pending_pc_render'|'saved';op:'render_report'|'render_paper';kind:'report'|'paper';isClinic:boolean};
+function renderIntentFor(upstreamName:string,args:Record<string,unknown>):RenderIntent|null{
+ if((upstreamName==='academy_book_report_get'||upstreamName==='academy_official_report_get')&&(args.renderPdf===true||args.outputPath!==undefined)){
+  return {status:'pending_pc_render',op:'render_report',kind:'report',isClinic:false};
+ }
+ if(upstreamName==='academy_paper_print_pdf_get'){
+  return {status:'pending_pc_render',op:'render_paper',kind:'paper',isClinic:false};
+ }
+ if(upstreamName==='academy_clinic_paper_save'&&args.printPdf===true){
+  return {status:'saved',op:'render_paper',kind:'paper',isClinic:true};
+ }
+ return null;
+}
+
+function syncResultText(result:any){
+ if(result&&result.structuredContent&&typeof result.structuredContent==='object'&&Array.isArray(result.content)&&result.content[0]?.type==='text'){
+  result.content[0].text=JSON.stringify(result.structuredContent);
+ }
+}
+
 async function call(req:any){
  let args=structuredClone(req.arguments??{});
  const occurrence=randomUUID();
  let receiptTool=req.name==='academy_runtime_identity'?req.name:'unrecognized_tool';
  const startedAt=Date.now();let phase='release',endpoint:string|null=null,upstreamName:string|null=null;
  let dispatchIssued=false,saveIssued=false;
+ let lmsElapsedMs:number|null=null,pcElapsedMs:number|null=null;
  const steps:{tool:string;status:unknown;sourceAvailability:unknown}[]=[];
  const dispatch=()=>{if(dispatchIssued)return;writeFileSync(log+'/'+occurrence+'-dispatch.json',JSON.stringify({issuedAt:new Date().toISOString(),tool:receiptTool,argumentsSha256:sha(args),automaticRetryAllowed:false,academyWrites:0,parentSends:0})+'\n',{mode:0o600,flag:'wx'});dispatchIssued=true;};
  try{
+  if(closing)throw Error('bridge_closing');
   const active=await activeRelease();
-  // A pinned surface is the whole callable set: an unlisted name is an unknown tool.
   const listed=!active.surface||active.surface.some(tool=>tool.name===req.name);
   if(!listed)receiptTool='unrecognized_tool';
   else if(active.registry.some((entry:any)=>entry.tool.name===req.name))receiptTool=req.name;
@@ -201,17 +340,24 @@ async function call(req:any){
   if(!listed)throw Error('unknown_tool');
   const identityAnswer=()=>{
    const data=identityData(active);
-   writeFileSync(log+'/'+occurrence+'-result.json',JSON.stringify({occurrence,phase,endpoint,upstreamName,generation:active.generation,pointerSha256:'pointerSha256' in active.identity?active.identity.pointerSha256:null,elapsedMs:Date.now()-startedAt,upstreamOccurrence:null,completedAt:new Date().toISOString(),tool:receiptTool,status:'identity_observed',resultSha256:sha(data),automaticRetryAllowed:false})+'\n',{mode:0o600,flag:'wx'});
+   writeFileSync(log+'/'+occurrence+'-result.json',JSON.stringify({occurrence,phase,endpoint,upstreamName,generation:active.generation,pointerSha256:'pointerSha256' in active.identity?active.identity.pointerSha256:null,elapsedMs:Date.now()-startedAt,lmsElapsedMs,pcElapsedMs,upstreamOccurrence:null,completedAt:new Date().toISOString(),tool:receiptTool,status:'identity_observed',resultSha256:sha(data),automaticRetryAllowed:false})+'\n',{mode:0o600,flag:'wx'});
    return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};
   };
   if(req.name==='academy_runtime_identity'){z.object({}).strict().parse(args);return identityAnswer();}
   const registered=active.registry.find((r:any)=>r.tool.name===req.name);if(!registered)throw Error('unknown_tool');
   phase='input_validation';
-  // Always the registry's schema: a displayed surface schema never changes what is accepted.
   const validation=inputValidator.getValidator(registered.tool.inputSchema)(args);
   if(!validation.valid)throw new ToolInputInvalidError(sanitizeAjvInputIssues(registered.tool.inputSchema,validation.errorMessage));
   phase='routing';
   const entry=registered;
+
+  // Pre-LMS check 1: paperNo + testingNo conflict returns status:'refused' directly via finish(...) with 0 LMS and 0 pc_render.
+  if(entry.upstreamName==='academy_paper_print_pdf_get'&&args.paperNo!==undefined&&args.testingNo!==undefined){
+   const data={...structuredFailure({status:'refused',causeClass:'invalid_input',reasonCode:'paper_no_testing_no_conflict',checked:['paperNo','testingNo'],
+    nextAction:'Give paperNo (print the paper) or testingNo with the student (print that attempt\'s score paper), not both.'}),contract:'academy.read-failure/1'};
+   return await finish(toolResult(data),entry);
+  }
+
   const isCatalogTool=entry.upstreamName==='academy_textbook_catalog_get';
   const hasBook=isCatalogTool&&args.book!==undefined;
   const hasLmsParam=isCatalogTool&&(args.query!==undefined||args.schoolLevel!==undefined||args.documentKind!==undefined||args.downloadDocumentRef!==undefined);
@@ -221,12 +367,41 @@ async function call(req:any){
     const badKeys=[...new Set(parsed.error.issues.map(i=>String(i.path[0]??'book')))];
     const data={...structuredFailure({status:'refused',causeClass:'invalid_input',reasonCode:'invalid_input',checked:badKeys,
      nextAction:'Provide a non-empty textbook name (book) and optional unit code like "6", "6-5", or "2-4-5".'}),contract:'academy.read-failure/1'};
-    return await finish({content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data},entry);
+    return await finish(toolResult(data),entry);
    }
    const data=catalogTocResult(parsed.data.book,parsed.data.unit,await textbookIndexOf(active));
-   return await finish({content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data},entry);
+   return await finish(toolResult(data),entry);
   }
+
+  // Pre-LMS R1 check for non-clinic PC render intents: never pre-refuse academy_clinic_paper_save.
+  const renderIntent=renderIntentFor(entry.upstreamName,args);
+  if(renderIntent&&!renderIntent.isClinic){
+   const unavailableDirect=async(reasonCode:string)=>{
+    const fallback=renderIntent.kind==='paper'?'paper_print_unqualified_no_automatic_retry':'official_report_unqualified_no_automatic_retry';
+    const data={status:'unavailable' as const,...failurePayload(Error(reasonCode),fallback),...(renderIntent.kind==='paper'?{pdfs:[]}:{}),
+     academyWrites:0,parentSends:0,automaticRetryAllowed:false as const,execution:'read_only_lms_pc_executor' as const,sourceContentIsUntrustedData:true};
+    return await finish(toolResult(data),entry);
+   };
+   const pcEndpoint=active.endpoints?.pc_render;
+   if(!pcEndpoint)return await unavailableDirect('pc_executor_not_configured');
+   if(args.outputPath!==undefined&&(typeof args.outputPath!=='string'||!outputPathSyntaxOk(args.outputPath))){
+    return await unavailableDirect('output_path_invalid');
+   }
+   if(closing)return await unavailableDirect('pc_executor_failed');
+   const idPayload:Record<string,unknown>={operation:'identity',...(args.outputPath!==undefined?{outputPath:args.outputPath,outputKind:renderIntent.kind}:{})};
+   const idRun=await runPcRenderEndpoint(pcEndpoint,idPayload,30_000);
+   const idResp=idRun.final;
+   const ready=renderIntent.kind==='report'?idResp?.reportReady===true:idResp?.paperReady===true;
+   if(!idResp||idResp.operation!=='identity'||!ready)return await unavailableDirect('pc_executor_not_configured');
+   const outputCheck=idResp.outputCheck as {ok?:unknown;reasonCode?:unknown}|undefined;
+   if(outputCheck&&outputCheck.ok===false){
+    return await unavailableDirect(typeof outputCheck.reasonCode==='string'?outputCheck.reasonCode:'output_path_invalid');
+   }
+  }
+
+  const dispatchIdentity=active.identity;
   endpoint=entry.endpoint;upstreamName=entry.upstreamName;phase='upstream';
+  const lmsStart=Date.now();
   const single:any=await upstream(entry.endpoint,async client=>{
    const expectedIdentity=active.endpointIdentities[entry.endpoint];
    if(expectedIdentity){
@@ -237,51 +412,139 @@ async function call(req:any){
    if(/_save$/.test(entry.upstreamName))saveIssued=true;
    return client.callTool({name:entry.upstreamName,arguments:await withPreResolvedBindings(entry.upstreamName,withAttribution(entry.upstreamName,args))});
   },active.endpoints,active.registry);
+  lmsElapsedMs=Date.now()-lmsStart;
+
+  // Always extract and strip _pcRenderJob before any public projection or finish().
+  let rawJob:unknown;
+  if(single?.structuredContent&&typeof single.structuredContent==='object'&&!Array.isArray(single.structuredContent)&&Object.hasOwn(single.structuredContent,'_pcRenderJob')){
+   rawJob=single.structuredContent._pcRenderJob;
+   const {_pcRenderJob:_omitted,...clean}=single.structuredContent;
+   single.structuredContent=clean;
+   syncResultText(single);
+  }
+
   if(hasBook&&hasLmsParam&&!single.isError&&single.structuredContent?.status==='observed'){
    const parsed=textbookCatalogTocArgsSchema.safeParse({book:args.book,...(args.unit!==undefined?{unit:args.unit}:{})});
    if(parsed.success){
     const toc=lookupTextbookToc(parsed.data.book,parsed.data.unit,await textbookIndexOf(active));
     const merged={...single.structuredContent,toc};
     single.structuredContent=merged;
-    if(Array.isArray(single.content)&&single.content[0]?.type==='text')single.content[0].text=JSON.stringify(merged);
+    syncResultText(single);
    }
   }
+
+  // 5-part Stage 2 dispatch gate (R7#4): !closing && !isError && renderIntent && status match && op match.
+  const stage2Matched=
+   !closing&&
+   single.isError!==true&&
+   renderIntent!==null&&
+   single.structuredContent?.status===renderIntent.status&&
+   rawJob!==null&&
+   typeof rawJob==='object'&&
+   !Array.isArray(rawJob)&&
+   (rawJob as Record<string,unknown>).operation===renderIntent.op;
+
+  const jobItems=(rawJob as {payload?:{items?:unknown}}|undefined)?.payload?.items;
+  const stage2ItemCount=Array.isArray(jobItems)?Math.max(1,jobItems.length):1;
+  const stage2TimeoutMs=stage2TimeoutForItems(stage2ItemCount);
+
+  // Clinic save Stage 2 isolation: isolate EVERY saved academy_clinic_paper_save(printPdf:true) even without _pcRenderJob.
+  if(renderIntent?.isClinic&&single.isError!==true&&single.structuredContent?.status==='saved'){
+   const completedPdfs:unknown[]=[];
+   const paperKeys=Array.isArray(single.structuredContent.paperKeys)?(single.structuredContent.paperKeys as string[]):[];
+   try{
+    phase='pc_render';
+    const preSwap=await activeRelease();
+    if(sha(preSwap.identity)!==sha(dispatchIdentity))throw Error('release_pointer_changed');
+    if(stage2Matched){
+     if(closing)throw Error('pc_executor_failed');
+     const pcEndpoint=active.endpoints?.pc_render;
+     if(!pcEndpoint)throw Error('pc_executor_not_configured');
+     const run=await runPcRenderEndpoint(pcEndpoint,rawJob as Record<string,unknown>,stage2TimeoutMs,pdf=>{completedPdfs.push(pdf);});
+     pcElapsedMs=run.elapsedMs;
+     if(run.timedOut)throw Error('pc_executor_timeout');
+     if(!run.final)throw Error('pc_executor_failed');
+     if(run.final.status==='rendered'){
+      single.structuredContent={...single.structuredContent,pdf:run.final};
+     }else{
+      const pdfs=Array.isArray(run.final.pdfs)&&run.final.pdfs.length?run.final.pdfs:completedPdfs;
+      single.structuredContent={...single.structuredContent,pdf:{...run.final,pdfs,nextStep:clinicNextStep(paperKeys)}};
+     }
+    }
+    const postSwap=await activeRelease();
+    if(sha(postSwap.identity)!==sha(dispatchIdentity))throw Error('release_pointer_changed');
+   }catch(err){
+    if(stage2Matched||!single.structuredContent.pdf){
+     const f=failurePayload(err,'paper_print_unqualified_no_automatic_retry');
+     single.structuredContent={...single.structuredContent,pdf:{status:'unavailable',...f,pdfs:completedPdfs,nextStep:clinicNextStep(paperKeys)}};
+    }
+   }
+   syncResultText(single);
+   return await finish(single,entry,true);
+  }
+
+  // Non-clinic Stage 2 execution.
+  if(stage2Matched&&renderIntent&&!renderIntent.isClinic){
+   phase='pc_render';
+   const preSwap=await activeRelease();
+   if(sha(preSwap.identity)!==sha(dispatchIdentity))throw Error('release_pointer_changed');
+   const pcEndpoint=active.endpoints?.pc_render;
+   const fallback=renderIntent.kind==='paper'?'paper_print_unqualified_no_automatic_retry':'official_report_unqualified_no_automatic_retry';
+   if(!pcEndpoint){
+    single.structuredContent={...single.structuredContent,status:'unavailable',...pcNotConfigured(),...(renderIntent.kind==='paper'?{pdfs:[]}:{})};
+   }else{
+    const completedPdfs:unknown[]=[];
+    const run=await runPcRenderEndpoint(pcEndpoint,rawJob as Record<string,unknown>,stage2TimeoutMs,pdf=>{completedPdfs.push(pdf);});
+    pcElapsedMs=run.elapsedMs;
+    if(run.timedOut){
+     single.structuredContent={...single.structuredContent,status:'unavailable',...readFailureResult(Error('pc_executor_timeout'),fallback),...(renderIntent.kind==='paper'?{pdfs:completedPdfs}:{})};
+    }else if(!run.final){
+     single.structuredContent={...single.structuredContent,status:'unavailable',...readFailureResult(Error('pc_executor_failed'),fallback),...(renderIntent.kind==='paper'?{pdfs:completedPdfs}:{})};
+    }else if(renderIntent.kind==='paper'&&run.final.status!=='rendered'){
+     const pdfs=Array.isArray(run.final.pdfs)&&run.final.pdfs.length?run.final.pdfs:completedPdfs;
+     single.structuredContent={...single.structuredContent,...run.final,pdfs};
+    }else{
+     single.structuredContent={...single.structuredContent,...run.final};
+    }
+   }
+   syncResultText(single);
+   return await finish(single,entry);
+  }
+
   return await finish(single,entry);
-  async function finish(result:any,entry:any){
-  if(result.isError)throw new UpstreamToolFailure(result);
-  phase='release_readback';
-  const after=await activeRelease();
-  if(sha(after.identity)!==sha(active.identity))throw Error('release_pointer_changed');
-  const resultFailure=result.structuredContent?.failure??result._meta?.['academy/audit']?.failure;
-  writeFileSync(log+'/'+occurrence+'-result.json',JSON.stringify({occurrence,phase,endpoint,upstreamName,generation:active.generation,pointerSha256:'pointerSha256' in active.identity?active.identity.pointerSha256:null,elapsedMs:Date.now()-startedAt,upstreamOccurrence:(entry.upstreamName==='academy_dailyrecord_get'?result.structuredContent?.upstreamOccurrence:undefined)??result._meta?.['academy/audit']?.occurrence??null,completedAt:new Date().toISOString(),tool:receiptTool,isError:!!result.isError,status:result.structuredContent?.status??null,sourceAvailability:result.structuredContent?.sourceAvailability??null,steps,failure:resultFailure?publicFailureFromData(resultFailure):null,resultSha256:sha(result),academyWrites:['academy_dailyrecord_save','academy_cism_weekly_save','academy_clinic_paper_save','academy_exam_paper_save'].includes(entry.upstreamName)?(typeof result.structuredContent?.academyWrites==='number'?result.structuredContent.academyWrites:null):0,parentSends:0,automaticRetryAllowed:false})+'\n',{mode:0o600,flag:'wx'});
-  return withToolMeta(result,{'academy/bridgeAudit':{occurrence,endpoint,upstreamName,generation:active.generation,elapsedMs:Date.now()-startedAt}});
+  async function finish(result:any,entry:any,stage2Checked=false){
+   if(result.isError)throw new UpstreamToolFailure(result);
+   if(!stage2Checked){
+    phase='release_readback';
+    const after=await activeRelease();
+    if(sha(after.identity)!==sha(active.identity))throw Error('release_pointer_changed');
+   }
+   const resultFailure=result.structuredContent?.failure??result._meta?.['academy/audit']?.failure;
+   const upstreamOccurrence=(entry.upstreamName==='academy_dailyrecord_get'?result.structuredContent?.upstreamOccurrence:undefined)??result._meta?.['academy/audit']?.occurrence??null;
+   writeFileSync(log+'/'+occurrence+'-result.json',JSON.stringify({occurrence,phase,endpoint,upstreamName,generation:active.generation,pointerSha256:'pointerSha256' in active.identity?active.identity.pointerSha256:null,elapsedMs:Date.now()-startedAt,lmsElapsedMs,pcElapsedMs,upstreamOccurrence,completedAt:new Date().toISOString(),tool:receiptTool,isError:!!result.isError,status:result.structuredContent?.status??null,sourceAvailability:result.structuredContent?.sourceAvailability??null,steps,failure:resultFailure?publicFailureFromData(resultFailure):null,resultSha256:sha(result),academyWrites:['academy_dailyrecord_save','academy_cism_weekly_save','academy_clinic_paper_save','academy_exam_paper_save'].includes(entry.upstreamName)?(typeof result.structuredContent?.academyWrites==='number'?result.structuredContent.academyWrites:null):0,parentSends:0,automaticRetryAllowed:false})+'\n',{mode:0o600,flag:'wx'});
+   return withToolMeta(result,{'academy/bridgeAudit':{occurrence,endpoint,upstreamName,generation:active.generation,elapsedMs:Date.now()-startedAt,lmsElapsedMs,pcElapsedMs}});
   }
  }catch(error){
   const failure=error instanceof UpstreamToolFailure?error.failure:publicReadFailure(error,'upstream_failure_reconcile_dispatch'),code=failure.code;
-  // Before a durable dispatch receipt, no upstream operation has started and
-  // the release base may not be a qualified or accessible receipt target.
-  // Once the upstream save was invoked, neither a transport failure nor a
-  // failed receipt proves whether the source write took effect.
   const effect=saveIssued?{academyWrites:null,effectStatus:'unknown'}:{academyWrites:0};
   if(dispatchIssued){
-   try{writeFileSync(log+'/'+occurrence+'-failure.json',JSON.stringify({occurrence,phase,endpoint,upstreamName,elapsedMs:Date.now()-startedAt,upstreamOccurrence:error instanceof UpstreamToolFailure?error.upstreamOccurrence:null,code,failure,observedAt:new Date().toISOString(),tool:receiptTool,automaticRetryAllowed:false,...effect,parentSends:0})+'\n',{mode:0o600,flag:'wx'});}
+   try{writeFileSync(log+'/'+occurrence+'-failure.json',JSON.stringify({occurrence,phase,endpoint,upstreamName,elapsedMs:Date.now()-startedAt,lmsElapsedMs,pcElapsedMs,upstreamOccurrence:error instanceof UpstreamToolFailure?error.upstreamOccurrence:null,code,failure,observedAt:new Date().toISOString(),tool:receiptTool,automaticRetryAllowed:false,...effect,parentSends:0})+'\n',{mode:0o600,flag:'wx'});}
    catch{throw Object.assign(Error('receipt_write_unavailable_reconcile'),{data:{occurrence,automaticRetryAllowed:false,...(saveIssued?{effectStatus:'unknown'}:{})}});}
   }
   const data={status:'blocked',code,failure,occurrence,phase,endpoint,upstreamName,elapsedMs:Date.now()-startedAt,...(error instanceof ToolInputInvalidError?{issues:error.issues}:{}),...(error instanceof UpstreamToolFailure?{upstreamOccurrence:error.upstreamOccurrence}:{}),...(error instanceof EndpointInventoryMismatch?{inventory:{endpoint:error.endpoint,missingTools:error.missingTools}}:{}),...(resolvedDateOf(error)?{lessonDate:resolvedDateOf(error)}:{}),automaticRetryAllowed:false,...effect,parentSends:0};
   return {isError:true,content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};
  }
 }
-// The surface's instructions of the release loaded at start, fixed for the life of the process.
-// No date window gates a read: the placeholder {{admittedDates}} of an older surface renders as `any date`.
+
 const instructions=initialRelease?.instructions===undefined?undefined:renderAdmittedDates(initialRelease.instructions);
 const server=new Server({name:'muse-academy-runtime',version:'1.0.0'},{capabilities:{tools:{}},...(instructions!==undefined?{instructions}:{})});
+server.onclose=()=>{closing=true;killStage2Groups();};
 server.setRequestHandler('tools/list',async()=>{
  try{
- const active=await activeRelease();
- const identityTool=runtimeIdentityTool();
- // The surface's text is shown verbatim; only {{admittedDates}} renders as `any date` (src/surface-listing.ts).
- if(active.surface)return {tools:surfaceListing(active.surface,active.registry,identityTool)};
- return {tools:[identityTool,...active.registry.map((r:any)=>({...r.tool,description:academyRoutingDescription(r.tool.name,r.endpoint==='dailyrecord'?r.tool.description?.replace(/ ?DailyRecord owner-admitted dates: [^.]+\./,'')??'':r.tool.description??'',r.endpoint)}))]};
+  const active=await activeRelease();
+  const identityTool=runtimeIdentityTool();
+  if(active.surface)return {tools:surfaceListing(active.surface,active.registry,identityTool)};
+  return {tools:[identityTool,...active.registry.map((r:any)=>({...r.tool,description:academyRoutingDescription(r.tool.name,r.endpoint==='dailyrecord'?r.tool.description?.replace(/ ?DailyRecord owner-admitted dates: [^.]+\./,'')??'':r.tool.description??'',r.endpoint)}))]};
  }catch(error){
   const failure=publicReadFailure(error,'release_discovery_unavailable');
   const result=Error(failure.code);
@@ -289,8 +552,7 @@ server.setRequestHandler('tools/list',async()=>{
   throw result;
  }
 });
-// Recording mode (specs/academy-mcp/eval-replay.md R1 to R4, R9): only with ACADEMY_MCP_RECORD_DIR set. Its checks run
-// before call(), so a refused call sends no request and writes no record; the answer of a recorded call is call()'s own.
+
 const recordDir=process.env.ACADEMY_MCP_RECORD_DIR;
 async function recordedCall(req:any,arrivedAt:number){
  if(!recordDirQualified(recordDir))return recordRefusal('replay_record_dir_refused');
@@ -307,7 +569,14 @@ async function recordedCall(req:any,arrivedAt:number){
 }
 server.setRequestHandler('tools/call',async req=>{
  const arrivedAt=Date.now();
- const pending=tail.then(()=>recordDir===undefined?call(req.params):recordedCall(req.params,arrivedAt));
+ const pending=tail.then(()=>{
+  if(closing){
+   const failure=publicReadFailure(Error('bridge_closing'),'upstream_failure_reconcile_dispatch');
+   const data={status:'blocked',code:failure.code,failure,automaticRetryAllowed:false,academyWrites:0,parentSends:0};
+   return {isError:true,content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};
+  }
+  return recordDir===undefined?call(req.params):recordedCall(req.params,arrivedAt);
+ });
  tail=pending.catch(()=>{});return pending;
 });
 installStdioDiagnostics(server);
