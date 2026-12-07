@@ -143,18 +143,24 @@ export function pdfProducer(bytes:Buffer):string|null{
 export const PC_PDF_PRODUCER='Haru Free PDF Library';
 
 // Shared readable PowerShell 5.1 helpers (sent over stdin to PS_BOOTSTRAP; never contains __ACADEMY_SCRIPT_END__).
+// All function names use an `Aca*` prefix so none collide with Windows PowerShell built-in aliases (such as `h` -> Get-History).
+// Deletion opens the target exclusively (GENERIC_READ|DELETE, FileShare.None), verifies processes and in-handle SHA-256,
+// and marks FileDispositionInfo only on that verified handle (zero TOCTOU between hash verification and delete-on-close).
 export const PS_COMMON_HELPERS=[
   "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';",
   "$ex=@('StudyQReport','AcadReport','StudyQPdfManager','ETestMaker','PDFMerge');",
   "$lk=Join-Path $HOME 'AppData\\Roaming\\otwoline\\studyq\\.academy-render.lock';",
   "$e9=[Text.Encoding]::GetEncoding(949);$e8=[Text.Encoding]::UTF8;",
-  "function W($s){[Console]::Out.WriteLine($s);[Console]::Out.Flush()}",
-  "function G{Get-Process -Name $ex -ErrorAction SilentlyContinue}",
-  "function H($p){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()}",
-  "function M($p){if([IO.File]::Exists($p)){$q=Get-Item -LiteralPath $p;@{exists=$true;size=$q.Length;mtime=$q.LastWriteTimeUtc.Ticks;sha256=(H $p)}}else{@{exists=$false;size=0;mtime=0;sha256=''}}}",
-  "function S($tag,$bytes){$o=0;while($o -lt $bytes.Length){$n=[Math]::Min(49152,$bytes.Length-$o);W ($tag+'_CHUNK__:'+[Convert]::ToBase64String($bytes,$o,$n));$o+=$n};W ($tag+'__:ok')}",
-  "function D($p,$sh){if(-not $p -or -not [IO.File]::Exists($p)){return $true};if((G)){return $false};if($sh -ne '' -and (H $p) -ne $sh){return $false};try{$fs=[IO.FileStream]::new($p,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None,4096,[IO.FileOptions]::DeleteOnClose);$fs.Close();$true}catch{$false}}",
-  "function ReadPayload{$pl=[Console]::In.ReadLine();if($pl -eq $null -or [Console]::In.ReadLine() -ne '__ACADEMY_PAYLOAD_END__'){exit 2};$po=$pl|ConvertFrom-Json;$raw=[Convert]::FromBase64String([string]$po.b64);if($raw.Length -gt 4194304){exit 2};$null=($e9.GetString($raw)|ConvertFrom-Json);return ,$raw}",
+  "$acaFsCs='using System;using System.Runtime.InteropServices;using Microsoft.Win32.SafeHandles;public static class AcaFs{[StructLayout(LayoutKind.Sequential)]public struct DISP{public byte DeleteFile;}[DllImport(\"kernel32.dll\",CharSet=CharSet.Unicode,SetLastError=true)]static extern SafeFileHandle CreateFileW(string n,uint a,uint s,IntPtr sa,uint cd,uint f,IntPtr t);[DllImport(\"kernel32.dll\",SetLastError=true)]static extern bool SetFileInformationByHandle(SafeFileHandle h,int c,ref DISP d,uint sz);public static SafeFileHandle OpenEx(string p){return CreateFileW(p,0x80010000u,0u,IntPtr.Zero,3u,0x00200080u,IntPtr.Zero);}public static bool MarkDelete(SafeFileHandle h){DISP d=new DISP();d.DeleteFile=1;return SetFileInformationByHandle(h,4,ref d,1u);}}';",
+  "function AcaOut($s){[Console]::Out.WriteLine($s);[Console]::Out.Flush()}",
+  "function AcaProc{Get-Process -Name $ex -ErrorAction SilentlyContinue}",
+  "function AcaHashBytes($bytes){$s=[Security.Cryptography.SHA256]::Create();try{[BitConverter]::ToString($s.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$s.Dispose()}}",
+  "function AcaHash($p){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()}",
+  "function AcaReadMeta($p){if(-not [IO.File]::Exists($p)){return @{exists=$false;size=0;mtime=0;sha256='';bytes=$null}};$q=Get-Item -LiteralPath $p;$b=[IO.File]::ReadAllBytes($p);@{exists=$true;size=$b.Length;mtime=$q.LastWriteTimeUtc.Ticks;sha256=(AcaHashBytes $b);bytes=$b}}",
+  "function AcaMeta($p){$x=AcaReadMeta $p;@{exists=$x.exists;size=$x.size;mtime=$x.mtime;sha256=$x.sha256}}",
+  "function AcaStream($tag,$bytes){$o=0;while($o -lt $bytes.Length){$n=[Math]::Min(49152,$bytes.Length-$o);AcaOut ($tag+'_CHUNK__:'+[Convert]::ToBase64String($bytes,$o,$n));$o+=$n};AcaOut ($tag+'__:ok')}",
+  "function AcaDel($p,$sh){if(-not $p -or -not [IO.File]::Exists($p)){return 'ok'};if(-not $sh -or $sh.Length -ne 64){return 'interference'};if((AcaProc)){return 'interference'};try{if(([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) -ne 0){return 'interference'}}catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{return 'ok'}catch{return 'failed'};if(-not ('AcaFs' -as [type])){Add-Type -TypeDefinition $acaFsCs};$h=[AcaFs]::OpenEx($p);if($h.IsInvalid){$e=[Runtime.InteropServices.Marshal]::GetLastWin32Error();if($e -eq 2 -or $e -eq 3){return 'ok'};return 'failed'};$fs=$null;try{$fs=[IO.FileStream]::new($h,[IO.FileAccess]::Read,4096,$false);if((AcaProc)){return 'interference'};$sha=[Security.Cryptography.SHA256]::Create();try{$got=[BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()};if($got -ne $sh){return 'interference'};if((AcaProc)){return 'interference'};if([AcaFs]::MarkDelete($h)){return 'ok'}else{return 'failed'}}catch{return 'failed'}finally{if($fs){$fs.Dispose()}elseif($h){$h.Dispose()}}}",
+  "function AcaReadPayload{$pl=[Console]::In.ReadLine();if($pl -eq $null -or [Console]::In.ReadLine() -ne '__ACADEMY_PAYLOAD_END__'){exit 2};$po=$pl|ConvertFrom-Json;$raw=[Convert]::FromBase64String([string]$po.b64);if($raw.Length -gt 4194304){exit 2};$null=($e9.GetString($raw)|ConvertFrom-Json);return ,$raw}",
 ].join('\n');
 
 export function psStopProofLock(stopProofMs:number,busyExit=4){
@@ -164,8 +170,8 @@ export function psStopProofLock(stopProofMs:number,busyExit=4){
     "$sw=[Diagnostics.Stopwatch]::StartNew();$lf=$null;",
     "while($true){",
     "  if(-not $lf){try{$lf=[IO.File]::Open($lk,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}catch{}}",
-    "  if($lf -and -not (G)){break}",
-    `  if($sw.ElapsedMilliseconds -ge ${ms}){if($lf){$lf.Close()};W '${BUSY_WORD}';exit ${busyExit}}`,
+    "  if($lf -and -not (AcaProc)){break}",
+    `  if($sw.ElapsedMilliseconds -ge ${ms}){if($lf){$lf.Close()};AcaOut '${BUSY_WORD}';exit ${busyExit}}`,
     "  Start-Sleep -Milliseconds 100",
     "}",
   ].join('\n');
@@ -177,8 +183,10 @@ export function psStopProofOnly(stopProofMs=5000){
     +"$ex=@('StudyQReport','AcadReport','StudyQPdfManager','ETestMaker','PDFMerge');"
     +"$lk=Join-Path $HOME 'AppData\\Roaming\\otwoline\\studyq\\.academy-render.lock';"
     +"$sw=[Diagnostics.Stopwatch]::StartNew();$lf=$null;"
-    +"try{while($true){if(-not $lf){try{$lf=[IO.File]::Open($lk,'OpenOrCreate','ReadWrite','None')}catch{}};"
-    +"if($lf -and -not(Get-Process -Name $ex -ErrorAction SilentlyContinue)){break};"
+    +"try{while($true){$held=$false;"
+    +"if([IO.File]::Exists($lk)){try{$lf=[IO.File]::Open($lk,'Open','Read','None')}catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{}catch{$held=$true}};"
+    +"if(-not $held -and -not(Get-Process -Name $ex -ErrorAction SilentlyContinue)){break};"
+    +"if($lf){try{$lf.Close()}catch{};$lf=$null};"
     +"if($sw.ElapsedMilliseconds -ge "+ms+"){exit 4};Start-Sleep -Milliseconds 100};"
     +"[Console]::Out.WriteLine('__ACADEMY_STOP_PROOF__:ok');[Console]::Out.Flush();exit 0}"
     +"finally{if($lf){try{$lf.Close()}catch{}}}";
@@ -192,36 +200,36 @@ export const pcScripts={
     return [
       PS_COMMON_HELPERS,
       `$d=Join-Path $env:USERPROFILE '${PS_REMOTE_DIR}';$r=Join-Path $d 'report_result.info';$i=Join-Path $d 'report.info';$ed='${exeDir}';`,
-      "$raw=ReadPayload;",
+      "$raw=AcaReadPayload;$ish=AcaHashBytes $raw;",
       "$rh=$null;$lf=$null;",
       "try{",
       psStopProofLock(stopProofMs),
       "[IO.Directory]::CreateDirectory($d)|Out-Null;",
       "$bp=@(Get-ChildItem -LiteralPath $d -File|Where-Object{$_.Name -like '*.pdf'}|ForEach-Object{$_.Name});",
-      "$bm=M $r;$bj=$e8.GetBytes((@{pdfs=$bp;result=$bm}|ConvertTo-Json -Compress -Depth 4));S '__ACADEMY_BEFORE' $bj;",
-      "[IO.File]::WriteAllBytes($i,$raw);$ish=H $i;$rh=[IO.File]::Open($i,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]'Read,Delete');",
-      "W '__ACADEMY_SENT__';",
+      "$bm=AcaMeta $r;$bj=$e8.GetBytes((@{pdfs=$bp;result=$bm}|ConvertTo-Json -Compress -Depth 4));AcaStream '__ACADEMY_BEFORE' $bj;",
+      "[IO.File]::WriteAllBytes($i,$raw);$rh=[IO.File]::Open($i,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]'Read,Delete');",
+      "AcaOut '__ACADEMY_SENT__';",
       `$p=Start-Process -FilePath ($ed+'\\StudyQReport.exe') -WorkingDirectory $ed -PassThru;$to=-not $p.WaitForExit(${wait});`,
-      `if($to){Stop-Process -Id $p.Id -Force;W '${EXE_TIMEOUT_WORD}';if(${delay} -gt 0){Start-Sleep -Milliseconds ${delay}}}`,
-      `if((G) -or ([IO.File]::Exists($i) -and (H $i) -ne $ish)){W '${BUSY_WORD}';W '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
-      "$rm=M $r;$rb=$null;$rNew=$false;",
-      "if($rm.exists -and -not($bm.exists -and $rm.size -eq $bm.size -and $rm.mtime -eq $bm.mtime -and $rm.sha256 -eq $bm.sha256)){$rNew=$true;$rb=[IO.File]::ReadAllBytes($r);S '__ACADEMY_RESULT' $rb}else{W '__ACADEMY_RESULT__:-'}",
+      `if($to){Stop-Process -Id $p.Id -Force;AcaOut '${EXE_TIMEOUT_WORD}';if(${delay} -gt 0){Start-Sleep -Milliseconds ${delay}}}`,
+      `if((AcaProc) -or ([IO.File]::Exists($i) -and (AcaHash $i) -ne $ish)){AcaOut '${BUSY_WORD}';AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
+      "$rm=AcaReadMeta $r;$rb=$null;$rNew=$false;",
+      "if($rm.exists -and -not($bm.exists -and $rm.size -eq $bm.size -and $rm.mtime -eq $bm.mtime -and $rm.sha256 -eq $bm.sha256)){$rNew=$true;$rb=$rm.bytes;AcaStream '__ACADEMY_RESULT' $rb}else{AcaOut '__ACADEMY_RESULT__:-'}",
       "$rj=$null;if($rb){try{$rj=$e9.GetString($rb)|ConvertFrom-Json}catch{}}",
       "$np=$null;if($rj -and $rj.pdf_list -ne $null -and @($rj.pdf_list).Count -eq 1){$c=@($rj.pdf_list)[0].pdf_file;if($c -is [string] -and $c -cmatch '^[0-9]{17}\\.pdf$' -and ($bp -notcontains $c)){$np=$c}}",
-      "$okPdf=$false;$pf=$null;if(-not $to -and $np -and $rj.result -eq 'ok' -and @($rj.pdf_list)[0].pdf_type -eq 'report' -and (@($rj.pdf_list)[0].page_cnt -is [int] -or @($rj.pdf_list)[0].page_cnt -is [long]) -and @($rj.pdf_list)[0].page_cnt -ge 1){$pf=Join-Path $d $np;if([IO.File]::Exists($pf)){if((Get-Item -LiteralPath $pf).Length -le 67108864){$okPdf=$true}else{W '__ACADEMY_SIZE_EXCEEDED__'}}}",
+      "$okPdf=$false;$pf=$null;if(-not $to -and $np -and $rj.result -eq 'ok' -and @($rj.pdf_list)[0].pdf_type -eq 'report' -and (@($rj.pdf_list)[0].page_cnt -is [int] -or @($rj.pdf_list)[0].page_cnt -is [long]) -and @($rj.pdf_list)[0].page_cnt -ge 1){$pf=Join-Path $d $np;if([IO.File]::Exists($pf)){if((Get-Item -LiteralPath $pf).Length -le 67108864){$okPdf=$true}else{AcaOut '__ACADEMY_SIZE_EXCEEDED__'}}}",
       "$psh='';",
       "if($okPdf){",
       "  $sha=[Security.Cryptography.SHA256]::Create();$buf=New-Object byte[] 49152;$fs=[IO.File]::Open($pf,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);",
-      "  try{while(($n=$fs.Read($buf,0,49152)) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);W ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}",
-      "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();",
-      "  W ('__ACADEMY_END__:'+$psh);",
+      "  try{while(($n=$fs.Read($buf,0,49152)) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);AcaOut ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}",
+      "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();$sha.Dispose();",
+      "  AcaOut ('__ACADEMY_END__:'+$psh);",
       "  $ack=[Console]::In.ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
-      "  if((G) -or ([IO.File]::Exists($i) -and (H $i) -ne $ish) -or ($rNew -and [IO.File]::Exists($r) -and (H $r) -ne $rm.sha256) -or ([IO.File]::Exists($pf) -and (H $pf) -ne $psh)){W '__ACADEMY_CLEANUP__:uncertain';exit 5}",
+      "  if((AcaProc) -or ([IO.File]::Exists($i) -and (AcaHash $i) -ne $ish) -or ($rNew -and [IO.File]::Exists($r) -and (AcaHash $r) -ne $rm.sha256) -or ([IO.File]::Exists($pf) -and (AcaHash $pf) -ne $psh)){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}",
       "}",
       "if($rh){$rh.Close();$rh=$null}",
-      "if($np){$pf=Join-Path $d $np;if(-not $psh -and [IO.File]::Exists($pf)){$psh=H $pf};$c1=(D $pf $psh) -and ($(if($rNew){D $r $rm.sha256}else{$true})) -and (D $i $ish);W ('__ACADEMY_CLEANUP__:'+$(if($c1){'done'}else{'incomplete'}))}",
-      "elseif($to){W '__ACADEMY_CLEANUP__:incomplete'}",
-      "else{$c1=D $i $ish;W ('__ACADEMY_CLEANUP__:'+$(if($c1){'incomplete'}else{'uncertain'}))}",
+      "if($np){$pf=Join-Path $d $np;if(-not $psh -and [IO.File]::Exists($pf)){$psh=AcaHash $pf};$st1=AcaDel $pf $psh;if($st1 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};$st2=if($rNew){AcaDel $r $rm.sha256}else{'ok'};if($st2 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};$st3=AcaDel $i $ish;if($st3 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};AcaOut ('__ACADEMY_CLEANUP__:'+$(if($st1 -eq 'ok' -and $st2 -eq 'ok' -and $st3 -eq 'ok'){'done'}else{'incomplete'}))}",
+      "elseif($to){AcaOut '__ACADEMY_CLEANUP__:incomplete'}",
+      "else{$st3=AcaDel $i $ish;AcaOut ('__ACADEMY_CLEANUP__:'+$(if($st3 -eq 'ok'){'incomplete'}else{'uncertain'}));if($st3 -eq 'interference'){exit 5}}",
       `exit $(if($to){${EXE_TIMEOUT_EXIT}}else{0})`,
       "}finally{if($rh){try{$rh.Close()}catch{}};if($lf){try{$lf.Close()}catch{}}}",
     ].join('\n');

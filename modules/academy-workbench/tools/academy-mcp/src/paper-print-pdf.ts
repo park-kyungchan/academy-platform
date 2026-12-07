@@ -171,13 +171,19 @@ export class PaperPrintPdfService {
       const pdfs:PrintedPdf[]=[];let cleanup:PcCleanup='done';
       const itemDeadlineMs=executor.deadlineMs??300000;
       for(const [n,item] of items.entries()){
-        try{
-          const printed=useUnlocked&&executor.printUnlocked
-            ?await executor.printUnlocked({item,fromExamList:options.fromExamList,principal:options.principal,outputPath:paths[n]!},Date.now()+itemDeadlineMs)
-            :await executor.print({item,fromExamList:options.fromExamList,principal:options.principal,outputPath:paths[n]!});
-          const entry:PrintedPdf={paperType:printed.paperType,pageCount:printed.pageCount,outputPath:printed.outputPath,sha256:printed.sha256};
+        let reported=false;
+        const reportPdf=(entry:PrintedPdf)=>{
+          if(reported)return;
+          reported=true;
           pdfs.push(entry);
           options.onPdfComplete?.(entry);
+        };
+        try{
+          const printInput={item,fromExamList:options.fromExamList,principal:options.principal,outputPath:paths[n]!,onPdfLinked:reportPdf};
+          const printed=useUnlocked&&executor.printUnlocked
+            ?await executor.printUnlocked(printInput,Date.now()+itemDeadlineMs)
+            :await executor.print(printInput);
+          reportPdf({paperType:printed.paperType,pageCount:printed.pageCount,outputPath:printed.outputPath,sha256:printed.sha256});
           cleanup=worstPcCleanup(cleanup,printed.pcCleanup);
         }catch(error){
           const failure=failureOf(error);

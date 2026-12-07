@@ -203,8 +203,7 @@ const upstreamTimeoutMs=(value=>value!==undefined&&/^[1-9][0-9]{3,5}$/.test(valu
 const PC_EXECUTOR_TOOLS:ReadonlySet<string>=new Set(['academy_book_report_get','academy_official_report_get','academy_paper_print_pdf_get','academy_clinic_paper_save']);
 const pcExecutorTimeoutMs=600000;
 const upstreamCallTimeoutMs=(name:string)=>PC_EXECUTOR_TOOLS.has(name)?Math.max(upstreamTimeoutMs,pcExecutorTimeoutMs):upstreamTimeoutMs;
-const stage2TimeoutOverrideMs=(v=>v!==undefined&&/^[1-9][0-9]{2,6}$/.test(v)?Number(v):null)(process.env.ACADEMY_MCP_PC_RENDER_TIMEOUT_MS);
-const stage2TimeoutForItems=(itemCount:number)=>stage2TimeoutOverrideMs??Math.max(600_000,Math.max(1,itemCount)*330_000+30_000);
+const stage2TimeoutForItems=(itemCount:number)=>Math.max(600_000,Math.max(1,itemCount)*330_000+30_000);
 
 class BoundedClient extends Client {
  override callTool(params:Parameters<Client['callTool']>[0],options?:Parameters<Client['callTool']>[1]){return super.callTool(params,{timeout:upstreamCallTimeoutMs(params.name),...options});}

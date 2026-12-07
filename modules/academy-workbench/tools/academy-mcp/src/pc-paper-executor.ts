@@ -65,7 +65,8 @@ export function pdfInfoText(item:Record<string,unknown>,principal:PrintPrincipal
   return '{"app_ver":"8.6","cmd":"Print","pid":"'+pid+'","print_list":['+JSON.stringify(item)+'],"sk":'+principal.schoolKey+',"uk":'+principal.teacherKey+'}';
 }
 
-export interface PcPrintInput {item:Record<string,unknown>;fromExamList:boolean;principal:PrintPrincipal;outputPath:string}
+export interface PcLinkedPdf {paperType:string;pageCount:number;outputPath:string;sha256:string}
+export interface PcPrintInput {item:Record<string,unknown>;fromExamList:boolean;principal:PrintPrincipal;outputPath:string;onPdfLinked?:(pdf:PcLinkedPdf)=>void}
 export interface PcPrinted {status:'rendered';paperType:string;pageCount:number;sha256:string;outputPath:string;pcCleanup:PcCleanup}
 export interface PcPaperExecutor {
   print(input:PcPrintInput):Promise<PcPrinted>;
@@ -78,10 +79,10 @@ export interface PcPaperExecutor {
 const programFolder=(folder:string)=>{if(!PC_EXE_DIR.test(folder))throw new PcExecutorError('pc_executor_failed');return folder;};
 
 // Paper Inv#1 (fed over stdin to PS_BOOTSTRAP) & Inv#2 (READ-ONLY stop-proof):
-// WIN_LOCK (.academy-render.lock) + 5-exe stop-proof, __ACADEMY_EARLY_BEFORE__ pre-manager (pdf.info),
-// FileShare::Read on pdf.info, StudyQPdfManager tree-kill, __ACADEMY_BEFORE__ post-manager (0 pre-run deletes),
-// ETestMaker, __ACADEMY_RESULT__ (rejects unchanged pre-run stale), 48 KiB PDF chunks + post-__ACADEMY_END__ ACK,
-// ownership-bound FileShare::None/DeleteOnClose cleanup (R13/MJ-9).
+// WIN_LOCK (.academy-render.lock) + 5-exe stop-proof, __ACADEMY_EARLY_BEFORE__ pre-manager (pdf.info + examset.info),
+// FileShare::Read on pdf.info, StudyQPdfManager tree-kill (deletes examset.info on failure only if newly written),
+// __ACADEMY_BEFORE__ post-manager (0 pre-run deletes), ETestMaker, __ACADEMY_RESULT__ (rejects unchanged pre-run stale),
+// 48 KiB PDF chunks + post-__ACADEMY_END__ ACK, exclusive-handle SHA-256 + FileDispositionInfo cleanup (R13/MJ-9).
 export const pcPaperScripts={
   bootstrap:()=>PS_BOOTSTRAP,
   print:(rootDir:string,exeWaitMs=EXE_WAIT_MS_DEFAULT,afterTimeoutMs=5000,stopProofMs=5000)=>{
@@ -92,46 +93,46 @@ export const pcPaperScripts={
       PS_COMMON_HELPERS,
       `$d=Join-Path $env:USERPROFILE '${PS_STUDYQ_DIR}';$x=Join-Path $d 'examset';$i=Join-Path $d 'pdf.info';$e=Join-Path $x 'examset.info';$r=Join-Path $x 'examset_result.info';`,
       `$sd='${sd}';$id='${id}';`,
-      "$raw=ReadPayload;",
+      "$raw=AcaReadPayload;$ish=AcaHashBytes $raw;",
       "$rh=$null;$lf=$null;",
       "try{",
       psStopProofLock(stopProofMs),
       "[IO.Directory]::CreateDirectory($x)|Out-Null;",
-      "$eb=$e8.GetBytes((@{pdfInfo=(M $i)}|ConvertTo-Json -Compress -Depth 4));S '__ACADEMY_EARLY_BEFORE' $eb;",
-      "[IO.File]::WriteAllBytes($i,$raw);$ish=H $i;$rh=[IO.File]::Open($i,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);",
-      "W '__ACADEMY_SENT__';",
+      "$em0=AcaMeta $e;$eb=$e8.GetBytes((@{pdfInfo=(AcaMeta $i);examsetInfo=$em0}|ConvertTo-Json -Compress -Depth 4));AcaStream '__ACADEMY_EARLY_BEFORE' $eb;",
+      "[IO.File]::WriteAllBytes($i,$raw);$rh=[IO.File]::Open($i,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);",
+      "AcaOut '__ACADEMY_SENT__';",
       "$s=(Get-Date).ToUniversalTime();$p=Start-Process -FilePath ($sd+'\\StudyQPdfManager.exe') -WorkingDirectory $sd -PassThru;",
       `$w=[Diagnostics.Stopwatch]::StartNew();$ok=$false;`,
       `while($w.ElapsedMilliseconds -lt ${wait}){if([IO.File]::Exists($e) -and (Get-Item -LiteralPath $e).LastWriteTimeUtc -gt $s){try{$h=[IO.File]::Open($e,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None);$h.Close();$ok=$true;break}catch{}};if($p.HasExited){break};Start-Sleep -Milliseconds 100}`,
       "Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id)|ForEach-Object{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue;Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue};",
       "if(-not $p.HasExited){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue}",
-      `if((G) -or -not [IO.File]::Exists($i) -or (H $i) -ne $ish){W '${BUSY_WORD}';W '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
-      `if(-not $ok){$esh=if([IO.File]::Exists($e)){H $e}else{''};if($rh){$rh.Close();$rh=$null};$c1=(D $e $esh) -and (D $i $ish);W ('__ACADEMY_CLEANUP__:'+$(if($c1){'done'}else{'incomplete'}));if($w.ElapsedMilliseconds -ge ${wait}){W '${EXE_TIMEOUT_WORD}';exit ${EXE_TIMEOUT_EXIT}};exit ${MANAGER_FAILED_EXIT}}`,
-      "$esh=H $e;",
+      `if((AcaProc) -or -not [IO.File]::Exists($i) -or (AcaHash $i) -ne $ish){AcaOut '${BUSY_WORD}';AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
+      `if(-not $ok){$em1=AcaMeta $e;$eNew=$em1.exists -and ($em1.mtime -ge $s.Ticks) -and -not($em0.exists -and $em1.size -eq $em0.size -and $em1.mtime -eq $em0.mtime -and $em1.sha256 -eq $em0.sha256);if($rh){$rh.Close();$rh=$null};$st1=if($eNew){AcaDel $e $em1.sha256}else{'ok'};if($st1 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};$st2=AcaDel $i $ish;if($st2 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};AcaOut ('__ACADEMY_CLEANUP__:'+$(if($st1 -eq 'ok' -and $st2 -eq 'ok'){'done'}else{'incomplete'}));if($w.ElapsedMilliseconds -ge ${wait}){AcaOut '${EXE_TIMEOUT_WORD}';exit ${EXE_TIMEOUT_EXIT}};exit ${MANAGER_FAILED_EXIT}}`,
+      "$esh=AcaHash $e;",
       "$bp=@(Get-ChildItem -LiteralPath $x -File|Where-Object{$_.Name -like '*.pdf'}|ForEach-Object{$_.Name});",
-      "$bm=M $r;$bj=$e8.GetBytes((@{pdfs=$bp;result=$bm}|ConvertTo-Json -Compress -Depth 4));S '__ACADEMY_BEFORE' $bj;",
+      "$bm=AcaMeta $r;$bj=$e8.GetBytes((@{pdfs=$bp;result=$bm}|ConvertTo-Json -Compress -Depth 4));AcaStream '__ACADEMY_BEFORE' $bj;",
       `$p=Start-Process -FilePath ($id+'\\ETestMaker.exe') -WorkingDirectory $id -PassThru;$to=-not $p.WaitForExit(${wait});`,
-      `if($to){Stop-Process -Id $p.Id -Force;W '${EXE_TIMEOUT_WORD}';if(${delay} -gt 0){Start-Sleep -Milliseconds ${delay}}}`,
-      `if((G) -or -not [IO.File]::Exists($i) -or (H $i) -ne $ish -or -not [IO.File]::Exists($e) -or (H $e) -ne $esh){W '${BUSY_WORD}';W '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
-      "$rm=M $r;$rb=$null;$rNew=$false;",
-      "if($rm.exists -and -not($bm.exists -and $rm.size -eq $bm.size -and $rm.mtime -eq $bm.mtime -and $rm.sha256 -eq $bm.sha256)){$rNew=$true;$rb=[IO.File]::ReadAllBytes($r);S '__ACADEMY_RESULT' $rb}else{W '__ACADEMY_RESULT__:-'}",
+      `if($to){Stop-Process -Id $p.Id -Force;AcaOut '${EXE_TIMEOUT_WORD}';if(${delay} -gt 0){Start-Sleep -Milliseconds ${delay}}}`,
+      `if((AcaProc) -or -not [IO.File]::Exists($i) -or (AcaHash $i) -ne $ish -or -not [IO.File]::Exists($e) -or (AcaHash $e) -ne $esh){AcaOut '${BUSY_WORD}';AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
+      "$rm=AcaReadMeta $r;$rb=$null;$rNew=$false;",
+      "if($rm.exists -and -not($bm.exists -and $rm.size -eq $bm.size -and $rm.mtime -eq $bm.mtime -and $rm.sha256 -eq $bm.sha256)){$rNew=$true;$rb=$rm.bytes;AcaStream '__ACADEMY_RESULT' $rb}else{AcaOut '__ACADEMY_RESULT__:-'}",
       "$rj=$null;if($rb){try{$rj=$e9.GetString($rb)|ConvertFrom-Json}catch{}}",
       "$q=@();$unid=$false;if($rj -and $rj.pdf_list -ne $null -and ($rj.pdf_list -is [Array] -or $rj.pdf_list -is [PSCustomObject])){foreach($it in @($rj.pdf_list)){$c=$null;if($it -is [PSCustomObject]){$c=$it.pdf_file};if($c -is [string] -and $c -cmatch '^[0-9]{17}\\.pdf$' -and ($bp -notcontains $c)){if($q -notcontains $c){$q+=$c}}else{$unid=$true}}}",
       "$np=if($q.Count -eq 1 -and -not $unid -and @($rj.pdf_list).Count -eq 1){$q[0]}else{$null};",
-      "$okPdf=$false;$pf=$null;if(-not $to -and $np -and $rj.result -eq 'ok' -and (@($rj.pdf_list)[0].page_cnt -is [int] -or @($rj.pdf_list)[0].page_cnt -is [long]) -and @($rj.pdf_list)[0].page_cnt -ge 1){$pf=Join-Path $x $np;if([IO.File]::Exists($pf)){if((Get-Item -LiteralPath $pf).Length -le 67108864){$okPdf=$true}else{W '__ACADEMY_SIZE_EXCEEDED__'}}}",
+      "$okPdf=$false;$pf=$null;if(-not $to -and $np -and $rj.result -eq 'ok' -and (@($rj.pdf_list)[0].page_cnt -is [int] -or @($rj.pdf_list)[0].page_cnt -is [long]) -and @($rj.pdf_list)[0].page_cnt -ge 1){$pf=Join-Path $x $np;if([IO.File]::Exists($pf)){if((Get-Item -LiteralPath $pf).Length -le 67108864){$okPdf=$true}else{AcaOut '__ACADEMY_SIZE_EXCEEDED__'}}}",
       "$psh='';",
       "if($okPdf){",
       "  $sha=[Security.Cryptography.SHA256]::Create();$buf=New-Object byte[] 49152;$fs=[IO.File]::Open($pf,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);",
-      "  try{while(($n=$fs.Read($buf,0,49152)) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);W ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}",
-      "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();",
-      "  W ('__ACADEMY_END__:'+$psh);",
+      "  try{while(($n=$fs.Read($buf,0,49152)) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);AcaOut ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}",
+      "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();$sha.Dispose();",
+      "  AcaOut ('__ACADEMY_END__:'+$psh);",
       "  $ack=[Console]::In.ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
-      "  if((G) -or -not [IO.File]::Exists($i) -or (H $i) -ne $ish -or -not [IO.File]::Exists($e) -or (H $e) -ne $esh -or ($rNew -and [IO.File]::Exists($r) -and (H $r) -ne $rm.sha256) -or ([IO.File]::Exists($pf) -and (H $pf) -ne $psh)){W '__ACADEMY_CLEANUP__:uncertain';exit 5}",
+      "  if((AcaProc) -or -not [IO.File]::Exists($i) -or (AcaHash $i) -ne $ish -or -not [IO.File]::Exists($e) -or (AcaHash $e) -ne $esh -or ($rNew -and [IO.File]::Exists($r) -and (AcaHash $r) -ne $rm.sha256) -or ([IO.File]::Exists($pf) -and (AcaHash $pf) -ne $psh)){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}",
       "}",
       "if($rh){$rh.Close();$rh=$null}",
-      "$c1=$true;foreach($nm in $q){$fp=Join-Path $x $nm;$fsh=if($fp -eq $pf -and $psh){$psh}elseif([IO.File]::Exists($fp)){H $fp}else{''};if(-not (D $fp $fsh)){$c1=$false}}",
-      "if($rNew -and -not (D $r $rm.sha256)){$c1=$false};if(-not (D $e $esh)){$c1=$false};if(-not (D $i $ish)){$c1=$false};",
-      "W ('__ACADEMY_CLEANUP__:'+$(if($c1 -and -not $unid){'done'}else{'incomplete'}));",
+      "$c1=$true;foreach($nm in $q){$fp=Join-Path $x $nm;$fsh=if($fp -eq $pf -and $psh){$psh}elseif([IO.File]::Exists($fp)){AcaHash $fp}else{''};$st=AcaDel $fp $fsh;if($st -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};if($st -ne 'ok'){$c1=$false}}",
+      "if($rNew){$st=AcaDel $r $rm.sha256;if($st -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};if($st -ne 'ok'){$c1=$false}};$st=AcaDel $e $esh;if($st -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};if($st -ne 'ok'){$c1=$false};$st=AcaDel $i $ish;if($st -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};if($st -ne 'ok'){$c1=$false};",
+      "AcaOut ('__ACADEMY_CLEANUP__:'+$(if($c1 -and -not $unid){'done'}else{'incomplete'}));",
       `exit $(if($to){${EXE_TIMEOUT_EXIT}}else{0})`,
       "}finally{if($rh){try{$rh.Close()}catch{}};if($lf){try{$lf.Close()}catch{}}}",
     ].join('\n');
@@ -281,9 +282,19 @@ export function pcPaperExecutor(config:PcExecutorConfig,options:PcExecutorOption
           }
           if(line.startsWith('__ACADEMY_END__:')){
             const expectedSha=line.slice('__ACADEMY_END__:'.length).trim();
+            const entry=(st.resultObj?.pdf_list as Record<string,unknown>[])?.[0];
+            const pages=typeof entry?.page_cnt==='number'?entry.page_cnt:0;
+            if(!Number.isInteger(pages)||pages<1){
+              st.pdfCommitError={code:'pc_output_invalid',detailCode:'pc_page_count_invalid'};
+              controls.write('__ACADEMY_ACK_CLEANUP__\n');
+              controls.end();
+              return;
+            }
             const committed=sink.commit(expectedSha);
             if(committed.ok){
               pdfCommittedSha=committed.sha256;
+              const paperType=(typeof item.paper_type==='string'?item.paper_type:typeof entry?.pdf_type==='string'?entry.pdf_type:'').slice(0,32);
+              input.onPdfLinked?.({paperType,pageCount:pages,outputPath:input.outputPath,sha256:committed.sha256});
               controls.write('__ACADEMY_ACK_COMMIT__\n');
               controls.end();
             }else{

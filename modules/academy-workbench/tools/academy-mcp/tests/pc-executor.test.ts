@@ -368,13 +368,14 @@ describe('streaming ssh -T argv, bootstrap and limits',()=>{
     // Bootstrap + Inv#2 assembled SSH commands stay well within 7,500 chars (< cmd.exe 8,191).
     expect(assembledSshCommandLength('/usr/bin/ssh',words,TARGET,pcScripts.bootstrap())).toBeLessThanOrEqual(MAX_SSH_COMMAND_CHARS);
     expect(assembledSshCommandLength('/usr/bin/ssh',words,TARGET,pcScripts.stopProof())).toBeLessThanOrEqual(MAX_SSH_COMMAND_CHARS);
-    // Verify PS script carries WIN_LOCK, 5 exes, FileShare::None, FileShare::Read|Delete, DeleteOnClose, ASCII [0-9]{17}, 49152, ACK markers.
+    // Verify PS script carries WIN_LOCK, 5 exes, FileShare::None, FileShare::Read|Delete, atomic handle-bound delete, ASCII [0-9]{17}, 49152, ACK markers.
     const ps=sshCalls[0].script as string;
     expect(ps).toContain("Join-Path $HOME 'AppData\\Roaming\\otwoline\\studyq\\.academy-render.lock'");
     expect(ps).toContain("'StudyQReport','AcadReport','StudyQPdfManager','ETestMaker','PDFMerge'");
     expect(ps).toContain("FileShare]'Read,Delete'");
     expect(ps).toContain('FileShare]::None');
-    expect(ps).toContain('DeleteOnClose');
+    expect(ps).toContain('SetFileInformationByHandle');
+    expect(ps).not.toContain('DeleteOnClose');
     expect(ps).toContain('[0-9]{17}');
     expect(ps).toContain('49152');
     expect(ps).toContain('__ACADEMY_ACK_COMMIT__');
@@ -431,6 +432,32 @@ describe('streaming ssh -T argv, bootstrap and limits',()=>{
     });
     expect(ran.code).toBe(2);
     expect(await readdir(f.pc)).toEqual([]);
+  });
+
+  test('ps_scripts_avoid_builtin_aliases_use_handle_bound_delete_and_read_only_inv2',()=>{
+    // Built-in Windows PowerShell 5.1 aliases that resolve BEFORE functions (e.g. h -> Get-History, r -> Invoke-History).
+    const psBuiltinAliases=new Set(['h','r','w','g','m','s','d','c','cat','cd','clear','cp','del','diff','dir','echo','gc','gci','gcm','gi','gl','gm','gp','gps','gu','gv','history','icm','iex','ii','kill','ls','man','md','mi','mount','move','mv','ni','nv','ps','pwd','rd','ren','ri','rm','rmdir','rni','rp','rv','sc','select','set','si','sl','sleep','sls','sort','sp','start','sv','tee','type','where','write']);
+    const renderPs=pcScripts.render(EXE_DIR);
+    const fnNames=[...renderPs.matchAll(/\bfunction\s+([A-Za-z0-9_-]+)/g)].map(m=>m[1]!);
+    expect(fnNames.length).toBeGreaterThanOrEqual(7);
+    for(const name of fnNames){
+      expect(psBuiltinAliases.has(name.toLowerCase())).toBe(false);
+    }
+    expect(renderPs).not.toMatch(/\bfunction\s+H\b/);
+    // AcaDel opens handle exclusively (0x80010000u, share 0), hashes the open FileStream, then calls MarkDelete (SetFileInformationByHandle).
+    expect(renderPs).toContain('CreateFileW(p,0x80010000u,0u,');
+    expect(renderPs).toContain('SetFileInformationByHandle');
+    expect(renderPs).toContain('$sha.ComputeHash($fs)');
+    expect(renderPs).toContain('[AcaFs]::MarkDelete($h)');
+    expect(renderPs).not.toContain('DeleteOnClose');
+    // Inv#2 stop-proof is strictly read-only: never uses OpenOrCreate, ReadWrite, CreateDirectory, or Delete.
+    const stopPs=pcScripts.stopProof();
+    expect(stopPs).toContain("[IO.File]::Exists($lk)");
+    expect(stopPs).toContain("[IO.File]::Open($lk,'Open','Read','None')");
+    expect(stopPs).not.toContain('OpenOrCreate');
+    expect(stopPs).not.toContain('ReadWrite');
+    expect(stopPs).not.toContain('CreateDirectory');
+    expect(stopPs).not.toContain('Delete');
   });
 });
 

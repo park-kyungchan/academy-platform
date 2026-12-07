@@ -94,6 +94,13 @@ const finishAck=ack=>{
   if(ack!=='__ACADEMY_ACK_COMMIT__'&&ack!=='__ACADEMY_ACK_CLEANUP__'){
     process.exit(6);
   }
+  if(scenario.dropAfterAck){
+    process.exit(scenario.dropAfterAckCode??255);
+  }
+  if(scenario.hangAfterAck){
+    setTimeout(()=>{},1e8);
+    return;
+  }
   if(scenario.checkToDeleteInterference){
     fs.writeFileSync(pdfInfo,'teacher-overwrite');
     fs.writeFileSync(path.join(ex,'20261201999999999.pdf'),'teacher-pdf');
@@ -126,8 +133,9 @@ const runBody=()=>{
   if(scenario.busy){writeLine('pc-busy');process.exit(4);}
 
   fs.mkdirSync(ex,{recursive:true});
+  const em0=statMeta(setInfo);
   const earlyExtra=scenario.largeEarlyBeforePad?{pad:'e'.repeat(scenario.largeEarlyBeforePad)}:{};
-  emitChunked('__ACADEMY_EARLY_BEFORE',Buffer.from(JSON.stringify({pdfInfo:statMeta(pdfInfo),...earlyExtra}),'utf8'));
+  emitChunked('__ACADEMY_EARLY_BEFORE',Buffer.from(JSON.stringify({pdfInfo:statMeta(pdfInfo),examsetInfo:em0,...earlyExtra}),'utf8'));
 
   fs.writeFileSync(pdfInfo,rawBytes);
   ownedInfoMeta=statMeta(pdfInfo);
@@ -142,6 +150,7 @@ const runBody=()=>{
 
   // StudyQPdfManager.exe
   if(scenario.managerTimeout){
+    // Ownership: only delete examset.info if manager actually produced a new file (pre-existing examset.info survives).
     const ok=ownedUnlink(pdfInfo,ownedInfoMeta);
     writeLine('__ACADEMY_CLEANUP__:'+(ok?'done':'incomplete'));
     writeLine('pc-executor-timeout');
@@ -279,8 +288,8 @@ type Scenario={
   busy?:boolean;managerTimeout?:boolean;managerFail?:boolean;makerTimeout?:boolean;result?:unknown;
   made?:{name:string;content:string}[];pages?:number;hang?:string[];sshFail?:Record<string,{code:number;stderr?:string}>;
   raceOutput?:string;cleanupFail?:boolean;dropAfterSent?:boolean;dropAfterSentCode?:number;dropAfterSentStderr?:string;
-  hangAfterBefore?:boolean;dropMidPdfStream?:boolean;emptySha?:boolean;skipAckWait?:boolean;nativeInterferenceDuringRun?:boolean;
-  checkToDeleteInterference?:boolean;nativePidAtDelete?:boolean;interveningNativePdf?:string;leaveResultUnchanged?:boolean;
+  hangAfterBefore?:boolean;dropMidPdfStream?:boolean;emptySha?:boolean;skipAckWait?:boolean;dropAfterAck?:boolean;dropAfterAckCode?:number;hangAfterAck?:boolean;
+  nativeInterferenceDuringRun?:boolean;checkToDeleteInterference?:boolean;nativePidAtDelete?:boolean;interveningNativePdf?:string;leaveResultUnchanged?:boolean;
   largeEarlyBeforePad?:number;largeBeforePad?:number;largeResultPad?:number;
 };
 
@@ -359,6 +368,10 @@ describe('the paper executor on the PC',()=>{
     expect(ps).toContain('__ACADEMY_EARLY_BEFORE');
     expect(ps).toContain('__ACADEMY_ACK_COMMIT__');
     expect(ps).toContain('__ACADEMY_ACK_CLEANUP__');
+    expect(ps).toContain('$em0=AcaMeta $e');
+    expect(ps).toContain('$eNew=$em1.exists');
+    expect(ps).not.toMatch(/\bfunction\s+H\b/);
+    expect(ps).not.toContain('DeleteOnClose');
     expect(ps).not.toMatch(/Stop-Process -Name|taskkill/i);
     expect(log.find((e:any)=>e.inv==='inv1_ack')?.ack).toBe('__ACADEMY_ACK_COMMIT__');
     expect(existsSync(resolve(f.lockDir,'pc-executor.lock'))).toBe(false);
@@ -399,9 +412,39 @@ describe('the paper executor on the PC',()=>{
     expect(await code(print(f))).toEqual({code:'pc_executor_timeout',pcCleanup:'done'});
     expect((await f.log()).filter((e:any)=>e.inv==='inv1'||e.inv==='inv2').map((e:any)=>e.inv)).toEqual(['inv1']);
     expect(await f.files()).toEqual([]);
+    // Pre-existing examset.info is NOT deleted when StudyQPdfManager fails or times out without producing a new file.
+    const preFail=await fixture({managerFail:true},{'examset/examset.info':'preexisting-teacher-examset'});
+    expect(await code(print(preFail))).toEqual({code:'pc_executor_failed',pcCleanup:'done'});
+    expect(await preFail.files()).toEqual(['examset/examset.info']);
+    expect(await readFile(resolve(preFail.pc,'examset','examset.info'),'utf8')).toBe('preexisting-teacher-examset');
+    const preTimeout=await fixture({managerTimeout:true},{'examset/examset.info':'preexisting-teacher-examset'});
+    expect(await code(print(preTimeout))).toEqual({code:'pc_executor_timeout',pcCleanup:'done'});
+    expect(await preTimeout.files()).toEqual(['examset/examset.info']);
     const g=await fixture({result:{result:'fail'}},{'pdf.info':'earlier','examset/examset.info':'earlier'});
     expect(await code(print(g))).toEqual({code:'pc_output_invalid',pcCleanup:'done'});
     expect(await g.files()).toEqual(sorted('examset/20261128000000001.pdf',...NATIVE_CACHE));
+  });
+
+  test('pc_paper_printList_reports_linked_pdf_via_onPdfComplete_even_on_post_link_drop_or_timeout',async()=>{
+    // Connection drop (exit 255) right after link() and ACK: PDF is on disk, onPdfComplete fired at link(), and result.pdfs reports it!
+    const dropAfter=await fixture({dropAfterAck:true,dropAfterAckCode:255});
+    const svc1=new PaperPrintPdfService(null,dropAfter.executor,dropAfter.out,now);
+    const emitted1:unknown[]=[];
+    const ans1=await svc1.printList([scoreItem()],{fromExamList:false,principal:PRINCIPAL,outputPath:'dropped.pdf',name:'print-score',keyNo:TESTING,onPdfComplete:p=>emitted1.push(p)});
+    expect(ans1).toMatchObject({status:'unavailable',reasonCode:'pc_unreachable',pcCleanup:'uncertain'});
+    expect(emitted1).toHaveLength(1);
+    expect((ans1 as any).pdfs).toEqual(emitted1);
+    expect(existsSync(resolve(dropAfter.out,'dropped.pdf'))).toBe(true);
+
+    // Timeout waiting for cleanup after link() and ACK: PDF is on disk, onPdfComplete fired at link(), and result.pdfs reports it!
+    const hangAfter=await fixture({hangAfterAck:true},{},{stepTimeoutMs:100,exeWaitMs:50,deadlineMs:300,recoveryGraceMs:1000});
+    const svc2=new PaperPrintPdfService(null,hangAfter.executor,hangAfter.out,now);
+    const emitted2:unknown[]=[];
+    const ans2=await svc2.printList([scoreItem()],{fromExamList:false,principal:PRINCIPAL,outputPath:'hung.pdf',name:'print-score',keyNo:TESTING,onPdfComplete:p=>emitted2.push(p)});
+    expect(ans2).toMatchObject({status:'unavailable',pcCleanup:'uncertain'});
+    expect(emitted2).toHaveLength(1);
+    expect((ans2 as any).pdfs).toEqual(emitted2);
+    expect(existsSync(resolve(hangAfter.out,'hung.pdf'))).toBe(true);
   });
 
   test('pc_paper_executor_refuses_bad_results_and_deletes_only_a_qualified_new_pdf',async()=>{

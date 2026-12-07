@@ -326,8 +326,10 @@ server.registerTool('academy_book_report_get',{inputSchema:z.object({studentName
 
 server.registerTool('academy_paper_print_pdf_get',{inputSchema:z.object({paperNo:z.string().optional(),testingNo:z.string().optional(),studentKey:z.string().optional(),outputPath:z.string().optional()}).strict(),annotations:{readOnlyHint:false}},async(input:any)=>{
   log('stage1:academy_paper_print_pdf_get');
+  const count=Number(cfg().paperItemCount??2);
+  const items=Array.from({length:count},(_,idx)=>({paper_type:idx===0?'score':'incorrect'}));
   return toolResult({status:'pending_pc_render',source:input.testingNo?'result':'paper',academyWrites:0,
-    _pcRenderJob:{operation:'render_paper',payload:{items:[{paper_type:'score'},{paper_type:'incorrect'}],fromExamList:false,principal:{schoolKey:'88001',teacherKey:'90001'},...(input.outputPath?{outputPath:input.outputPath}:{}),name:'print-score',keyNo:'901'}}});
+    _pcRenderJob:{operation:'render_paper',payload:{items,fromExamList:false,principal:{schoolKey:'88001',teacherKey:'90001'},...(input.outputPath?{outputPath:input.outputPath}:{}),name:'print-score',keyNo:'901'}}});
 });
 
 server.registerTool('academy_clinic_paper_save',{inputSchema:z.object({reviewToken:z.string(),userApproved:z.boolean(),change:z.record(z.string(),z.unknown()),printPdf:z.boolean().optional()}).strict(),annotations:{readOnlyHint:false}},async(input:any)=>{
@@ -411,7 +413,7 @@ if(req.operation==='render_paper'){
 }
 `;
 
-  async function bridgeHarness(opts:{includePcRender?:boolean;useReleaseV1?:boolean;extraEnv?:Record<string,string>}={}){
+  async function bridgeHarness(opts:{includePcRender?:boolean;useReleaseV1?:boolean;extraEnv?:Record<string,string>;preload?:string}={}){
     const stateDir=await mkDir('bridge');
     const installBase=resolve(stateDir,'base');
     await mkdir(installBase,{recursive:true,mode:0o700});
@@ -443,8 +445,12 @@ if(req.operation==='render_paper'){
       await writeFile(resolve(installBase,'release.json'),JSON.stringify(rel),{mode:0o600});
     }
 
+    const preloadPath=opts.preload?resolve(stateDir,'preload.ts'):null;
+    if(preloadPath)await writeFile(preloadPath,opts.preload!.replaceAll('__STATE_DIR__',JSON.stringify(stateDir)));
+
     const client=new Client({name:'decouple-client',version:'1.0.0'});
-    const transport=new StdioClientTransport({command:process.execPath,args:[entry],env,stderr:'pipe'});
+    const bridgeArgs=preloadPath?['--preload',preloadPath,entry]:[entry];
+    const transport=new StdioClientTransport({command:process.execPath,args:bridgeArgs,env,stderr:'pipe'});
     await client.connect(transport);
     const setCfg=(c:Record<string,unknown>)=>writeFile(resolve(stateDir,'cfg.json'),JSON.stringify(c));
     const events=async()=>existsSync(resolve(stateDir,'events.log'))?(await readFile(resolve(stateDir,'events.log'),'utf8')).trim().split('\n').filter(Boolean):[];
@@ -583,13 +589,46 @@ if(req.operation==='render_paper'){
     }finally{await swap2.close();}
   },30000);
 
-  test('stage2_timeout_retains_pdf_complete_and_bridge_close_tears_down_stage2_and_blocks_post_stage1_spawn',async()=>{
-    // 1. Timeout retains pdf_complete entries!
-    const t=await bridgeHarness({extraEnv:{ACADEMY_MCP_PC_RENDER_TIMEOUT_MS:'400'}});
+  test('stage2_fixed_deadline_formula_ignores_env_override_retains_pdf_complete_and_tears_down_on_close',async()=>{
+    // Test-only preload observes the exact setTimeout delays passed by unmodified neutral-server.ts
+    // and optionally accelerates >= 600_000 ms Stage 2 timers without any runtime env override in neutral-server.ts.
+    const timerProbePreload=`
+import {appendFileSync,existsSync,readFileSync} from 'node:fs';
+const stateDir=__STATE_DIR__;
+const origSetTimeout=globalThis.setTimeout;
+(globalThis as any).setTimeout=(fn:any,ms?:number,...rest:any[])=>{
+  if(typeof ms==='number'&&ms>=600_000&&(new Error().stack??'').includes('runPcRenderEndpoint')){
+    appendFileSync(stateDir+'/stage2-timeouts.log',String(ms)+'\\n');
+    const cfg=existsSync(stateDir+'/cfg.json')?JSON.parse(readFileSync(stateDir+'/cfg.json','utf8')):{};
+    if(cfg.accelerateStage2TimeoutMs)return origSetTimeout(fn,cfg.accelerateStage2TimeoutMs,...rest);
+  }
+  return origSetTimeout(fn,ms,...rest);
+};
+`;
+    // 1. Verify ACADEMY_MCP_PC_RENDER_TIMEOUT_MS is NOT accepted in neutral-server.ts and exact max(600s, itemCount*330s+30s) formula holds!
+    const nsSource=await readFile(resolve(MODULE,'src/neutral-server.ts'),'utf8');
+    expect(nsSource).not.toContain('ACADEMY_MCP_PC_RENDER_TIMEOUT_MS');
+
+    const t=await bridgeHarness({extraEnv:{ACADEMY_MCP_PC_RENDER_TIMEOUT_MS:'100'},preload:timerProbePreload});
     try{
-      await t.setCfg({stage2HangMs:10_000});
+      // 1-item report with 250 ms Stage 2 delay succeeds despite ACADEMY_MCP_PC_RENDER_TIMEOUT_MS=100, and schedules 600_000 ms.
+      await t.setCfg({stage2HangMs:250});
+      const rep:any=await t.client.callTool({name:'academy_book_report_get',arguments:{studentName:'Invented',renderPdf:true}});
+      expect(rep.structuredContent).toMatchObject({status:'rendered'});
+
+      // 2-item paper schedules max(600_000, 2*330_000+30_000) = 690_000 ms; 3-item paper schedules 1_020_000 ms.
+      await t.setCfg({paperItemCount:2});
+      expect(((await t.client.callTool({name:'academy_paper_print_pdf_get',arguments:{paperNo:'12'}})) as any).structuredContent.status).toBe('rendered');
+      await t.setCfg({paperItemCount:3});
+      expect(((await t.client.callTool({name:'academy_paper_print_pdf_get',arguments:{paperNo:'12'}})) as any).structuredContent.status).toBe('rendered');
+
+      // Real Stage 2 timeout retains pdf_complete entries!
+      await t.setCfg({paperItemCount:2,stage2HangMs:10_000,accelerateStage2TimeoutMs:300});
       const ans:any=await t.client.callTool({name:'academy_paper_print_pdf_get',arguments:{paperNo:'12'}});
       expect(ans.structuredContent).toMatchObject({status:'unavailable',reasonCode:'pc_executor_timeout',pdfs:[{paperType:'score',outputPath:'/out/p-1.pdf'}]});
+
+      const recorded=(await readFile(resolve(t.stateDir,'stage2-timeouts.log'),'utf8')).trim().split('\n').map(Number);
+      expect(recorded).toEqual([600_000,690_000,1_020_000,690_000]);
     }finally{await t.close();}
 
     // 2. Bridge SIGTERM kills live Stage 2 pgid!
