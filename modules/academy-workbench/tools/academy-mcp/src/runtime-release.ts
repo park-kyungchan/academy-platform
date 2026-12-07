@@ -1,10 +1,11 @@
 import {constants} from 'node:fs';
-import {open,realpath,stat} from 'node:fs/promises';
+import {lstat,open,realpath,stat} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
-import {isAbsolute,join} from 'node:path';
+import {basename,isAbsolute,join} from 'node:path';
 import {z} from 'zod';
 import {readPinnedLocalBytes} from './item-label-store.ts';
-import {artifactPinSchema,verifyEndpointManifest,verifyEndpointLauncher} from './runtime-identity.ts';
+import {accountLockPathOf,artifactPinSchema,verifyEndpointManifest,verifyEndpointLauncher} from './runtime-identity.ts';
+import {NON_MCP_ENDPOINTS} from './non-mcp-endpoints.ts';
 import {ReleaseBaseUnqualified} from './read-failure.ts';
 import {retiredToolNames} from './consolidated-tools.ts';
 const paperScopesSchema=z.unknown();
@@ -57,6 +58,71 @@ async function readPointer(base:string):Promise<Buffer|null>{
   }finally{await file.close();}
 }
 
+const identityMismatch=()=>{throw Error('release_endpoint_identity_mismatch');};
+const stringArgs=z.array(z.string());
+const wrappedSpec=z.object({argv:stringArgs,pins:z.record(z.string(),z.string())}).strict();
+const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const isJsonArgument=(arg:string)=>/^[\s]*[\[{]/.test(arg);
+
+async function qualifiedLaunch(spec:unknown,ref:z.infer<typeof artifactPinSchema>,manifest:Awaited<ReturnType<typeof verifyEndpointManifest>>['manifest']){
+  const parsed=z.object({command:z.string(),args:stringArgs}).safeParse(spec);
+  if(!parsed.success)return identityMismatch();
+  const {command,args}=parsed.data;
+  const entry=manifest.artifacts.find(a=>a.role==='entry')!;
+  let argv=args;
+  const entryPath=entry.runtimePath??entry.path,manifestPath=manifest.runtimeManifestPath??ref.path;
+  const json=args.filter(isJsonArgument);
+  let prefixArgs:string[];
+  if(manifest.launcher||(json.length&&!args.includes(entryPath))){
+    if(json.length!==1||args.at(-1)!==json[0]||!manifest.launcher||manifestPath!==ref.path||
+      manifest.artifacts.some(a=>a.runtimePath!==undefined&&a.runtimePath!==a.path))return identityMismatch();
+    const launcher=manifest.launcher;
+    const pc=manifest.endpoint==='pc_render';
+    prefixArgs=args.slice(0,-1);
+    const lock=accountLockPathOf(command,prefixArgs);
+    if((pc?lock!==null:!lock||lock!==manifest.accountLockPath)||basename(launcher.path)!==(pc?'pc-render-endpoint.py':'native-endpoint-v2.py'))return identityMismatch();
+    const executable=pc?[command,...prefixArgs]:prefixArgs.slice(prefixArgs[0]==='--nonblock'?2:5);
+    const python=executable[0]==='/usr/bin/python3';
+    const launcherArgs=python?executable.slice(executable[1]==='-I'?2:1):executable;
+    if(launcherArgs.length!==1||launcherArgs[0]!==launcher.path)return identityMismatch();
+    try{
+      const [manifestStat,launcherStat]=await Promise.all([lstat(ref.path),lstat(launcher.path)]);
+      const mode=manifestStat.mode&0o7777;
+      if((mode!==0o644&&mode!==0o444)||(launcherStat.mode&0o022)!==0)return identityMismatch();
+      await readPinnedLocalBytes(launcher.path,launcher.sha256);
+      const inner=wrappedSpec.parse(JSON.parse(json[0]));
+      // Count encoded member names before JSON.parse can collapse a duplicate key.
+      const members=[...json[0].matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(match=>match[1]).length;
+      const pins=new Map(manifest.artifacts.map(a=>[a.path,a.sha256]));
+      if(pins.has(ref.path)||pins.has(launcher.path))return identityMismatch();
+      pins.set(ref.path,ref.sha256);
+      if(members!==2+pins.size||Object.keys(inner.pins).length!==pins.size||
+        [...pins].some(([path,sha])=>inner.pins[path]!==sha))return identityMismatch();
+      argv=inner.argv;
+      const prelude=argv.slice(0,argv.indexOf(entryPath));
+      if(!pc&&isAbsolute(prelude[0]??'')&&basename(prelude[0])==='bun')prelude.shift();
+      if((pc||prelude.length>0)&&(prelude.length!==1||prelude[0]!=='--no-env-file'))return identityMismatch();
+    }catch{return identityMismatch();}
+  }else{
+    prefixArgs=args.slice(0,args.indexOf(entry.runtimePath??entry.path));
+  }
+  const index=argv.indexOf(entryPath);
+  if(index<0||argv.lastIndexOf(entryPath)!==index||argv.filter(a=>a==='--runtime-identity').length!==1||
+    argv[index+1]!=='--runtime-identity'||argv[index+2]!==manifestPath||argv[index+3]!==ref.sha256||
+    digest(argv.slice(index+4))!==manifest.launchArgumentsSha256)return identityMismatch();
+  verifyEndpointLauncher(manifest,command,prefixArgs);
+  return {launchArgs:argv.slice(index+4),lockPath:manifest.accountLockPath??accountLockPathOf(command,prefixArgs)};
+}
+
+export function dailyrecordLaunchIdentity(spec:{command?:string;args?:string[]}|undefined){
+  let args=spec?.args??[];
+  try{
+    const inner=args.filter(isJsonArgument);
+    if(inner.length===1)args=stringArgs.parse(JSON.parse(inner[0]).argv);
+  }catch{args=[];}
+  return {sessionCacheActive:!!spec&&!args.includes('--no-session-cache'),lockPath:accountLockPathOf(spec?.command??'',spec?.args??[])};
+}
+
 export async function loadRuntimeRelease(base:string){
   const pointer=await readPointer(base);if(pointer===null)return null;
   const release=releaseSchema.parse(JSON.parse(pointer.toString('utf8')));
@@ -66,27 +132,26 @@ export async function loadRuntimeRelease(base:string){
   const routing=routingSchema.parse(rawRouting);
   const parsedRegistry=registrySchema.parse(rawRegistry);
   if(!endpoints||typeof endpoints!=='object'||Array.isArray(endpoints)||new Set(parsedRegistry.map(r=>r.tool.name)).size!==parsedRegistry.length
-    ||parsedRegistry.some(r=>!Object.hasOwn(endpoints,r.endpoint)))throw Error('release_payload_unqualified');
+    ||parsedRegistry.some(r=>!Object.hasOwn(endpoints,r.endpoint)||NON_MCP_ENDPOINTS.has(r.endpoint)))throw Error('release_payload_unqualified');
   const parsedSurface=surfaceBytes===undefined?undefined:parseSurface(surfaceBytes,parsedRegistry.map(r=>r.tool.name));
   const registry=withoutRetiredTools(parsedRegistry);
   const surface=parsedSurface&&withoutRetiredTools(parsedSurface.tools),instructions=parsedSurface?.instructions;
   const endpointIdentities:Record<string,Awaited<ReturnType<typeof verifyEndpointManifest>>['summary']>={};
+  let dailyrecordIdentity=dailyrecordLaunchIdentity(endpoints.dailyrecord);
   if(release.schemaVersion==='academy.mcp-release/2'){
     const accountLocks=new Set<string>();
     try{
-      if(await realpath(process.argv[1]!)!==release.bridge.path)throw Error('release_bridge_identity_mismatch');
+      const caller=await realpath(process.argv[1]!);
+      if(caller!==release.bridge.path&&caller!==join(base,'releases',release.generation,'direct-probe.mjs'))throw Error('release_bridge_identity_mismatch');
       await readPinnedLocalBytes(release.bridge.path,release.bridge.sha256);
     }catch{throw Error('release_bridge_identity_mismatch');}
     if(JSON.stringify(Object.keys(endpoints).sort())!==JSON.stringify(Object.keys(release.endpointIdentities).sort()))throw Error('release_payload_unqualified');
     for(const [endpoint,ref] of Object.entries(release.endpointIdentities)){
       const verified=await verifyEndpointManifest(ref);
       if(verified.manifest.endpoint!==endpoint)throw Error('release_endpoint_identity_mismatch');
-      const args=endpoints[endpoint]?.args,entry=verified.manifest.artifacts.find(a=>a.role==='entry')!;
-      const entryIndex=Array.isArray(args)?args.indexOf(entry.runtimePath??entry.path):-1;
-      if(entryIndex<0||args[entryIndex+1]!=='--runtime-identity'||args[entryIndex+2]!==(verified.manifest.runtimeManifestPath??ref.path)||args[entryIndex+3]!==ref.sha256
-        ||createHash('sha256').update(JSON.stringify(args.slice(entryIndex+4))).digest('hex')!==verified.manifest.launchArgumentsSha256)throw Error('release_endpoint_identity_mismatch');
-      verifyEndpointLauncher(verified.manifest,endpoints[endpoint].command,args.slice(0,entryIndex));
-      if(verified.manifest.accountLockPath&&['dailyrecord','paper1','paper2'].includes(endpoint))accountLocks.add(verified.manifest.accountLockPath);
+      const launch=await qualifiedLaunch(endpoints[endpoint],ref,verified.manifest);
+      if(endpoint==='dailyrecord')dailyrecordIdentity={sessionCacheActive:!launch.launchArgs.includes('--no-session-cache'),lockPath:launch.lockPath};
+      if(launch.lockPath&&['dailyrecord','direct_probe','paper1','paper2'].includes(endpoint))accountLocks.add(launch.lockPath);
       endpointIdentities[endpoint]=verified.summary;
     }
     if(accountLocks.size>1)throw Error('release_endpoint_identity_mismatch');
@@ -101,7 +166,7 @@ export async function loadRuntimeRelease(base:string){
       textbookStructureSha256:release.textbookStructure?.sha256??null,
       bridgeSha256:release.schemaVersion==='academy.mcp-release/2'?release.bridge.sha256:null,
       graphQualification:release.schemaVersion==='academy.mcp-release/2'?'artifact_pinned':'legacy_graph_incomplete',
-      endpointIdentities:Object.values(endpointIdentities)}};
+      endpointIdentities:Object.values(endpointIdentities),...dailyrecordIdentity}};
 }
 
 /** The pointer of an install and the registry and surface it pins, read and verified as loadRuntimeRelease reads them,

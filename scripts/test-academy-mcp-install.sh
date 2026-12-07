@@ -320,7 +320,7 @@ troot=$tmp/troot
 mkdir -p "$troot/arts/dr-old" "$troot/ebase/releases/g-a"
 eb=$troot/ebase
 printf 'export {}; // invented old dailyrecord bundle\n' >"$troot/arts/dr-old/dailyrecord-server.mjs"
-hook=$tmp/stub-build.sh
+hook=$troot/stub-build.sh
 printf '#!/bin/sh\nprintf "stub build of %%s\\n" "$1" >"$2"\n' >"$hook"
 chmod +x "$hook"
 commit=$(git -C "$root" rev-parse HEAD)
@@ -395,27 +395,8 @@ for e in ('dailyrecord', 'paper1', 'saved'): assert a[e] == c[e] == d[e], e
 assert sorted(c) == sorted(list(a) + ['direct_probe']), sorted(c)
 PY
 }
-direct_reads_endpoint_install_a_2_pointer_refuses_with_release_format_unsupported() {
-  local b2=$troot/b2
-  mkdir -p "$b2/releases/g-v"
-  cp "$eb/releases/g-a/"*.json "$eb/releases/g-a/server.mjs" "$b2/releases/g-v/"
-  python3 -I - "$eb/release.json" "$b2" <<'PY'
-import json, sys
-p = json.load(open(sys.argv[1])); p['schemaVersion'] = 'academy.mcp-release/2'; p['generation'] = 'g-v'
-for k in ('routing', 'registry', 'endpoints'): p[k]['path'] = sys.argv[2] + '/releases/g-v/' + k + '.json'
-open(sys.argv[2] + '/release.json', 'w').write(json.dumps(p))
-PY
-  tsnap >tb
-  run 1 o einst "$commit" g-w art-w --base "$b2" --artifacts "$troot/arts" --endpoint direct_probe --entry src/direct-probe-server.ts
-  [ "$(tail -n 1 o.err)" = release_format_unsupported ] || fail "a /2 pointer: $(cat o.err)"
-  run 1 o python3 -I "$inst/endpoint_install.py" "$commit" g-w art-w --base "$b2" --artifacts "$troot/arts" --endpoint dailyrecord
-  [ "$(tail -n 1 o.err)" = release_format_unsupported ] || fail "a /2 pointer without the hook: $(cat o.err)"
-  tsnap >ta; cmp -s tb ta || fail "a refused /2 install wrote"
-}
 direct_reads_endpoint_install_the_test_hook_refuses_activate_and_paths_outside_its_root() {
   tsnap >tb
-  run 1 o einst "$commit" g-x art-x --base "$eb" --artifacts "$troot/arts" --activate
-  [ "$(tail -n 1 o.err)" = install_test_build_no_activate ] || fail "hook with --activate: $(cat o.err)"
   run 1 o env ACADEMY_MCP_INSTALL_TEST_BUILD="$hook" python3 -I "$inst/endpoint_install.py" "$commit" g-x art-x --base "$eb" --artifacts "$troot/arts"
   [ "$(tail -n 1 o.err)" = install_test_root_missing ] || fail "hook without its root: $(cat o.err)"
   run 1 o einst "$commit" g-x art-x --base "$eb" --artifacts "$tmp/arts"
@@ -430,7 +411,6 @@ direct_reads_endpoint_install_the_test_hook_refuses_activate_and_paths_outside_i
 direct_reads_endpoint_install_the_default_call_prints_and_writes_what_it_does_today
 direct_reads_endpoint_install_the_named_endpoint_is_added
 direct_reads_endpoint_install_other_endpoints_keep_their_parsed_value
-direct_reads_endpoint_install_a_2_pointer_refuses_with_release_format_unsupported
 direct_reads_endpoint_install_the_test_hook_refuses_activate_and_paths_outside_its_root
 # 7. TS-R3 pruning (tool_surface_r3_retired_tools_and_endpoints_pruned_by_installer): a new generation installed by
 # registry_surface_install.py drops the retired tools and the endpoints paper1, paper2 and saved from registry.json,
@@ -457,21 +437,32 @@ ent = lambda ep, up, n: {'endpoint': ep, 'upstreamName': up, 'tool': tool(n)}
 reg = [ent('dailyrecord', 'academy_student_get', 'academy_student_get'), ent('dailyrecord', 'academy_runtime_inspect', 'academy_runtime_inspect'),
        ent('dailyrecord', 'academy_student_metadata_get', 'academy_student_metadata_get'), ent('dailyrecord', 'academy_item_lookup', 'academy_item_lookup'),
        ent('paper1', 'academy_paper_get', 'academy_paper_get'), ent('paper2', 'academy_paper_get', 'class2_academy_paper_get'), ent('saved', 'academy_x', 'saved_academy_x')]
-eps = {k: {'command': '/bin/false', 'args': []} for k in ('paper1', 'paper2', 'saved')}
-eps['dailyrecord'] = {'command': sys.executable, 'args': ['-I', b + '/stub.py']}
+sha = lambda c: hashlib.sha256(c).hexdigest()
+eps, refs = {}, {}
+for ep in ('dailyrecord', 'paper1', 'paper2', 'saved'):
+    entry = b + '/stub.py'
+    if mode == 'v1':
+        eps[ep] = {'command': sys.executable, 'args': ['-I', entry]}
+        continue
+    manifest = {'schemaVersion': 'academy.endpoint-identity/1', 'endpoint': ep, 'semanticContractVersion': 'fixture/1',
+                'launchArgumentsSha256': sha(b'[]'), 'artifacts': [{'role': 'entry', 'path': entry, 'sha256': sha(open(entry, 'rb').read())}]}
+    path = b + '/' + ep + '-identity.json'
+    raw = json.dumps(manifest).encode()
+    open(path, 'wb').write(raw)
+    refs[ep] = {'path': path, 'sha256': sha(raw)}
+    eps[ep] = {'command': sys.executable, 'args': ['-I', entry, '--runtime-identity', path, sha(raw)]}
 files = {'routing.json': b'{"paperScopes":[]}', 'registry.json': (json.dumps(reg, indent=2) + '\n').encode(), 'endpoints.json': json.dumps(eps).encode(), 'server.mjs': b'export {};\n'}
 for f, c in files.items(): open(d + '/' + f, 'wb').write(c)
-sha = lambda c: hashlib.sha256(c).hexdigest()
 open(d + '/bridge-pin.json', 'w').write(json.dumps({'path': d + '/server.mjs', 'sha256': sha(files['server.mjs'])}))
 p = {'schemaVersion': 'academy.mcp-release/' + ('1' if mode == 'v1' else '2'), 'generation': 'g-old'}
 for k in ('routing', 'registry', 'endpoints'): p[k] = {'path': d + '/' + k + '.json', 'sha256': sha(files[k + '.json'])}
 if mode != 'v1':
-    p['endpointIdentities'] = {'dailyrecord': {'path': b + '/dr-identity.json', 'sha256': 'd' * 64}, 'paper1': {'path': b + '/p1-identity.json', 'sha256': 'e' * 64}}
+    p['endpointIdentities'] = refs
 if mode == 'v2':  # v2 pins releases/<generation>/server.mjs (stable-launcher.ts:27-30, runtime-release.ts:77)
     p['bridge'] = {'path': d + '/server.mjs', 'sha256': sha(files['server.mjs'])}
 open(d + '/release.json', 'w').write(json.dumps(p))
 open(b + '/release.json', 'w').write(json.dumps(p))
-open(b + '/surface.json', 'w').write(json.dumps({'tools': [{'name': 'academy_student_get'}, {'name': 'academy_runtime_identity'}]}))
+open(b + '/surface.json', 'w').write(json.dumps({'schemaVersion': 'academy.mcp-surface/1', 'tools': [tool('academy_student_get'), tool('academy_runtime_identity')]}))
 open(b + '/surface-bad.json', 'w').write(json.dumps({'tools': [{'name': 'academy_item_lookup'}]}))
 PY
 }
@@ -571,9 +562,14 @@ python3 -I - "$mroot/ebase/releases/g-a" "$mroot/arts/dr-old/dailyrecord-server.
 import hashlib, json, os, sys
 d, bundle = sys.argv[1:]
 sha = lambda b: hashlib.sha256(b).hexdigest()
-spec = {'argv': ['/usr/local/bin/bun', bundle, '--memory-bindings', '/usr/local/bin/edu-academy-memory', '/var/lib/academy-read/store.sqlite', '--dailyrecord-native', '/nonexistent/config.json', 'c' * 64],
-        'pins': {bundle: sha(open(bundle, 'rb').read()), '/nonexistent/config.json': 'c' * 64}}
-prefix = ['--wait', '45', '--conflict-exit-code', '75', '/nonexistent/account.lock', '/usr/bin/python3', '/nonexistent/native-endpoint-v2.py']
+config = d + '/synthetic-config.json'
+open(config, 'wb').write(b'{}')
+config_sha = sha(b'{}')
+launcher = d + '/native-endpoint-v2.py'
+open(launcher, 'w').write('raise SystemExit(1)\n')
+spec = {'argv': ['/usr/local/bin/bun', bundle, '--memory-bindings', '/usr/local/bin/edu-academy-memory', '/var/lib/academy-read/store.sqlite', '--dailyrecord-native', config, config_sha],
+        'pins': {bundle: sha(open(bundle, 'rb').read()), config: config_sha}}
+prefix = ['--wait', '45', '--conflict-exit-code', '75', d + '/account.lock', '/usr/bin/python3', launcher]
 ep = {'dailyrecord': {'command': '/usr/bin/flock', 'args': prefix + [json.dumps(spec)]}}
 files = {'routing.json': b'{}', 'registry.json': b'[]\n', 'endpoints.json': json.dumps(ep, indent=1).encode(), 'server.mjs': b'export {};\n'}
 for name, data in files.items(): open(os.path.join(d, name), 'wb').write(data)
@@ -608,28 +604,28 @@ PY
   run 1 o "${hookenv[@]}" python3 -I "$inst/endpoint_install.py" "$commit" g-c art-c --base "$mroot/ebase" --artifacts "$mroot/arts"
   grep -q '^memory_bindings_conflict@' o.err || fail "memory-bindings: no conflict at staging: $(cat o.err)"
   [ ! -e "$mroot/ebase/releases/g-c" ] && [ ! -e "$mroot/ebase/releases/.g-c.staging" ] || fail "memory-bindings: a refused staging left a generation"
-  run 1 o python3 -I "$inst/endpoint_install.py" "$commit" g-m art-m --base "$mroot/ebase" --artifacts "$mroot/arts" --activate
+  run 1 o env ACADEMY_MCP_INSTALL_TEST_ROOT="$tmp" python3 -I "$inst/endpoint_install.py" "$commit" g-m art-m --base "$mroot/ebase" --artifacts "$mroot/arts" --activate
   grep -q '^memory_bindings_conflict@' o.err || fail "memory-bindings: no conflict at activation: $(cat o.err)"
   cmp -s "$mroot/ebase/release.json" "$mroot/ebase/releases/g-a/release.json" || fail "memory-bindings: a refused activation moved the pointer"
   [ "$(cat "$mbf")" = "$other" ] && [ ! -e "$mroot/ebase/pointers" ] || fail "memory-bindings: a refused activation changed the file or kept something"
   rm -f "$mbf"
   # Activation (the read-back through the launcher fails in the scratch base, which is expected): the file is written, 0600, after the check, and the prior state (absent) is kept.
-  run 1 o python3 -I "$inst/endpoint_install.py" "$commit" g-m art-m --base "$mroot/ebase" --artifacts "$mroot/arts" --activate
+  run 1 o env ACADEMY_MCP_INSTALL_TEST_ROOT="$tmp" python3 -I "$inst/endpoint_install.py" "$commit" g-m art-m --base "$mroot/ebase" --artifacts "$mroot/arts" --activate
   grep -q '^memory-bindings written ' o && grep -q '^activated g-m previous g-a' o || fail "memory-bindings: activation lines: $(cat o)"
   cmp -s "$mbf" "$mroot/ebase/releases/g-m/memory-bindings.json" || fail "memory-bindings: the activated file is not the staged one"
   [ "$(stat -c %a "$mbf")" = 600 ] || fail "memory-bindings: file mode $(stat -c %a "$mbf")"
   [ -f "$mroot/ebase/pointers/memory-bindings.before-g-m.ebase.absent" ] && [ -f "$mroot/ebase/pointers/pointer.before-g-m.ebase.json" ] || fail "memory-bindings: no kept prior state"
   # Restore: the kept pointer is back and the file is gone again (it did not exist before the install).
-  run 1 o python3 -I "$inst/loop_install.py" --restore "$mroot/ebase/pointers/pointer.before-g-m.ebase.json" --base "$mroot/ebase"
+  run 1 o env ACADEMY_MCP_INSTALL_TEST_ROOT="$tmp" python3 -I "$inst/loop_install.py" --restore "$mroot/ebase/pointers/pointer.before-g-m.ebase.json" --base "$mroot/ebase"
   grep -q '^memory-bindings removed ' o && [ "$(grep -c '^restored g-a' o)" = 1 ] || fail "memory-bindings: restore lines: $(cat o)"
   [ ! -e "$mbf" ] && cmp -s "$mroot/ebase/release.json" "$mroot/ebase/releases/g-a/release.json" || fail "memory-bindings: restore did not bring the prior state back"
   # An equal existing file stays as it is; its bytes are kept and a restore writes them back.
   cp "$mroot/ebase/releases/g-m/memory-bindings.json" "$mbf"; chmod 600 "$mbf"; local before; before=$(sha "$mbf")
   rm -f "$mroot/ebase/pointers/pointer.before-g-m.ebase.json" "$mroot/ebase/pointers/memory-bindings.before-g-m.ebase.absent"
-  run 1 o python3 -I "$inst/endpoint_install.py" "$commit" g-m art-m --base "$mroot/ebase" --artifacts "$mroot/arts" --activate
+  run 1 o env ACADEMY_MCP_INSTALL_TEST_ROOT="$tmp" python3 -I "$inst/endpoint_install.py" "$commit" g-m art-m --base "$mroot/ebase" --artifacts "$mroot/arts" --activate
   [ "$(sha "$mbf")" = "$before" ] && [ -f "$mroot/ebase/pointers/memory-bindings.before-g-m.ebase.json" ] || fail "memory-bindings: an equal file changed or its state was not kept"
   printf 'x' >"$mbf"   # whatever the file became since, a restore puts the kept bytes back
-  run 1 o python3 -I "$inst/loop_install.py" --restore "$mroot/ebase/pointers/pointer.before-g-m.ebase.json" --base "$mroot/ebase"
+  run 1 o env ACADEMY_MCP_INSTALL_TEST_ROOT="$tmp" python3 -I "$inst/loop_install.py" --restore "$mroot/ebase/pointers/pointer.before-g-m.ebase.json" --base "$mroot/ebase"
   [ "$(sha "$mbf")" = "$before" ] && grep -q '^memory-bindings restored ' o || fail "memory-bindings: restore of an existing file: $(cat o)"
 }
 direct_reads_install_preserves_bridge_memory_bindings
@@ -644,15 +640,22 @@ policy_install_moves_the_pinned_safeguard() {
   printf '{}' >"$d/routing.json"; printf '[]\n' >"$d/registry.json"; printf 'export {};\n' >"$d/server.mjs"
   printf '{"path":"%s","sha256":"%s"}' "$d/server.mjs" "$(sha "$d/server.mjs")" >"$d/bridge-pin.json"
   python3 -I - "$d/endpoints.json" <<'PY'
-import json, sys
-inner = {'argv': ['--no-env-file', '/a/dailyrecord-server.mjs', '--dailyrecord-policy', '/a/policy.md', 'a'*64, '/a/old/parentInternalLanguage.ts', 'b'*64, '--other', 'x'],
-         'pins': {'/a/policy.md': 'a'*64, '/a/old/parentInternalLanguage.ts': 'b'*64, '/a/dailyrecord-server.mjs': 'c'*64}}
+import hashlib, json, pathlib, sys
+d = pathlib.Path(sys.argv[1]).parent
+pins = {}
+for basename, data in [('dailyrecord-server.mjs', b'export {};'), ('policy.md', b'Old policy'), ('parentInternalLanguage.ts', b'Old safeguard')]:
+    path = d / basename
+    path.write_bytes(data)
+    pins[str(path)] = hashlib.sha256(data).hexdigest()
+entry, policy, safeguard = pins
+inner = {'argv': ['--no-env-file', entry, '--dailyrecord-policy', policy, pins[policy], safeguard, pins[safeguard], '--other', 'x'], 'pins': pins}
 spec = lambda: {'command': '/bin/false', 'args': ['--wait', '45', json.dumps(inner)]}
 open(sys.argv[1], 'w').write(json.dumps({'dailyrecord': spec(), 'direct_probe': spec(), 'other': {'command': '/bin/false', 'args': []}}, indent=1))
 PY
   printf '{"schemaVersion":"academy.mcp-release/1","generation":"g-a"' >"$d/release.json"
   for k in routing registry endpoints; do printf ',"%s":{"path":"%s","sha256":"%s"}' "$k" "$d/$k.json" "$(sha "$d/$k.json")" >>"$d/release.json"; done
   printf '}\n' >>"$d/release.json"; cp "$d/release.json" "$pb/release.json"
+  local prior_guard; prior_guard=$(sha "$d/parentInternalLanguage.ts")
   local before; before=$(cd "$proot" && find pbase arts -printf '%p %s %m\n' | LC_ALL=C sort; cat pbase/release.json)
   run 2 o python3 -I "$inst/policy_install.py"
   grep -q '^usage:' o.err || fail "policy_install usage"
@@ -664,7 +667,7 @@ PY
   [ "$(cd "$proot" && find pbase arts -printf '%p %s %m\n' | LC_ALL=C sort; cat pbase/release.json)" = "$before" ] || fail "policy_install: a refusal wrote something"
   # Staging: only new paths; both specs that carry the option change, the third does not.
   run 0 o python3 -I "$inst/policy_install.py" "$C" g-b sg --base "$pb" --artifacts "$proot/arts"
-  grep -q "^staged g-b from ${C:0:12} safeguard ${want:0:12} replaces bbbbbbbbbbbb endpoints dailyrecord,direct_probe" o || fail "policy_install staged line: $(cat o)"
+  grep -q "^staged g-b from ${C:0:12} safeguard ${want:0:12} replaces ${prior_guard:0:12} endpoints dailyrecord,direct_probe" o || fail "policy_install staged line: $(cat o)"
   cmp -s "$pb/release.json" "$d/release.json" || fail "policy_install: staging moved the pointer"
   [ "$(stat -c %a "$proot/arts/sg")" = 700 ] && [ "$(stat -c %a "$proot/arts/sg/parentInternalLanguage.ts")" = 600 ] || fail "policy_install: artifact modes"
   [ "$(sha "$proot/arts/sg/parentInternalLanguage.ts")" = "$want" ] || fail "policy_install: artifact is not the commit's file"
@@ -677,8 +680,9 @@ for ep in ('dailyrecord', 'direct_probe'):
     a, b = json.loads(new[ep]['args'][2]), json.loads(old[ep]['args'][2])
     j = a['argv'].index('--dailyrecord-policy')
     assert a['argv'][j+3:j+5] == [path, want] and a['argv'][:j+3] == b['argv'][:j+3] and a['argv'][j+5:] == b['argv'][j+5:]
-    assert '/a/old/parentInternalLanguage.ts' not in a['pins'] and a['pins'][path] == want
-    assert {k: v for k, v in a['pins'].items() if k != path} == {k: v for k, v in b['pins'].items() if k != '/a/old/parentInternalLanguage.ts'}
+    old_guard = b['argv'][j+3]
+    assert old_guard not in a['pins'] and a['pins'][path] == want
+    assert {k: v for k, v in a['pins'].items() if k != path} == {k: v for k, v in b['pins'].items() if k != old_guard}
 PY
   python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["path"]==sys.argv[2]' "$pb/releases/g-b/bridge-pin.json" "$pb/releases/g-b/server.mjs" || fail "policy_install: bridge pin of the new generation"
   run 1 o python3 -I "$inst/policy_install.py" "$C" g-b sg2 --base "$pb" --artifacts "$proot/arts"
@@ -701,4 +705,289 @@ PY
   [ ! -e "$pb/releases/g-d" ] && [ ! -e "$proot/arts/sg4" ] || fail "policy_install: a refusal wrote a generation or an artifact"
 }
 policy_install_moves_the_pinned_safeguard
+
+# V2 qualification uses only synthetic endpoint configs, files, launchers and lock paths.
+mk_v2_base() {
+  local r=$1
+  mkdir -p "$r/base/releases/v1" "$r/artifacts" "$r/legacy"
+  local bun; bun=$(command -v bun)
+  cat >"$r/native-endpoint-v2.py" <<'PY'
+import json, os, shutil, sys
+from pathlib import Path
+argv = json.loads(sys.argv[-1])['argv']
+with Path(__file__).with_name('spawned').open('a') as out:
+    out.write('native\n')
+if argv[0] == '--no-env-file':
+    argv.insert(0, shutil.which('bun'))
+os.execv(argv[0], argv)
+PY
+  cat >"$r/pc-render-endpoint.py" <<'PY'
+import json, os, shutil, sys
+argv = json.loads(sys.argv[-1])['argv']
+bun = shutil.which('bun')
+os.execv(bun, [bun, *argv])
+PY
+  cat >"$r/mcp.mjs" <<'JS'
+import {createInterface} from 'node:readline';
+import {readFileSync} from 'node:fs';
+const base = process.env.ACADEMY_MCP_INSTALL_DIR;
+for await (const line of createInterface({input: process.stdin})) {
+  const {id, method} = JSON.parse(line);
+  if (id === undefined) continue;
+  let result;
+  if (method === 'initialize') result = {protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}};
+  if (method === 'tools/list') result = {tools: []};
+  if (method === 'tools/call') {
+    const release = JSON.parse(readFileSync(base+'/release.json','utf8'));
+    const {dailyrecord} = JSON.parse(readFileSync(release.endpoints.path,'utf8'));
+    const args = JSON.parse(dailyrecord.args.at(-1)).argv;
+    const manifest = args[args.indexOf('--runtime-identity')+1];
+    const lockPath = JSON.parse(readFileSync(manifest,'utf8')).accountLockPath;
+    result = {structuredContent:{schemaVersion:release.schemaVersion,generation:release.generation,
+      lockPath,sessionCacheActive:!args.includes('--no-session-cache')}};
+  }
+  console.log(JSON.stringify({id,jsonrpc:'2.0',result}));
+}
+JS
+  cat >"$r/non-mcp.mjs" <<'JS'
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const [flag, path, expected] = process.argv.slice(2);
+if (flag !== '--runtime-identity' || digest(readFileSync(path)) !== expected) process.exit(1);
+const manifest = JSON.parse(readFileSync(path,'utf8'));
+const input = await new Response(Bun.stdin.stream()).json();
+if (input.operation !== 'identity') process.exit(1);
+console.log(JSON.stringify({operation:'identity',sha256:digest(readFileSync(process.argv[1])),
+  endpointIdentity:{status:'qualified',endpoint:manifest.endpoint,manifestSha256:expected}}));
+JS
+  cat >"$r/build" <<'SH_BUILD'
+#!/bin/sh
+set -eu
+case ${2##*/} in
+  server.mjs) src=src/neutral-server.ts; fallback=mcp.mjs ;;
+  pc_render-server.mjs) src=src/pc-render-server.ts; fallback=non-mcp.mjs ;;
+  direct_probe-server.mjs) src=src/direct-probe-server.ts; fallback=non-mcp.mjs ;;
+  direct-probe.mjs) src=scripts/direct-probe.ts; fallback=mcp.mjs ;;
+  *) src=; fallback=mcp.mjs ;;
+esac
+if [ -n "$src" ] && [ -d "$FIXTURE_MODULE/node_modules" ]; then
+  "$PATH_BUN_FIXTURE" build "$FIXTURE_MODULE/$src" --target=bun --outfile="$2"
+else
+  cp "$(dirname "$0")/$fallback" "$2"
+fi
+SH_BUILD
+  chmod +x "$r/build"
+  cat >"$r/base/launcher.mjs" <<'JS'
+import {readFileSync} from 'node:fs';
+const base = process.env.ACADEMY_MCP_INSTALL_DIR;
+const pointer = JSON.parse(readFileSync(base+'/release.json','utf8'));
+const child = Bun.spawn([process.execPath,'--no-env-file',base+'/releases/'+pointer.generation+'/server.mjs'],
+  {stdin:'inherit',stdout:'inherit',stderr:'inherit'});
+process.on('SIGTERM',()=>child.kill());
+process.exit(await child.exited);
+JS
+  cp "$r/mcp.mjs" "$r/legacy/dailyrecord-server.mjs"
+  cp "$r/mcp.mjs" "$r/base/releases/v1/server.mjs"
+  python3 -I - "$r" "$bun" <<'PY'
+import hashlib, json, os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+base = root / 'base'
+gen = base / 'releases/v1'
+def pin(file):
+    return {'path': str(file), 'sha256': hashlib.sha256(file.read_bytes()).hexdigest()}
+def write(file, data):
+    file.write_text(json.dumps(data) + '\n')
+    return pin(file)
+legacy = root / 'legacy'
+files = {name: legacy / name for name in ('policy.md', 'guard.ts', 'config.json', 'pc-key', 'known-hosts')}
+for name, file in files.items():
+    file.write_text('synthetic ' + name + '\n')
+bundle = legacy / 'dailyrecord-server.mjs'
+policy, guard, config, pc_key, known_hosts = files.values()
+pins = {p['path']: p['sha256'] for p in map(pin, (bundle, policy, guard, config))}
+argv = [sys.argv[2], '--no-env-file', str(bundle),
+        '--dailyrecord-policy', str(policy), pins[str(policy)], str(guard), pins[str(guard)],
+        '--dailyrecord-native', str(config), pins[str(config)],
+        '--pc-executor', 'fixture@fixture.invalid', str(pc_key), str(known_hosts), 'C:\\Fixture',
+        '--no-session-cache', '--memory-bindings', str(root / 'memory'), str(root / 'store')]
+prefix = ['--wait', '45', '--conflict-exit-code', '75', str(root / 'prior.lock'),
+          '/usr/bin/python3', '-I', str(root / 'native-endpoint-v2.py')]
+spec = {'command': '/usr/bin/flock', 'args': [*prefix, json.dumps({'argv': argv, 'pins': pins})],
+        'env': {'PATH_BUN_FIXTURE': sys.argv[2]}}
+pointer = {'schemaVersion': 'academy.mcp-release/1', 'generation': 'v1'}
+pointer['routing'] = write(gen / 'routing.json', {})
+pointer['endpoints'] = write(gen / 'endpoints.json', {'dailyrecord': spec})
+pointer['registry'] = write(gen / 'registry.json', [])
+pointer['surface'] = write(gen / 'surface.json', {'schemaVersion': 'academy.mcp-surface/1',
+    'tools': [{'name': 'academy_runtime_identity', 'description': 'Build identity'}]})
+write(gen / 'bridge-pin.json', pin(gen / 'server.mjs'))
+write(gen / 'release.json', pointer)
+write(base / 'release.json', pointer)
+PY
+}
+v2env() {
+  local r=$1; shift
+  env ACADEMY_MCP_INSTALL_TEST_ROOT="$r" PATH_BUN_FIXTURE="$(command -v bun)" FIXTURE_MODULE="$(dirname "$inst")" "$@"
+}
+v2stage() {
+  local r=$1 gen=$2; shift 2
+  v2env "$r" env ACADEMY_MCP_INSTALL_TEST_BUILD="$r/build" python3 -I "$inst/endpoint_install.py"     "$commit" "$gen" "$gen" --format 2 --base "$r/base" --artifacts "$r/artifacts"     --pc-render-launcher "$r/pc-render-endpoint.py" "$@"
+}
+
+v2_invalid_graph_preserves_pointer() {
+  local r=$tmp/v2-invalid b=$tmp/v2-invalid/base
+  mk_v2_base "$r"
+  run 0 o v2stage "$r" canonical
+  python3 -I - "$b/releases/canonical/endpoints.json" <<'PY'
+import json,sys
+e = json.load(open(sys.argv[1]))
+for name in ('dailyrecord', 'direct_probe'):
+    a = e[name]['args']
+    assert a[:5] == ['--wait','45','--conflict-exit-code','75','/var/lib/academy-read/native-academy-account.lock']
+    assert '--no-session-cache' not in json.loads(a[-1])['argv']
+assert e['pc_render']['command'] != '/usr/bin/flock'
+PY
+  [ ! -e "$r/spawned" ] || fail "canonical lock check spawned an endpoint"
+  run 1 o v2stage "$r" outside-lock --account-lock "$tmp/outside.lock" --probe
+  grep -q '^install_test_path_outside_root@account-lock' o.err || fail "outside lock override refusal"
+  run 1 o v2env "$r" python3 -I "$inst/endpoint_install.py" "$commit" outside-pc outside-pc --format 2     --base "$b" --artifacts "$r/artifacts" --pc-render-launcher "$tmp/pc-render-endpoint.py" --probe
+  grep -q '^install_test_path_outside_root@pc-render-launcher' o.err || fail "outside PC override refusal"
+  run 0 o v2stage "$r" v2 --account-lock "$r/account.lock"
+  local d=$b/releases/v2 m=$r/artifacts/v2/dailyrecord-manifest.json
+  cp "$b/release.json" "$r/before.pointer"
+  cp "$b/releases/v1/endpoints.json" "$r/legacy-v1-endpoints.json"
+  cp "$d/memory-bindings.json" "$b/memory-bindings.json"
+  cp "$b/memory-bindings.json" "$r/before.memory"
+  local activate=(python3 -I "$inst/endpoint_install.py" "$commit" v2 v2 --base "$b" --artifacts "$r/artifacts" --activate)
+  run 1 o env -u ACADEMY_MCP_INSTALL_TEST_ROOT "${activate[@]}"
+  grep -q '^install_test_root_missing' o.err || fail "testBuild activated without its root"
+  cp "$d/endpoints.json" "$r/endpoints"
+  cp "$d/release.json" "$r/release"
+  local fault
+  for fault in wrong-launcher misplaced-json pin-drift unreadable-manifest prior-lock prior-launcher missing-caller textbook; do
+    cp "$r/endpoints" "$d/endpoints.json"
+    cp "$r/release" "$d/release.json"
+    python3 -I - "$r" "$fault" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+r, fault = Path(sys.argv[1]), sys.argv[2]
+base = r / 'base'
+prior = fault.startswith('prior-')
+d = base / 'releases' / ('v1' if prior else 'v2')
+pointer = base / 'release.json' if prior else d / 'release.json'
+p = json.loads(pointer.read_bytes())
+ep = Path(p['endpoints']['path'])
+specs = json.loads(ep.read_bytes())
+args = specs['dailyrecord']['args']
+if fault == 'wrong-launcher':
+    args[-2] = str(r / 'wrong.py')
+elif fault == 'misplaced-json':
+    args.insert(0, args.pop())
+elif fault == 'pin-drift':
+    spec = json.loads(args[-1])
+    spec['pins'][spec['argv'][2]] = '0' * 64
+    args[-1] = json.dumps(spec)
+elif fault == 'unreadable-manifest':
+    Path(p['endpointIdentities']['dailyrecord']['path']).chmod(0o600)
+elif fault == 'prior-lock':
+    args[4] = str(r.parent / 'outside.lock')
+elif fault == 'prior-launcher':
+    args[-2] = str(r.parent / 'native-endpoint-v2.py')
+elif fault == 'missing-caller':
+    (d / 'direct-probe.mjs').rename(r / 'direct-probe.mjs')
+elif fault == 'textbook':
+    p['textbookStructure']['sha256'] = '0' * 64
+ep.write_text(json.dumps(specs))
+p['endpoints']['sha256'] = hashlib.sha256(ep.read_bytes()).hexdigest()
+pointer.write_text(json.dumps(p))
+PY
+    cp "$b/release.json" "$r/at-refusal.pointer"
+    run 1 o v2env "$r" "${activate[@]}" --probe
+    case "$fault" in
+      prior-lock) grep -q '^install_test_path_outside_root@account-lock' o.err ;;
+      prior-launcher) grep -q '^install_test_path_outside_root@launcher' o.err ;;
+      missing-caller) grep -q '^direct_probe_caller_missing' o.err ;;
+      textbook) grep -q '^copy_hash_mismatch@textbookStructure' o.err ;;
+      *) grep -q '^release_endpoint_identity_mismatch' o.err ;;
+    esac || fail "$fault: $(cat o.err)"
+    cmp -s "$r/at-refusal.pointer" "$b/release.json" && cmp -s "$r/before.memory" "$b/memory-bindings.json" ||
+      fail "$fault changed the active files"
+    [ ! -e "$r/spawned" ] || fail "$fault spawned an endpoint"
+    chmod 644 "$m"
+    if [ "$fault" = missing-caller ]; then mv "$r/direct-probe.mjs" "$d/"; fi
+    if [[ "$fault" == prior-* ]]; then
+      # Reset the mutated prior graph and verify the before-state for the next refusal.
+      cp "$r/legacy-v1-endpoints.json" "$b/releases/v1/endpoints.json"
+      cp "$r/before.pointer" "$b/release.json"
+    fi
+  done
+}
+v2_scratch_identity_and_restore() {
+  local r=$tmp/v2-use b=$tmp/v2-use/base
+  mk_v2_base "$r"
+  run 0 o v2stage "$r" v2 --account-lock "$r/account.lock"
+  run 0 o v2env "$r" python3 -I "$inst/endpoint_install.py" "$commit" v2 v2     --format 2 --base "$b" --artifacts "$r/artifacts" --probe --activate
+  grep -q '^probe direct_probe of v2 identity ' o && grep -q '^probe pc_render of v2 identity ' o ||
+    fail "v2 non-MCP identity probes: $(cat o o.err)"
+  run 0 o v2env "$r" python3 -I "$inst/policy_install.py" "$commit" policy policy     --base "$b" --artifacts "$r/artifacts" --policy --probe --activate
+  grep -q '^activated policy previous v2' o || fail "policy on v2: $(cat o o.err)"
+  run 0 o v2env "$r" python3 -I "$inst/registry_surface_install.py" surface "$b/releases/policy/surface.json" dailyrecord -     --base "$b" --commit "$commit" --activate
+  run 0 o v2env "$r" env ACADEMY_MCP_INSTALL_TEST_BUILD="$r/build" python3 -I "$inst/endpoint_install.py"     "$commit" named named --endpoint pc_render --entry src/pc-render-server.ts --base "$b" --artifacts "$r/artifacts" --probe --activate
+  grep -q '^probe pc_render of named identity ' o && grep -q '^activated named previous surface' o ||
+    fail "named v2 install: $(cat o o.err)"
+  run 0 o v2env "$r" env ACADEMY_MCP_INSTALL_TEST_BUILD="$r/build" python3 -I "$inst/loop_install.py" "$commit" loop none     --base "$b" --format 2 --artifacts "$r/artifacts" --artifact-name loop --account-lock "$r/account.lock"     --native-launcher "$r/native-endpoint-v2.py" --pc-render-launcher "$r/pc-render-endpoint.py"
+  cmp -s "$b/release.json" "$b/releases/named/release.json" || fail "loop staging moved the pointer"
+  [ -f "$b/releases/loop/direct-probe.mjs" ] || fail "loop assembly omitted the probe caller"
+  python3 -I - "$b" "$r/account.lock" "$(command -v bun)" <<'PY'
+import hashlib, json, os, stat, subprocess, sys
+from pathlib import Path
+base, lock, bun = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+release = json.loads((base / 'release.json').read_bytes())
+assert release['schemaVersion'] == 'academy.mcp-release/2'
+assert release['generation'] == 'named'
+assert release['textbookStructure']['sha256'] == hashlib.sha256(Path(release['textbookStructure']['path']).read_bytes()).hexdigest()
+eps = json.loads(Path(release['endpoints']['path']).read_bytes())
+assert (base / 'releases/named/direct-probe.mjs').is_file()
+for name, ref in release['endpointIdentities'].items():
+    mf = Path(ref['path'])
+    assert stat.S_IMODE(mf.stat().st_mode) in (0o644, 0o444)
+    manifest = json.loads(mf.read_bytes())
+    wrapped = json.loads(eps[name]['args'][-1])
+    assert wrapped['pins'] == {**{a['path']: a['sha256'] for a in manifest['artifacts']}, str(mf): ref['sha256']}
+    if name == 'pc_render':
+        assert 'accountLockPath' not in manifest and '--pc-executor' in wrapped['argv']
+    else:
+        assert manifest['accountLockPath'] == lock and '--pc-executor' not in wrapped['argv']
+assert not any(r['endpoint'] in {'direct_probe', 'pc_render'} for r in json.loads(Path(release['registry']['path']).read_bytes()))
+assert [t['name'] for t in json.loads(Path(release['surface']['path']).read_bytes())['tools']] == ['academy_runtime_identity']
+requests = [{'id':1,'method':'initialize','params':{'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}}},
+            {'method':'notifications/initialized'}, {'id':2,'method':'tools/call','params':{'name':'academy_runtime_identity','arguments':{}}}]
+with subprocess.Popen([bun, '--no-env-file', str(base / 'launcher.mjs')], env={**os.environ, 'ACADEMY_MCP_INSTALL_DIR': str(base)},
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+    child.stdin.write(''.join(json.dumps({'jsonrpc':'2.0', **m}) + '\n' for m in requests))
+    child.stdin.flush()
+    for line in child.stdout:
+        msg = json.loads(line)
+        if msg.get('id') == 2:
+            identity = msg['result']['structuredContent']
+            assert identity['sessionCacheActive'] is True and identity['lockPath'] == lock
+            assert identity['generation'] == release['generation'] and identity['schemaVersion'] == release['schemaVersion']
+            break
+    else:
+        raise AssertionError('runtime identity response missing')
+    child.terminate()
+PY
+  cp "$b/release.json" "$r/v2.pointer"; cp "$b/memory-bindings.json" "$r/v2.memory"
+  run 0 o v2env "$r" python3 -I "$inst/loop_install.py" --restore "$b/pointers/pointer.before-v2.base.json" --base "$b"
+  cmp -s "$b/release.json" "$b/releases/v1/release.json" && [ ! -e "$b/memory-bindings.json" ] ||
+    fail "v2 to v1 did not restore exact prior state"
+  local kept; kept=$(sed -n 's/^kept //p' o)
+  run 0 o v2env "$r" python3 -I "$inst/loop_install.py" --restore "$kept" --base "$b"
+  cmp -s "$b/release.json" "$r/v2.pointer" && cmp -s "$b/memory-bindings.json" "$r/v2.memory" ||
+    fail "v1 to v2 did not restore exact prior state"
+}
+v2_invalid_graph_preserves_pointer
+v2_scratch_identity_and_restore
 echo "test-academy-mcp-install: ok"

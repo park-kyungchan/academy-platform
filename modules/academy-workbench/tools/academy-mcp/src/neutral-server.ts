@@ -17,7 +17,7 @@ import {basename} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
 import {resolvedDateOf} from './read-input.ts';
-import {loadRuntimeRelease,withoutRetiredTools,type ToolSurface} from './runtime-release.ts';
+import {dailyrecordLaunchIdentity,loadRuntimeRelease,withoutRetiredTools,type ToolSurface} from './runtime-release.ts';
 import {observeAttribution} from './dailyrecord-workflow.ts';
 import {dailyRecordWorkflowToolSchemas} from './dailyrecord.ts';
 import {surfaceListing,runtimeIdentityTool,renderAdmittedDates} from './surface-listing.ts';
@@ -245,7 +245,7 @@ const registry=initialRelease?.registry??withoutRetiredTools<any>(JSON.parse(rea
 let sawRelease=initialRelease!==null;
 async function activeRelease(){
  const release=await loadRuntimeRelease(base);
- if(!release){if(sawRelease)throw Error('release_pointer_missing');return {registry,endpoints,generation:null,identity:{graphQualification:'legacy_graph_incomplete',surfaceSha256:null},endpointIdentities:{} as Record<string,unknown>,surface:undefined as ToolSurface|undefined,textbookStructure:null};}
+ if(!release){if(sawRelease)throw Error('release_pointer_missing');return {registry,endpoints,generation:null,identity:{graphQualification:'legacy_graph_incomplete',surfaceSha256:null,...dailyrecordLaunchIdentity(endpoints.dailyrecord)},endpointIdentities:{} as Record<string,unknown>,surface:undefined as ToolSurface|undefined,textbookStructure:null};}
  sawRelease=true;
  if(release.identity.bridgeSha256!==null&&release.identity.bridgeSha256!==loadedBridgeSha256)throw Error('release_bridge_identity_mismatch');
  return {registry:release.registry,endpoints:release.endpoints,paperScopes:release.paperScopes,generation:release.generation,identity:release.identity,endpointIdentities:release.endpointIdentities,surface:release.surface,textbookStructure:release.textbookStructure};

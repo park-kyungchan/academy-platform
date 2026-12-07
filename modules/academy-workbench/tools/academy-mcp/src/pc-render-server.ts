@@ -244,6 +244,7 @@ export async function servePcRenderEndpoint(argv:readonly string[]=process.argv.
   let exit=0;
   try{
     const runtimeIdentity=await runtimeIdentityConfiguration(argv);
+    if(runtimeIdentity.identity&&runtimeIdentity.identity.manifest.endpoint!=='pc_render')throw Error('release_endpoint_identity_mismatch');
     const parsed=parsePcRenderArgs(runtimeIdentity.remainingArgs);
     const pc=await pcExecutorConfiguration(parsed.remainingArgs,{lockDir:parsed.lockDir},options);
     if(pc.remainingArgs.length>0)throw Error('pc_executor_arguments_invalid');
