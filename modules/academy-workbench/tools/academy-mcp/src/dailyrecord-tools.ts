@@ -1,15 +1,9 @@
 import {academyRoutingDescription} from './routing-context.ts';
 import type {McpServer} from '@modelcontextprotocol/server';
 import {readOnlyAnnotations} from './contracts.ts';
-import {DailyRecordService,dailyRecordIntakeSchema,dailyRecordReviewSchema,dailyRecordSaveSchema,dailyRecordReconcileSchema,dailyRecordExecutionStatusSchema,prestudyGetSchema,prestudyReportGetSchema,textbookSectionResultsGetSchema,clinicPaperStatusGetSchema,itemSectionTraceSchema,studentMetadataGetSchema,type DailyRecordParentSafeguard} from './dailyrecord.ts';
+import {DailyRecordService,dailyRecordSaveSchema,type DailyRecordParentSafeguard} from './dailyrecord.ts';
 import {dailyRecordSaveAdmissionSchema,type DailyRecordSaveAdmission} from './dailyrecord-save-admission.ts';
-import {studentResolveInputSchema} from './student-resolver.ts';
 import {readPinnedLocalBytes} from './item-label-store.ts';
-import {dailyRecordGetSchema,dailyRecordGetDescription} from './dailyrecord-read.ts';
-import {z} from 'zod';
-import {itemAnswerLookupSchema} from './item-answer-lookup.ts';
-import {OfficialReportPdfService,officialReportPdfGetSchema} from './official-report-pdf.ts';
-import {PaperPrintPdfService,paperPrintPdfGetSchema} from './paper-print-pdf.ts';
 
 export function registerDailyRecordTools(server:McpServer,service=new DailyRecordService()){
   const annotations={...readOnlyAnnotations,openWorldHint:service.backend!==null,idempotentHint:service.backend===null};

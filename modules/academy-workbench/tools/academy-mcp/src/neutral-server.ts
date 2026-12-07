@@ -27,7 +27,7 @@ import {bridgeBindingReader} from './historical-binding-reader.ts';
 import {preResolvedBindingsSchema,type PreResolvedBinding} from './book-key-resolver.ts';
 
 const processStartedAt=new Date().toISOString();
-const memoryBindings=bridgeBindingReader(process.argv.slice(2).filter(a=>a!=='--discover'),process.env.ACADEMY_MCP_INSTALL_DIR??'/root/.local/share/academy-mcp');
+const memoryBindings=bridgeBindingReader(process.argv.slice(2).filter(a=>a!=='--discover'),process.env.ACADEMY_MCP_INSTALL_DIR??'/root/.local/share/academy-mcp-host-20261106');
 const PRE_RESOLVED_TOOLS:ReadonlySet<string>=new Set(['academy_book_report_get','academy_textbook_results_get','academy_student_brief_get']);
 
 async function withPreResolvedBindings(name:string,args:Record<string,unknown>):Promise<Record<string,unknown>>{
@@ -187,7 +187,7 @@ function runPcRenderEndpoint(
 }
 
 const loadedBridgeSha256=createHash('sha256').update(readFileSync(process.argv[1]!)).digest('hex');
-const base=process.env.ACADEMY_MCP_INSTALL_DIR??'/root/.local/share/academy-mcp';
+const base=process.env.ACADEMY_MCP_INSTALL_DIR??'/root/.local/share/academy-mcp-host-20261106';
 const initialRelease=await loadRuntimeRelease(base).catch(async error=>{
  const failure=publicReadFailure(error,'release_discovery_unavailable');
  const reason='reason' in failure?` reason=${failure.reason}`:'';

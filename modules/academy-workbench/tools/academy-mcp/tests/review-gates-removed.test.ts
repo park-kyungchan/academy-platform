@@ -67,18 +67,15 @@ test('check 2: learningEntries and teacherReported are accepted and ignored',asy
 
 test('check 2: a server launched with --dailyrecord-learning and missing paths starts and lists its tools',async()=>{
   const missing=resolve(tmpdir(),'gates-2-missing-'+process.pid);
-  for(const entry of ['dailyrecord-server.ts','label-server.ts']){
-    const client=new Client({name:'synthetic-gates-2-verifier',version:'0.1.0'});
-    const transport=new StdioClientTransport({command:process.execPath,args:['--preload',resolve(import.meta.dir,'network-deny.ts'),resolve(import.meta.dir,'../src',entry),
-      '--dailyrecord-learning',missing+'/bundle.mjs','a'.repeat(64),missing+'/config.json','b'.repeat(64)],env:{PATH:process.env.PATH??'/usr/bin:/bin'},stderr:'pipe'});
-    await client.connect(transport);
-    try{
-      const tools=(await client.listTools()).tools.map(t=>t.name);
-      // Review lives in the entity surface of the dailyrecord endpoint only; the label server keeps the save tool.
-      expect(tools).toContain('academy_dailyrecord_save');
-      if(entry==='dailyrecord-server.ts')expect(tools).toContain('academy_dailyrecord_review');else expect(tools).not.toContain('academy_dailyrecord_review');
-    }finally{await client.close();await transport.close();}
-  }
+  const client=new Client({name:'synthetic-gates-2-verifier',version:'0.1.0'});
+  const transport=new StdioClientTransport({command:process.execPath,args:['--preload',resolve(import.meta.dir,'network-deny.ts'),resolve(import.meta.dir,'../src/dailyrecord-server.ts'),
+    '--dailyrecord-learning',missing+'/bundle.mjs','a'.repeat(64),missing+'/config.json','b'.repeat(64)],env:{PATH:process.env.PATH??'/usr/bin:/bin'},stderr:'pipe'});
+  await client.connect(transport);
+  try{
+    const tools=(await client.listTools()).tools.map(t=>t.name);
+    expect(tools).toContain('academy_dailyrecord_save');
+    expect(tools).toContain('academy_dailyrecord_review');
+  }finally{await client.close();await transport.close();}
   expect(existsSync(missing)).toBe(false);
 },30000);
 

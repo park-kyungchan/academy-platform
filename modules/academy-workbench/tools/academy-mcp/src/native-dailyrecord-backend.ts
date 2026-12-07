@@ -6,27 +6,23 @@ import {dirname,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {z} from 'zod';
 import {readPinnedLocalBytes} from './item-label-store.ts';
-import {dailyRecordObservationSchema,studentMetadataBatchSchema,type DailyRecordReadBackend,type DailyRecordWriteBackend,type DailyRecordObservation,type StudentMetadataBatch,type StudentMetadataObservation,studentMetadataGetSchema,type StudentMetadataGet,type DailyRecordSaveFieldStatus,type TextbookSectionResults,type TextbookSectionObservation,type PrestudyGet,type PrestudyObservation,type PrestudyReportGet,type PrestudyReportObservation,type TextbookSectionResultsGet,type TextbookSectionResultsByNameInput,type HistoricalReportSummary,type TextbookSectionIndexObservation,type TextbookSectionResultsByNameObservation,type ItemSectionTrace,type ItemSectionTraceObservation} from './dailyrecord.ts';
+import {dailyRecordObservationSchema,studentMetadataBatchSchema,type DailyRecordReadBackend,type DailyRecordWriteBackend,type DailyRecordObservation,type StudentMetadataBatch,type StudentMetadataObservation,studentMetadataGetSchema,type StudentMetadataGet,type DailyRecordSaveFieldStatus} from './dailyrecord.ts';
 import {createDailyRecordSaveAdmission,liveSaveRequestEvidence,type DailyRecordSaveAdmission,type DailyRecordSaveApproval} from './dailyrecord-save-admission.ts';
 import type {DailyRecordActionApproval} from './dailyrecord-workflow.ts';
 import type {DailyRecordField} from './dailyrecord-context.ts';
 import {dailyRecordDateSchema,type DailyRecordScope} from './dailyrecord-context.ts';
 import {AcademyReadFailure} from './read-failure.ts';
 import {resolveStudentByName} from './student-resolver.ts';
-import {persistTextbookPdf,type TextbookCatalogObservation,type TextbookPdfObservation,type TextbookSchoolLevel} from '../../../../../apps/academy/dc-gang-a/src/lms/textbookCatalogRead';
+import {persistTextbookPdf,type TextbookPdfObservation,type TextbookSchoolLevel} from '../../../../../apps/academy/dc-gang-a/src/lms/textbookCatalogRead';
 import {isTextbookBookLabel} from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead';
-import {itemAnswerLookupSchema} from './item-answer-lookup.ts';
 import {bookSelectionOf,chooseBookBinding,type BookSelection} from './read-input.ts';
 import type {HistoricalBindingReader} from './historical-binding-reader.ts';
 import {COURSE_D_MANAGE_PATH,REG_APP_COMMAND_PATH} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry';
 import {runInRequestMode} from '../../../../../apps/academy/dc-gang-a/src/lms/readModeGuard';
 import {BookKeysCache,preResolvedBindingsSchema,resolveBookKey,type CourseRow,type PreResolvedBinding} from './book-key-resolver.ts';
 import {COURSE_BOOK_REPORT_PATH,courseBookSummary,verifyCourseBookReport,type CourseBookReport} from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport';
-import {TEXTBOOK_SECTION_NOT_IN_EITHER} from '../../../../../apps/academy/dc-gang-a/src/lms/textbookSectionIndex';
 import type {DailyRecordTeacherScope} from './dailyrecord-read.ts';
-import type {PrestudyView} from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead';
 import type {LmsScheduleInput,LmsScheduleRead} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsScheduleRead';
-import type {StudentHistoryInput,StudentHistoryRead} from '../../../../../apps/academy/dc-gang-a/src/lms/studentHistoryRead';
 import type {PaperExamRow,PaperPrintCase} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
 import type {SourceTransport} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient';
 
@@ -48,7 +44,6 @@ type Row=Target&{fields:Record<string,string>};
 interface SourcePort {
   readCismReport?(input:{teacherLabel:string;date:string}):Promise<CismReport>;
   applyCismField?(input:{teacherLabel:string;date:string;fieldRef:string;before:string;after:string;wireSha256:string;completeExistingNarrative?:boolean},authorize:()=>Promise<boolean>,recordAcknowledgement?:(value:{contentType:string;raw:Uint8Array;sha256:string})=>Promise<void>):Promise<{status:'persisted';fieldRef:string;report:CismReport}>;
-  readTextbookCatalog?(input:{teacherLabel:string;schoolLevel:TextbookSchoolLevel}):Promise<TextbookCatalogObservation>;
   readTextbookPdf?(input:{teacherLabel:string;schoolLevel:TextbookSchoolLevel;documentRef:string}):Promise<TextbookPdfObservation>;
   readPaperExamList?(paperNo:string):Promise<PaperExamRow[]>;
   readPaperPrintSource?(paperNo:string,printCase:PaperPrintCase):Promise<Record<string,unknown>>;
@@ -80,9 +75,7 @@ interface SourcePort {
    * send a student key. Key/name equality is verified by the projection layer, never as
    * request input. No sequential key probing, before or after. */
   searchStudentsByName?(input:{teacherLabel:string;studentName:string}):Promise<unknown>;
-  readPrestudy?(input:{teacherLabel:string;studentName:string;view?:PrestudyView}):Promise<{view?:PrestudyView;waiting?:unknown[];completed?:unknown[];summary?:unknown[];observedAt:string;coverage:string}>;
   readLmsSchedule?(input:{teacherLabel:string;resolvedStudent?:{studentId:string;displayName:string}}&LmsScheduleInput):Promise<LmsScheduleRead&{observedAt:string;coverage:string}>;
-  readStudentHistory?(input:{teacherLabel:string;resolvedStudent:{studentId:string;displayName:string|null}}&StudentHistoryInput):Promise<StudentHistoryRead&{observedAt:string;coverage:string}>;
   /** The gated clinic write (specs/academy-mcp/gated-writes.md): one page GET and one `TestpageSelectExServlet` POST form. */
   readClinicWirePage?(path:'/servlet/controller.coursemanage.TextBookManageServlet?reqCmd=getTextBookMain'|'/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main'):Promise<string>;
   postTestpageSelectEx?(fields:{p_process:string}&Record<string,string>,onRawAnswer?:(value:{contentType:string;raw:Uint8Array;sha256:string})=>void|Promise<void>):Promise<string>;
@@ -91,40 +84,21 @@ interface SourcePort {
   postExamRead?(path:string,fields:Record<string,string>):Promise<string>;
   writeExamGet?(path:string):Promise<string>;
   writeExamMultipart?(path:string,members:readonly (readonly [string,string])[]):Promise<string>;
-  readPrestudyReport?(input:{teacherLabel:string;studentName:string;studentKey:string;prestudyKey:string}):Promise<{sections:unknown[];scores:number[];prestudyKey:string;sourceRecord:{prestudyKey:string;unitLabel:string|null;dateLiteral:string|null};encodingResult:string|null;observedAt:string;coverage:string}>;
   readTextbookBindings?(input:{teacherLabel:string;studentName:string;studentKey:string}):Promise<{courseKey:string;bookNo:string;studentKey:string;bookLabel:string}[]>;
-  inspectTextbookIndex?(input:unknown):Promise<{rows:{sourceTitle:string;paperKey?:string;attemptKey?:string;paperNo?:null;sourceDate:{literal:string|null;meaning:string};sources?:string[]}[];indexBasis?:string;coverage?:string}>;
-  /** Direct-key historical reads (specs/academy-mcp/direct-key-lookup.md R3): the wrong-answer
-   * note, the course-book report and, for sourceTitles, the single-user result of a verified attempt. */
-  readHistoricalTextbookIndex?(input:HistoricalKeys):Promise<{rows:{sourceTitle:string;paperKey:string;attemptKey:string;sourceDate:{literal:string|null;meaning:string}}[];observedAt:string}>;
   readCourseBookReport?(input:HistoricalKeys):Promise<CourseBookReport>;
   /** One read-only report view of ReportViewServlet (specs/academy-mcp/direct-key-lookup.md R8): its POST form is
    * made and the view name validated by the client (reportViewClient.ts); the answer is the view's JSON. */
   readReportView?(view:string,params:Record<string,unknown>):Promise<Record<string,unknown>>;
-  readHistoricalTextbookSections?(input:HistoricalKeys&{attempts:{sourceTitle:string;paperKey:string;attemptKey:string;sourceDateLiteral:string|null}[]}):Promise<{family:string;status:string;records:SectionRecord[];observedAt:string;coverage:string}>;
 }
 type HistoricalKeys={teacherLabel:string;studentKey:string;studentName:string;courseKey:string;bookNo:string};
-type SectionRecord={sourceTitle:string;studentKey:string;studentName:string;courseKey:string;bookNo:string;paperKey?:string;attemptKey?:string;paperNo?:null;
-  score:number;items:{originalOrdinal:string;lectureKey?:string|number|null;outerLectureKey?:string|number|null;scoring:string}[];sourceDate:{literal:string|null;precision:string;meaning:string}};
 type LiveBinding={courseKey:string;bookNo:string;studentKey:string;bookLabel:string};
-/**
- * The attempt keys of an answer row (specs/academy-mcp/direct-key-lookup.md R14): `testingNo` is the source row's attempt key and
- * `paperNo` its paper number, strings of decimal digits. A row without its attempt key, or whose paper number the client marked
- * `paperNo: null` (another source row of the attempt carries another one), is not tied to one source row: null, never another row's.
- */
-export function attemptKeysOf(row:object):{testingNo:string|null;paperNo:string|null}{
-  const digits=(value:unknown)=>typeof value==='string'&&/^[0-9]{1,16}$/.test(value)?value:null;
-  const source=row as {attemptKey?:unknown;paperKey?:unknown;paperNo?:unknown};
-  const testingNo=digits(source.attemptKey);
-  return {testingNo,paperNo:testingNo===null||source.paperNo===null?null:digits(source.paperKey)};
-}
 /** The positive-integer key rule of R6, as readLiteralKey of the LMS client takes it. */
 const directKey=(value:string)=>/^[1-9][0-9]{0,15}$/.test(value)&&Number(value)<=Number.MAX_SAFE_INTEGER;
 /** The book a call reads: a live binding (R1), historical keys (R2), or a question to the teacher. */
 type BookChoiceResult=
   |{kind:'live';binding:LiveBinding;bookSelection:{bookSelection?:BookSelection}}
   |{kind:'historical';courseKey:string;bookNo:string;label:string|null;source?:'explicit'|'book_keys_cache'|'edu_academy_memory';bookSelection:{bookSelection?:BookSelection}}
-  |{kind:'interview';candidates:{bookLabel:string;bookNo:string;courseKey?:string}[];hints:boolean;bookSelection:{bookSelection?:BookSelection}};
+  |{kind:'interview';candidates:{bookLabel:string;bookNo:string}[];bookSelection:{bookSelection?:BookSelection}};
 const normalizedTitle=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[\s\[\](){}<>「」『』【】·,._~-]+/g,'');
 /** The report's book title agrees with a known label: the same text when normalized, one inside
  * the other, or the label's book words (brand, grade-term, volume) agreeing with the title alone. */
@@ -216,15 +190,6 @@ function projectStudentMetadata(query:StudentMetadataBatch['queries'][number],va
 
 /** Consumer transport glue. The existing Education client owns authentication, parsing,
  * source/wire qualification and independent occurrence binding. This port never writes. */
-/** specs/academy-mcp/lms-reads.md R4 and R8 at the MCP boundary: a source port that still raises the prestudy parsers' own
- * codes (an older client) answers the public codes `authentication_required` and `source_rejected`. */
-function publicPrestudyRefusal(error:unknown):never{
-  const message=error instanceof Error?error.message:'';
-  if(message==='prestudy_authentication_required')throw Error('authentication_required');
-  if(message==='prestudy_source_rejected')throw Error('source_rejected');
-  throw error;
-}
-
 /** DR-R5: the session mode of the running tool call. `*_save` tools run as `write` (fresh `authenticate()`, never the cache, never a retry);
  * everything else is a read or review that may reuse the owner session cache. */
 export type OwnerSessionMode='read'|'write';
@@ -375,11 +340,6 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     const {blockData:_blockData,...report}=outcome.report;
     return {...outcome,report};
   }
-  async readTextbookCatalog(schoolLevel:TextbookSchoolLevel='middle'):Promise<TextbookCatalogObservation>{
-    if(!this.client.readTextbookCatalog)throw Error('textbook_catalog_source_port_unavailable');
-    await this.#authenticate();
-    return this.client.readTextbookCatalog({teacherLabel:this.admission.teacherLabel,schoolLevel});
-  }
   /** `getTestExamList` of one paper (a read) for the gated exam write. */
   async readPaperExamList(paperNo:string):Promise<PaperExamRow[]>{
     if(!this.client.readPaperExamList)throw Error('paper_print_source_port_unavailable');
@@ -409,84 +369,6 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     if(!this.client.readTextbookPdf)throw Error('textbook_pdf_source_port_unavailable');
     await this.#authenticate();
     return this.client.readTextbookPdf({teacherLabel:this.admission.teacherLabel,schoolLevel,documentRef});
-  }
-  /** Exact textbook section grading through the owner client's textbook
-   * family. Titles are the source's own names and every returned record is
-   * re-bound to the request. */
-  async readTextbookSections(input:Readonly<TextbookSectionResults>):Promise<TextbookSectionObservation>{
-    return this.#textbookSections(await this.#studentByName(input.displayName),input);
-  }
-  async #textbookSections(student:{studentId:string;displayName:string},input:Readonly<TextbookSectionResults>):Promise<TextbookSectionObservation>{
-    await this.#authenticate();
-    const raw=await this.client.execute({family:'textbook',teacherLabel:this.admission.teacherLabel,studentKey:student.studentId,
-      studentName:student.displayName,courseKey:input.courseKey,bookNo:input.bookNo,sourceTitles:[...input.sourceTitles],gradeViewAdmission:true}) as unknown as {
-        family:string;status:string;records:SectionRecord[];observedAt:string;coverage:string};
-    if(raw.family!=='textbook'||raw.status!=='observed'||!Array.isArray(raw.records)||raw.records.length!==input.sourceTitles.length)
-      throw Error('textbook_section_result_unqualified');
-    const records=raw.records.map(r=>{
-      if(r.studentKey!==student.studentId||r.studentName!==student.displayName||r.courseKey!==input.courseKey||r.bookNo!==input.bookNo
-        ||!input.sourceTitles.includes(r.sourceTitle)||typeof r.score!=='number'||!Array.isArray(r.items)
-        ||r.items.some(i=>i.scoring!=='O'&&i.scoring!=='X'))throw Error('textbook_section_result_unqualified');
-      const items=r.items.map(i=>({ordinal:String(i.originalOrdinal),lectureKey:i.lectureKey==null?null:String(i.lectureKey),outerLectureKey:i.outerLectureKey==null?null:String(i.outerLectureKey),scoring:i.scoring as 'O'|'X'}));
-      return {sourceTitle:r.sourceTitle,...attemptKeysOf(r),score:r.score,correctCount:items.filter(i=>i.scoring==='O').length,itemCount:items.length,items,
-        sourceDate:{literal:r.sourceDate?.literal??null,precision:String(r.sourceDate?.precision??'unknown'),meaning:String(r.sourceDate?.meaning??'source_apply_date_not_exact_grade_time')}};
-    });
-    return {student:{studentId:student.studentId,displayName:student.displayName},courseKey:input.courseKey,bookNo:input.bookNo,
-      records,observedAt:raw.observedAt,coverage:'exact_selected_existing_records_not_whole_book'};
-  }
-  /** Prestudy video read for one student. Source waiting/completed
-   * list membership and summary AI literals are projected without video
-   * URLs, and teacher judgment is always reported separately as null. */
-  async readPrestudyByName(input:Readonly<PrestudyGet>):Promise<PrestudyObservation>{
-    if(!this.client.readPrestudy)throw Error('prestudy_source_port_unavailable');
-    const student=await this.#studentByName(input.displayName);
-    await this.#authenticate();
-    const view=input.view??'videos';
-    const raw=await this.client.readPrestudy({teacherLabel:this.admission.teacherLabel,studentName:student.displayName,view}).catch(publicPrestudyRefusal);
-    const row=z.object({unitLabel:z.string().max(2000),dateLiteral:z.string().max(200),statusLiteral:z.string().max(2000),prestudyKey:key});
-    const summaryRow=z.object({unitLabel:z.string().max(2000),dateLiteral:z.string().max(200),aiScoreLiteral:z.string().max(200),ratingLiteral:z.string().max(200),
-      reportAvailable:z.boolean(),videoAvailable:z.boolean()});
-    // lms-reads.md R1: a view answers the lists of its own requests only; a list it did not request is absent, never empty.
-    const wanted={waiting:view!=='teacher_summary',completed:view==='videos',summary:view!=='incomplete'};
-    const pick=<T>(name:'waiting'|'completed'|'summary',schema:z.ZodType<T>):T[]|undefined=>{
-      const value=raw[name];
-      if(!wanted[name]){if(value!==undefined)throw Error('prestudy_scope_conflict');return undefined;}
-      return z.array(schema).max(1000).parse(value);
-    };
-    const waiting=pick('waiting',row),completed=pick('completed',row),summary=pick('summary',summaryRow);
-    return {student:{studentId:student.studentId,displayName:student.displayName},view,...(waiting?{waiting}:{}),...(completed?{completed}:{}),...(summary?{summary}:{}),
-      teacherJudgment:null,observedAt:raw.observedAt,coverage:raw.coverage};
-  }
-  /** One page of attendance, the study schedule, the course study manager or the test results (specs/academy-mcp/lms-reads.md). The
-   * pages are the teacher's own: no student name or key is looked up, except for the test results of a student (family da, fa, na): the
-   * student is found by name first, as for the official report views (the launch's own pair, else the name search), and the page's
-   * rows are kept for that student's key. New-student diagnosis results (family new_diag) look no one up. */
-  async readLmsSchedule(input:Readonly<LmsScheduleInput>):Promise<LmsScheduleRead&{observedAt:string;coverage:string}>{
-    if(!this.client.readLmsSchedule)throw Error('lms_schedule_source_port_unavailable');
-    let resolvedStudent:{studentId:string;displayName:string}|undefined;
-    if(input.view==='test_results'&&input.family!=='new_diag'){
-      if(typeof input.displayName!=='string')throw Error('tool_input_invalid');
-      resolvedStudent=await this.#studentByName(input.displayName);
-    }
-    await this.#authenticate();
-    return this.client.readLmsSchedule({...structuredClone(input) as LmsScheduleInput,teacherLabel:this.admission.teacherLabel,...(resolvedStudent?{resolvedStudent}:{})});
-  }
-  /** Read-only student handover history (specs/academy-mcp/student-history.md). Accepts either studentKey
-   * directly or displayName (resolved through the existing launch pair or student name search). */
-  async readStudentHistory(input:Readonly<StudentHistoryInput>):Promise<StudentHistoryRead&{observedAt:string;coverage:string}>{
-    if(!this.client.readStudentHistory)throw Error('student_history_source_port_unavailable');
-    let resolvedStudent:{studentId:string;displayName:string|null};
-    if(typeof input.displayName==='string'){
-      const found=await this.#studentByName(input.displayName);
-      resolvedStudent={studentId:found.studentId,displayName:found.displayName};
-    }else if(typeof input.studentKey==='string'){
-      const known=this.admission.students.find(s=>s.studentId===input.studentKey);
-      resolvedStudent={studentId:input.studentKey,displayName:known?.displayName??null};
-    }else{
-      throw Error('tool_input_invalid');
-    }
-    await this.#authenticate();
-    return this.client.readStudentHistory({...structuredClone(input) as StudentHistoryInput,teacherLabel:this.admission.teacherLabel,resolvedStudent});
   }
   /** One GET of a pinned wire page of the gated clinic write. */
   async readClinicWirePage(path:'/servlet/controller.coursemanage.TextBookManageServlet?reqCmd=getTextBookMain'|'/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main'):Promise<string>{
@@ -525,30 +407,11 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     await this.#authenticate();
     return this.client.writeExamMultipart(path,members.map(([n,v])=>[n,v] as [string,string]));
   }
-  /** AI prestudy report for one exact record of one student. The
-   * client binds the detail record to the student key before following
-   * its analysis key. Report text stays in this return value only. */
-  async readPrestudyReportByName(input:Readonly<PrestudyReportGet>):Promise<PrestudyReportObservation>{
-    if(!this.client.readPrestudyReport)throw Error('prestudy_report_source_port_unavailable');
-    const student=await this.#studentByName(input.displayName);
-    await this.#authenticate();
-    const raw=await this.client.readPrestudyReport({teacherLabel:this.admission.teacherLabel,studentName:student.displayName,studentKey:student.studentId,prestudyKey:input.prestudyKey}).catch(publicPrestudyRefusal);
-    if(raw.prestudyKey!==input.prestudyKey)throw Error('prestudy_report_result_unqualified');
-    const sourceRecord=z.object({prestudyKey:z.string().regex(/^[1-9][0-9]{0,15}$/),unitLabel:z.string().min(1).max(500).nullable(),dateLiteral:z.string().min(1).max(200).nullable()}).strict().parse(raw.sourceRecord);
-    if(sourceRecord.prestudyKey!==input.prestudyKey)throw Error('prestudy_report_scope_conflict');
-    const section=z.object({title:z.string().min(1).max(500),subtitle:z.string().max(1000).nullable(),
-      blocks:z.array(z.object({heading:z.string().max(1000).nullable(),text:z.string().min(1).max(20000)})).min(1).max(60)});
-    const sections=z.array(section).min(1).max(16).parse(raw.sections);
-    const scores=z.array(z.number()).max(20).parse(raw.scores);
-    const encodingResult=z.string().max(200).nullable().parse(raw.encodingResult);
-    return {student:{studentId:student.studentId,displayName:student.displayName},prestudyKey:raw.prestudyKey,
-      sourceRecord,sections,scores,encodingResult,observedAt:raw.observedAt,coverage:raw.coverage};
-  }
   /** Backend half of the textbook-binding contract: a binding whose label
    * is not a qualified book title (percent/date/number/button cell) fails
    * closed here, so a parser drift never reaches the candidate list. */
-  #assertTextbookBindings(bindings:{courseKey:string;bookNo:string;studentKey:string;bookLabel:string}[],studentId:string,allowEmpty=false):void{
-    if(!bindings.length&&!allowEmpty)throw Error('textbook_binding_source_unqualified');
+  #assertTextbookBindings(bindings:{courseKey:string;bookNo:string;studentKey:string;bookLabel:string}[],studentId:string):void{
+    if(!bindings.length)throw Error('textbook_binding_source_unqualified');
     const identities=new Set<string>();
     for(const b of bindings){
       if(b.studentKey!==studentId)throw Error('textbook_binding_scope_conflict');
@@ -557,48 +420,6 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
       if(identities.has(identity))throw Error('textbook_binding_source_unqualified');
       identities.add(identity);
     }
-  }
-  /** Section grading/index with the binding discovered owner-side from the
-   * live progress page. With several registered bindings and no exact
-   * bookLabel the candidate labels are returned for caller selection; with
-   * no titles the observed title index is returned for caller selection. */
-  async readTextbookSectionsByName(input:Readonly<TextbookSectionResultsByNameInput>):Promise<TextbookSectionResultsByNameObservation>{
-    if(!this.client.readTextbookBindings)throw Error('textbook_binding_source_port_unavailable');
-    const student=await this.#studentByName(input.displayName);
-    const fallback=input.allowHistoricalFallback===true;
-    const explicit=fallback&&input.courseKey!==undefined&&input.bookNo!==undefined&&input.studentKey!==undefined
-      ?{courseKey:input.courseKey,bookNo:input.bookNo,studentKey:input.studentKey}:null;
-    // R4: an explicit student key is the resolved student's, before any fallback request.
-    if(explicit&&explicit.studentKey!==student.studentId)throw Error('historical_key_unverified');
-    await this.#authenticate();
-    // Without a book label or explicit keys the live behaviour is unchanged, the fallback included.
-    const historical=fallback&&(explicit!==null||input.bookLabel!==undefined);
-    const bindings=await this.#liveBindings(student,historical);
-    const choice=historical
-      ?await this.#chooseBook(student,bindings,{bookLabel:input.bookLabel,explicit})
-      :this.#chooseLiveBook(student,bindings,input.bookLabel);
-    if(choice.kind==='interview')return this.#bookInterview(student,choice);
-    if(choice.kind==='historical')return this.#historicalTextbook(student,choice,input.sourceTitles);
-    const binding=choice.binding,bookSelection=choice.bookSelection;
-    if(binding.studentKey!==student.studentId)throw Error('textbook_binding_scope_conflict');
-    if(input.sourceTitles){
-      return {...await this.#textbookSections(student,{displayName:input.displayName,purpose:input.purpose,currentRequestRef:input.currentRequestRef,
-        courseKey:binding.courseKey,bookNo:binding.bookNo,sourceTitles:[...input.sourceTitles]}),...bookSelection};
-    }
-    if(!this.client.inspectTextbookIndex)throw Error('textbook_index_source_port_unavailable');
-    const raw=await this.client.inspectTextbookIndex({family:'textbook',teacherLabel:this.admission.teacherLabel,studentKey:student.studentId,
-      studentName:student.displayName,courseKey:binding.courseKey,bookNo:binding.bookNo,sourceTitles:['index'],gradeViewAdmission:true});
-    const index=z.array(z.object({sourceTitle:z.string().min(1).max(2000),
-      sourceDate:z.object({literal:z.string().nullable(),meaning:z.string().max(200)}).passthrough(),
-      sources:z.array(z.string().max(64)).max(4).optional()}).passthrough()).max(1000).parse(raw.rows)
-      .map(r=>({sourceTitle:r.sourceTitle,...attemptKeysOf(r),sourceDate:{literal:r.sourceDate.literal??null,meaning:String(r.sourceDate.meaning??'source_apply_date_not_exact_grade_time')},
-        ...(r.sources?{sources:r.sources}:{})}));
-    const indexBasis=typeof raw.indexBasis==='string'?raw.indexBasis:'wrong_answer_note_only';
-    return {student:{studentId:student.studentId,displayName:student.displayName},courseKey:binding.courseKey,bookNo:binding.bookNo,
-      bookLabel:binding.bookLabel,index,observedAt:new Date().toISOString(),indexBasis,...bookSelection,
-      coverage:indexBasis==='wrong_answer_note_plus_student_paper_search'
-        ?'wrong_answer_note_index_plus_one_observed_student_paper_search_page_for_exact_student_course_book_not_section_grading_not_complete_history'
-        :'wrong_answer_note_title_index_only_for_exact_student_course_book_not_section_grading_not_complete_history'};
   }
   /** The live getTextBookProgress list. The LMS client refuses a page with no book row as
    * textbook_binding_source_unqualified, since such a page cannot prove that the student has no
@@ -627,68 +448,16 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     const choice=bookLabel?chooseBookBinding(bookLabel,bindings):null;
     const bookSelection=choice&&bookLabel?{bookSelection:bookSelectionOf(bookLabel,choice)}:{};
     if(choice?.kind==='interview'||(!choice&&bindings.length>1))
-      return {kind:'interview',candidates:choice?.kind==='interview'?choice.candidates:bindings,hints:true,bookSelection};
+      return {kind:'interview',candidates:choice?.kind==='interview'?choice.candidates:bindings,bookSelection};
     return {kind:'live',binding:choice?.kind==='selected'?choice.binding:bindings[0]!,bookSelection};
   }
-  /** The direct-key fallback's choice (specs/academy-mcp/direct-key-lookup.md R1, R2, R5): the
-   * live list first, an empty list counting as no match; then explicit keys, or the active
-   * memory binding that the label selects. A label that matches neither keeps the live
-   * candidates' interview when the live list has books, else refuses historical_binding_missing. */
-  async #chooseBook(student:{studentId:string;displayName:string},bindings:LiveBinding[],request:{bookLabel?:string|undefined;explicit:{courseKey:string;bookNo:string}|null}):Promise<BookChoiceResult>{
-    this.#assertTextbookBindings(bindings,student.studentId,true);
-    const {bookLabel,explicit}=request;
-    if(explicit){
-      const live=bindings.find(b=>b.courseKey===explicit.courseKey&&b.bookNo===explicit.bookNo);
-      if(live)return {kind:'live',binding:live,bookSelection:{}};
-      return {kind:'historical',courseKey:explicit.courseKey,bookNo:explicit.bookNo,label:bookLabel??null,bookSelection:{}};
-    }
-    const label=bookLabel!;
-    const choice=bindings.length?chooseBookBinding(label,bindings):null;
-    if(choice?.kind==='selected')return {kind:'live',binding:choice.binding,bookSelection:{bookSelection:bookSelectionOf(label,choice)}};
-    if(choice?.kind==='interview'&&choice.match!=='none')return {kind:'interview',candidates:choice.candidates,hints:true,bookSelection:{bookSelection:bookSelectionOf(label,choice)}};
-    if(this.historicalBindings){
-      const memory=await this.historicalBindings.activeBindings(student.displayName,student.studentId);
-      const courseOf=new Map<string,string>();
-      for(const b of memory){
-        const seen=courseOf.get(b.bookNo);
-        if(seen!==undefined&&seen!==b.courseKey)throw Error('historical_binding_ambiguous');
-        courseOf.set(b.bookNo,b.courseKey);
-      }
-      const usable=memory.filter(b=>directKey(b.bookNo)&&directKey(b.courseKey)&&b.bookLabel);
-      const matched=chooseBookBinding(label,usable);
-      const found=matched.kind==='selected'?[matched.binding]:matched.match==='several'?matched.candidates:[];
-      const distinct=[...new Map(found.map(b=>[b.bookNo,b] as const)).values()];
-      if(distinct.length===1){
-        const b=distinct[0]!;
-        return {kind:'historical',courseKey:b.courseKey,bookNo:b.bookNo,label:b.bookLabel,
-          bookSelection:{bookSelection:{requested:label,boundLabel:b.bookLabel,match:matched.kind==='selected'?matched.match:'loose'}}};
-      }
-      if(distinct.length>1)return {kind:'interview',candidates:distinct.map(b=>({bookLabel:b.bookLabel,bookNo:b.bookNo})),hints:false,
-        bookSelection:{bookSelection:{requested:label,match:'several'}}};
-    }
-    if(bindings.length)return {kind:'interview',candidates:bindings,hints:true,bookSelection:{bookSelection:bookSelectionOf(label,choice!)}};
-    throw Error('historical_binding_missing');
-  }
-  async #bookInterview(student:{studentId:string;displayName:string},choice:Extract<BookChoiceResult,{kind:'interview'}>):Promise<TextbookSectionResultsByNameObservation>{
-    // Source bookLabel cells are not always titles (a progress row can
-    // yield a percent literal), so attach each live binding's first observed
-    // section title as a selection hint. The hint never selects; the
-    // caller selects with a bookLabel on the second call.
-    const candidates:{bookLabel:string;bookNo:string;hint?:string}[]=[];
-    for(const b of choice.candidates){
-      let hint:string|undefined;
-      if(choice.hints&&b.courseKey!==undefined&&this.client.inspectTextbookIndex){
-        try{
-          const raw=await this.client.inspectTextbookIndex({family:'textbook',teacherLabel:this.admission.teacherLabel,studentKey:student.studentId,
-            studentName:student.displayName,courseKey:b.courseKey,bookNo:b.bookNo,sourceTitles:['index'],gradeViewAdmission:true});
-          const rows=z.array(z.object({sourceTitle:z.string().min(1).max(2000)}).passthrough()).max(1000).parse(raw.rows);
-          hint=rows[0]?.sourceTitle;
-        }catch{hint=undefined;}
-      }
-      candidates.push(hint?{bookLabel:b.bookLabel,bookNo:b.bookNo,hint}:{bookLabel:b.bookLabel,bookNo:b.bookNo});
-    }
-    return {kind:'interview_required',student:{studentId:student.studentId,displayName:student.displayName},
-      bindings:candidates,reason:'multiple_book_bindings_select_one',observedAt:new Date().toISOString(),...choice.bookSelection};
+  #bookInterview(student:{studentId:string;displayName:string},choice:Extract<BookChoiceResult,{kind:'interview'}>):{
+    kind:'interview_required';student:{studentId:string;displayName:string};bindings:{bookLabel:string;bookNo:string}[];
+    reason:'multiple_book_bindings_select_one';observedAt:string;bookSelection?:BookSelection;
+  }{
+    return {kind:'interview_required',student,
+      bindings:choice.candidates.map(({bookLabel,bookNo})=>({bookLabel,bookNo})),
+      reason:'multiple_book_bindings_select_one',observedAt:new Date().toISOString(),...choice.bookSelection};
   }
   /** The keys of a historical book, verified by the course-book report (R4): SERVER_RET = OK,
    * the student's name and the echoed keys (checked by the client), and a book title that
@@ -703,46 +472,6 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     if(!report?.metadata?.bookTitle||!report.raw||courseBookSummary(report.raw).student!==student.displayName||(label!==null&&!bookTitleAgrees(report.metadata.bookTitle,label)))
       throw Error('historical_key_unverified');
     return report;
-  }
-  /** R2-R4: the wrong-answer note and the course-book report of the historical keys, then, for
-   * sourceTitles, the single-user result of each verified wrong-note attempt. */
-  async #historicalTextbook(student:{studentId:string;displayName:string},choice:Extract<BookChoiceResult,{kind:'historical'}>,sourceTitles:readonly string[]|undefined):Promise<TextbookSectionResultsByNameObservation>{
-    if(!this.client.readHistoricalTextbookIndex||!this.client.readCourseBookReport)throw Error('historical_source_port_unavailable');
-    const keys={teacherLabel:this.admission.teacherLabel,studentKey:student.studentId,studentName:student.displayName,courseKey:choice.courseKey,bookNo:choice.bookNo};
-    const note=await this.client.readHistoricalTextbookIndex(keys);
-    const report=await this.#verifiedCourseBookReport(student,choice,choice.label);
-    const rows=z.array(z.object({sourceTitle:z.string().min(1).max(2000),paperKey:key,attemptKey:key,
-      sourceDate:z.object({literal:z.string().nullable(),meaning:z.string().max(200)})})).max(1000).parse(note.rows);
-    const studentOut={studentId:student.studentId,displayName:student.displayName};
-    if(sourceTitles){
-      if(!this.client.readHistoricalTextbookSections)throw Error('historical_source_port_unavailable');
-      const attempts=sourceTitles.map(title=>{
-        const matches=rows.filter(r=>r.sourceTitle===title);
-        // A title absent from the wrong-note index is not observed; no score is invented.
-        if(matches.length!==1)throw Error(matches.length===0?TEXTBOOK_SECTION_NOT_IN_EITHER:'source_selection_missing_or_ambiguous');
-        const r=matches[0]!;
-        return {sourceTitle:r.sourceTitle,paperKey:r.paperKey,attemptKey:r.attemptKey,sourceDateLiteral:r.sourceDate.literal};
-      });
-      const raw=await this.client.readHistoricalTextbookSections({...keys,attempts});
-      if(raw.family!=='textbook'||raw.status!=='observed'||!Array.isArray(raw.records)||raw.records.length!==sourceTitles.length)throw Error('textbook_section_result_unqualified');
-      const records=raw.records.map(r=>{
-        if(r.studentKey!==student.studentId||r.studentName!==student.displayName||r.courseKey!==choice.courseKey||r.bookNo!==choice.bookNo
-          ||!sourceTitles.includes(r.sourceTitle)||typeof r.score!=='number'||!Array.isArray(r.items)
-          ||r.items.some(i=>i.scoring!=='O'&&i.scoring!=='X'))throw Error('textbook_section_result_unqualified');
-        const items=r.items.map(i=>({ordinal:String(i.originalOrdinal),lectureKey:i.lectureKey==null?null:String(i.lectureKey),outerLectureKey:i.outerLectureKey==null?null:String(i.outerLectureKey),scoring:i.scoring as 'O'|'X'}));
-        return {sourceTitle:r.sourceTitle,...attemptKeysOf(r),score:r.score,correctCount:items.filter(i=>i.scoring==='O').length,itemCount:items.length,items,
-          sourceDate:{literal:r.sourceDate?.literal??null,precision:String(r.sourceDate?.precision??'unknown'),meaning:String(r.sourceDate?.meaning??'source_apply_date_not_exact_grade_time')}};
-      });
-      return {student:studentOut,courseKey:choice.courseKey,bookNo:choice.bookNo,records,observedAt:raw.observedAt,
-        coverage:'exact_selected_existing_records_not_whole_book',bindingSource:'historical_key_registry',...choice.bookSelection};
-    }
-    const fields=courseBookSummary(report.raw);
-    const reportSummary:HistoricalReportSummary={bookTitle:report.metadata.bookTitle,period:fields.period,
-      myAverage:fields.myAverage,allAverage:fields.allAverage,chapterCount:report.sourceChapterCount};
-    return {student:studentOut,courseKey:choice.courseKey,bookNo:choice.bookNo,bookLabel:choice.label??report.metadata.bookTitle,
-      index:rows.map(r=>({sourceTitle:r.sourceTitle,...attemptKeysOf(r),sourceDate:{literal:r.sourceDate.literal,meaning:r.sourceDate.meaning}})),
-      observedAt:note.observedAt,indexBasis:'wrong_answer_note_only',bindingSource:'historical_key_registry',reportSummary,...choice.bookSelection,
-      coverage:'historical_wrong_answer_note_and_course_book_report_only_all_correct_sections_omitted_from_wrong_note_index'};
   }
   /** The official course-book report of one student's book for academy_book_report_get:
    * accepts displayName and/or studentKey; for unlisted studentKey-only students, requires GetMyCourseList
@@ -788,82 +517,12 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
         {cached:this.bookKeys?.read(namedStudent.studentId)??[],preResolved,courses:()=>this.#courseRows(namedStudent),
           ...(this.historicalBindings?{memory:async()=>(await this.historicalBindings!.activeBindings(namedStudent.displayName,namedStudent.studentId)).filter(b=>directKey(b.bookNo)&&directKey(b.courseKey)&&b.bookLabel)}:{})})
       :this.#chooseLiveBook(namedStudent,bindings,undefined);
-    if(choice.kind==='interview')return await this.#bookInterview(namedStudent,{...choice,hints:false}) as Extract<TextbookSectionResultsByNameObservation,{kind:'interview_required'}>;
+    if(choice.kind==='interview')return this.#bookInterview(namedStudent,choice);
     const keys=choice.kind==='live'?{courseKey:choice.binding.courseKey,bookNo:choice.binding.bookNo}:{courseKey:choice.courseKey,bookNo:choice.bookNo};
     const label=choice.kind==='live'?choice.binding.bookLabel:choice.label;
     const report=await this.#verifiedCourseBookReport(namedStudent,keys,label);
     return {kind:'report',student:namedStudent,...keys,
       ...(choice.kind==='historical'?{bindingSource:sources[choice.source??'explicit']}:{}),report,...choice.bookSelection};
-  }
-  /** Reverse trace: scan one registered textbook's section index and match
-   * item labels to original section items. With several bindings and no exact
-   * bookLabel the candidate labels are returned for caller selection before
-   * any per-book read, as the section results read does (without its per-book
-   * hints): one call never scans every book. A scan cap above 64 titles fails
-   * instead of a partial guess. Generated clinic membership is never asserted. */
-  async readItemSectionTrace(input:Readonly<ItemSectionTrace>):Promise<ItemSectionTraceObservation>{
-    if(!this.client.readTextbookBindings||!this.client.inspectTextbookIndex)throw Error('textbook_binding_source_port_unavailable');
-    const student=await this.#studentByName(input.displayName);
-    await this.#authenticate();
-    const bindings=await this.client.readTextbookBindings({teacherLabel:this.admission.teacherLabel,studentName:student.displayName,studentKey:student.studentId});
-    this.#assertTextbookBindings(bindings,student.studentId);
-    const choice=input.bookLabel?chooseBookBinding(input.bookLabel,bindings):null;
-    const bookSelection=choice&&input.bookLabel?{bookSelection:bookSelectionOf(input.bookLabel,choice)}:{};
-    const selected=choice?.kind==='selected'?[choice.binding]:choice?choice.candidates:bindings;
-    if(choice?.kind==='interview'||selected.length>1)return {kind:'interview_required',student:{studentId:student.studentId,displayName:student.displayName},
-      bindings:selected.map(b=>({bookLabel:b.bookLabel,bookNo:b.bookNo})),reason:'multiple_book_bindings_select_one',observedAt:new Date().toISOString(),...bookSelection};
-    const indexes: {binding:(typeof bindings)[number];titles:string[]}[]=[];
-    let totalTitles=0;
-    for(const binding of selected){
-      const raw=await this.client.inspectTextbookIndex({family:'textbook',teacherLabel:this.admission.teacherLabel,studentKey:student.studentId,
-        studentName:student.displayName,courseKey:binding.courseKey,bookNo:binding.bookNo,sourceTitles:['index'],gradeViewAdmission:true});
-      const titles=z.array(z.object({sourceTitle:z.string().min(1).max(2000)}).passthrough()).max(1000).parse(raw.rows).map(r=>r.sourceTitle);
-      indexes.push({binding,titles});totalTitles+=titles.length;
-    }
-    if(totalTitles>64)throw Error('textbook_section_scan_limit');
-    const wanted=new Set(input.labels);
-    const matches=new Map<string,ItemSectionTraceObservation extends never?never:any[]>();
-    const matchedSections=new Map<string,Set<string>>();
-    const books:{bookLabel:string;sectionsScanned:number;sectionsFailed:number}[]=[];
-    let sectionsScanned=0,sectionsFailed=0;
-    for(const {binding,titles} of indexes){
-      let scanned=0,failed=0;
-      for(const title of titles){
-        scanned++;
-        try{
-          const raw=await this.client.execute({family:'textbook',teacherLabel:this.admission.teacherLabel,studentKey:student.studentId,
-            studentName:student.displayName,courseKey:binding.courseKey,bookNo:binding.bookNo,sourceTitles:[title],gradeViewAdmission:true}) as unknown as {
-              family:string;status:string;records:{sourceTitle:string;studentKey:string;studentName:string;courseKey:string;bookNo:string;
-                score:number;items:{originalOrdinal:string;lectureKey?:string|number|null;outerLectureKey?:string|number|null;scoring:string}[];sourceDate:{literal:string|null;precision:string;meaning:string}}[];observedAt:string;coverage:string};
-          if(raw.family!=='textbook'||raw.status!=='observed'||!Array.isArray(raw.records)||raw.records.length!==1)throw Error('textbook_section_result_unqualified');
-          const r=raw.records[0]!;
-          if(r.studentKey!==student.studentId||r.studentName!==student.displayName||r.courseKey!==binding.courseKey||r.bookNo!==binding.bookNo||r.sourceTitle!==title
-            ||!Array.isArray(r.items)||r.items.some(i=>i.scoring!=='O'&&i.scoring!=='X'))throw Error('textbook_section_result_unqualified');
-          for(const item of r.items){
-            const lk=item.lectureKey==null?null:String(item.lectureKey),ok=item.outerLectureKey==null?null:String(item.outerLectureKey);
-            for(const [label,by] of [[lk,'lectureKey'],[ok,'outerLectureKey']] as const){
-              if(label&&wanted.has(label)){
-                const list=matches.get(label)??[];list.push({bookLabel:binding.bookLabel,sourceTitle:title,ordinal:String(item.originalOrdinal),matchedBy:by,originalScoring:item.scoring});
-                matches.set(label,list);
-                const identities=matchedSections.get(label)??new Set<string>();
-                identities.add(JSON.stringify([binding.courseKey,binding.bookNo,title]));
-                matchedSections.set(label,identities);
-              }
-            }
-          }
-        }catch(error){
-          // A failed source read stops dependent scans; never conceal authentication/contract failure as an unmatched label.
-          throw error;
-        }
-      }
-      books.push({bookLabel:binding.bookLabel,sectionsScanned:scanned,sectionsFailed:failed});sectionsScanned+=scanned;sectionsFailed+=failed;
-    }
-    const items=input.labels.map(label=>({label,matches:matches.get(label)??[]}));
-    return {kind:'traced',student:{studentId:student.studentId,displayName:student.displayName},books,items,
-      unmatchedLabels:items.filter(i=>!i.matches.length).map(i=>i.label),
-      ambiguousLabels:items.filter(i=>(matchedSections.get(i.label)?.size??0)>1).map(i=>i.label),
-      sectionsScanned,sectionsFailed,observedAt:new Date().toISOString(),
-      coverage:'live_section_scan_original_attempt_lineage_not_generated_clinic_membership',...bookSelection};
   }
   saveConfigured():boolean{return this.saveApproval!==null&&typeof this.client.applyJournalAction==='function';}
   /** The owner client can write; authority comes from the per-request approval the owner workflow supplies. */
@@ -953,12 +612,19 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
       if(!this.client.callDirectServlet)throw Error('direct_transport_unavailable');return this.client.callDirectServlet(input);});
     const principal={teacherKey,collegeKey,teacherLabel};
     const items={lectureList:async(labels:readonly string[])=>{
-      const raw=await this.readItemAnswers(labels) as {status?:string;answerBlockedReason?:string|null;itemAnswers?:{identity:{lectureKey:string;outerLectureKey:string};answerLiteral:string;sourceUnitName?:string;sourcePatternName?:string;sourceDifficulty?:number;sourcePlaySeconds?:number}[]};
+      const lectureKeys=[...labels];
+      // Preserve the entity failure previously produced by the item lookup schema.
+      if(!lectureKeys.length||lectureKeys.length>32||new Set(lectureKeys).size!==lectureKeys.length
+        ||lectureKeys.some(label=>typeof label!=='string'||!directKey(label)))throw Error('source_read_unavailable');
+      await this.#authenticate();
+      const raw=await this.client.execute({family:'item_answer',teacherLabel,teacherKey,lectureKeys,answerReadAdmission:true}) as {status?:string;answerBlockedReason?:string|null;itemAnswers?:{identity:{lectureKey:string;outerLectureKey:string};answerLiteral:string;sourceUnitName?:string;sourcePatternName?:string;sourceDifficulty?:number;sourcePlaySeconds?:number}[]};
       if(raw.status==='blocked')throw Error(raw.answerBlockedReason??'item_answer_blocked');
       return {result:'OK',rows:(raw.itemAnswers??[]).map(r=>({lecture_key:r.identity.lectureKey,outer_lecture_key:r.identity.outerLectureKey,answer:r.answerLiteral,unit_name:r.sourceUnitName,pat_name:r.sourcePatternName,difficulty:r.sourceDifficulty,play_seconds:r.sourcePlaySeconds}))};
     }};
-    const newDiag={read:async(input:{sortDate?:string})=>{
-      const page=await this.readLmsSchedule({view:'test_results',family:'new_diag',...(input.sortDate?{sortDate:input.sortDate}:{})} as never) as {rows?:Record<string,unknown>[]};
+    const newDiag={read:async({sortDate}:{sortDate?:string})=>{
+      if(!this.client.readLmsSchedule)throw Error('lms_schedule_source_port_unavailable');
+      await this.#authenticate();
+      const page=await this.client.readLmsSchedule({view:'test_results',family:'new_diag',teacherLabel,...(sortDate?{sortDate}:{})}) as {rows?:Record<string,unknown>[]};
       return page.rows??[];
     }};
     // PC-R2 layers 1 to 4 for the textbook read: the live getTextBookProgress rows (each one is also kept in the owner cache) and the cache.
@@ -977,12 +643,6 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
           return {documentRef:input.documentRef,filename:String(pdf.filename??''),sha256:String(pdf.sha256??''),byteLength:Number(pdf.byteLength??0),artifactPath};
         }},
     };
-  }
-  async readItemAnswers(labels:readonly string[]):Promise<unknown>{
-    const input=itemAnswerLookupSchema.parse({labels:[...labels],purpose:'Owner-scoped item answer read',currentRequestRef:'native-item-answer'});
-    await this.#authenticate();
-    return this.client.execute({family:'item_answer',teacherLabel:this.admission.teacherLabel,teacherKey:this.admission.teacherId,
-      lectureKeys:input.labels,answerReadAdmission:true});
   }
   async readStudentMetadata(value:Readonly<StudentMetadataBatch>):Promise<StudentMetadataObservation>{
     // The service fills request identity and resolves dates before this read.

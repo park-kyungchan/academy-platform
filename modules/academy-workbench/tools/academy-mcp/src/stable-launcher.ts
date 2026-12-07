@@ -5,7 +5,7 @@ import {isAbsolute,join} from 'node:path';
 
 // V1 has no bridge pin in its strict pointer. A release-owned immutable
 // bridge-pin.json supplies that pin until the complete V2 graph is available.
-const base=process.env.ACADEMY_MCP_INSTALL_DIR ?? '/root/.local/share/academy-mcp-scoped-20261030';
+const base=process.env.ACADEMY_MCP_INSTALL_DIR ?? '/root/.local/share/academy-mcp-host-20261106';
 const digest=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex');
 async function qualifiedFile(path:string,max:number){
   if(await realpath(path)!==path)throw Error('launcher_path_unqualified');

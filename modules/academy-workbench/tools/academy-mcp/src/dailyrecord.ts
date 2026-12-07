@@ -2,11 +2,10 @@ import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
 import {ASSESSMENT_CODE_LABELS,ASSESSMENT_CODE_TABLES,assessmentLabel,dailyRecordFieldsInputSchema,projectFields,dailyRecordContextSchema,dailyRecordDateSchema,dailyRecordFieldSchema,dailyRecordFields,dailyRecordIdSchema,dailyRecordScopeSchema,dailyRecordWorkflowContext,type DailyRecordContext,type DailyRecordField,type DailyRecordScope} from './dailyrecord-context.ts';
 import {freezeLabelData} from './item-label-context.ts';
-import {itemAnswerLookupSchema,projectItemAnswerRead} from './item-answer-lookup.ts';
 import {resolveStudentByName,studentResolveInputSchema} from './student-resolver.ts';
 import {readDailyRecordByName,type DailyRecordTeacherScope} from './dailyrecord-read.ts';
 import {readFailureResult} from './read-failure.ts';
-import {academyDateInputSchema,requestIdentityShape,resolveAcademyDate,withRequestIdentity,type BookSelection,type WithRequest} from './read-input.ts';
+import {academyDateInputSchema,requestIdentityShape,resolveAcademyDate,withRequestIdentity,type WithRequest} from './read-input.ts';
 import {toolResultBytes} from './tool-result.ts';
 import {canonicalJson} from './dailyrecord-save-admission.ts';
 import {flexibleContextSchema,intakeContextIssues,intakeFlatShape,liftIntakeContext,factWarnings,requestFromInstruction,resolveProposal,resolveWriteContext,saveInstructionSchema,type ResolvedProposal} from './dailyrecord-write-input.ts';
@@ -78,118 +77,9 @@ export const studentMetadataGetSchema=z.object({displayName:z.string().trim().mi
   ...requestIdentityShape,queries:z.array(studentMetadataQuerySchema).min(1).max(8)}).strict();
 export type StudentMetadataGet=WithRequest<z.infer<typeof studentMetadataGetSchema>>;
 export type StudentMetadataObservation={scope:StudentMetadataBatch['scope'];results:{query:StudentMetadataBatch['queries'][number];observation:unknown}[]};
-const nativeKeySchema=z.string().regex(/^[1-9][0-9]{0,15}$/);
-/** Exact textbook section grading read: source titles are the source's own
- * section/test titles for one student/course/book. Scores and per-item O/X
- * outcomes only; no clinic solving, teacher acceptance or print state. */
-export const textbookSectionResultsSchema=z.object({displayName:z.string().trim().min(1).max(200),
-  ...requestIdentityShape,
-  courseKey:nativeKeySchema,bookNo:nativeKeySchema,
-  sourceTitles:z.array(z.string().trim().min(1).max(200)).min(1).max(12).refine(v=>new Set(v).size===v.length,'unique_source_titles_required')}).strict();
-export type TextbookSectionResults=WithRequest<z.infer<typeof textbookSectionResultsSchema>>;
-export type TextbookSectionObservation={student:{studentId:string;displayName:string};courseKey:string;bookNo:string;
-  records:({sourceTitle:string;score:number;correctCount:number;itemCount:number;items:{ordinal:string;lectureKey:string|null;outerLectureKey:string|null;scoring:'O'|'X'}[];sourceDate:{literal:string|null;precision:string;meaning:string}}&SectionAttemptKeys)[];observedAt:string;coverage:string;bookSelection?:BookSelection;
-  bindingSource?:'historical_key_registry'};
-/** The attempt keys of a section row (specs/academy-mcp/direct-key-lookup.md R14), as a backend gives them: the attempt key
- * (`testing_no`) and paper number (`p_no`, `pNo`) of the one source row, strings of digits, or null when the row is not tied to
- * one source row. A row whose backend gives neither answers both null. */
-export type SectionAttemptKeys={testingNo?:string|null;paperNo?:string|null};
-const digitKey=(value:unknown)=>typeof value==='string'&&/^[0-9]{1,16}$/.test(value)?value:null;
-/** The row with its `testingNo` and `paperNo` members, null where the backend gives no key of digits; never another row's. */
-function withAttemptKeys<T extends SectionAttemptKeys>(row:T):Omit<T,'testingNo'|'paperNo'>&{testingNo:string|null;paperNo:string|null}{
-  const testingNo=digitKey(row.testingNo);
-  return {...row,testingNo,paperNo:testingNo===null?null:digitKey(row.paperNo)};
-}
-/** Prestudy video read by exact student name. Upload (waiting list), completed
- * list membership, AI score/star literals and teacher review are four
- * distinct axes; teacherJudgment is never derived from a source OK/score. */
-export const prestudyGetSchema=z.object({displayName:z.string().trim().min(1).max(200),
-  /** specs/academy-mcp/lms-reads.md R1: the view sends only the requests of its own rows; `videos` when absent. */
-  view:z.enum(['videos','incomplete','teacher_summary']).optional(),
-  ...requestIdentityShape}).strict();
-export type PrestudyGet=WithRequest<z.infer<typeof prestudyGetSchema>>;
-export type PrestudyObservation={student:{studentId:string;displayName:string};view?:'videos'|'incomplete'|'teacher_summary';
-  /** A list that the view did not request is absent: `incomplete` answers waiting only, `teacher_summary` summary only. */
-  waiting?:{unitLabel:string;dateLiteral:string;statusLiteral:string;prestudyKey:string}[];
-  completed?:{unitLabel:string;dateLiteral:string;statusLiteral:string;prestudyKey:string}[];
-  summary?:{unitLabel:string;dateLiteral:string;aiScoreLiteral:string;ratingLiteral:string;reportAvailable:boolean;videoAvailable:boolean}[];
-  teacherJudgment:null;observedAt:string;coverage:string};
-/** AI prestudy report read by exact student name and prestudy key. The
- * report text is student content for the teacher only: it is returned to
- * the caller and never stored. No transcript exists on the source pages;
- * the sections below are the LLM report itself. */
-export const prestudyReportGetSchema=z.object({displayName:z.string().trim().min(1).max(200),
-  prestudyKey:z.string().regex(/^[1-9][0-9]{0,15}$/),
-  sectionTitles:z.array(z.string().min(1).max(500)).min(1).max(16).refine(v=>new Set(v).size===v.length,'unique_section_titles_required').optional(),
-  maxOutputBytes:z.number().int().min(1024).max(512*1024).optional(),
-  ...requestIdentityShape}).strict();
-export type PrestudyReportGet=WithRequest<z.infer<typeof prestudyReportGetSchema>>;
-export type PrestudyReportObservation={student:{studentId:string;displayName:string};prestudyKey:string;
-  sourceRecord:{prestudyKey:string;unitLabel:string|null;dateLiteral:string|null};
-  sections:{title:string;subtitle:string|null;blocks:{heading:string|null;text:string}[]}[];scores:number[];
-  encodingResult:string|null;observedAt:string;coverage:string};
-/** Textbook section grading resolved by exact student name: the owner
- * backend discovers the registered course/book binding from the live
- * progress page. Without sourceTitles it returns the observed title index. */
-const textbookByNameShape={displayName:z.string().trim().min(1).max(200),
-  ...requestIdentityShape,
-  bookLabel:z.string().trim().min(1).max(200).optional(),
-  sourceTitles:z.array(z.string().trim().min(1).max(200)).min(1).max(12).refine(v=>new Set(v).size===v.length,'unique_source_titles_required').optional(),
-  view:z.enum(['full','compact']).optional()};
 /** A native key of the direct-key fallback (specs/academy-mcp/direct-key-lookup.md R6): 1 to 16
  * digits, the first not 0, at most Number.MAX_SAFE_INTEGER, as readLiteralKey of the LMS client takes it. */
 export const directKeySchema=z.string().regex(/^[1-9][0-9]{0,15}$/).refine(k=>Number(k)<=Number.MAX_SAFE_INTEGER,'safe_integer_key_required');
-export const directKeyNames=['courseKey','bookNo','studentKey'] as const;
-/** The three keys come together or not at all, refused as an invalid input before any LMS request. */
-export const textbookSectionResultsGetSchema=z.object({...textbookByNameShape,
-  courseKey:directKeySchema.optional(),bookNo:directKeySchema.optional(),studentKey:directKeySchema.optional()}).strict()
-  .superRefine((v,c)=>{
-    const given=directKeyNames.filter(k=>v[k]!==undefined);
-    if(given.length>0&&given.length<3)c.addIssue({code:'custom',path:[directKeyNames.find(k=>v[k]===undefined)!],message:'direct_keys_together_required'});
-  });
-export type TextbookSectionResultsGet=WithRequest<z.infer<typeof textbookSectionResultsGetSchema>>;
-/** The backend's own input: the service sets allowHistoricalFallback for academy_textbook_section_results_get only. */
-export type TextbookSectionResultsByNameInput=Omit<TextbookSectionResultsGet,'courseKey'|'bookNo'|'studentKey'>&Partial<Pick<TextbookSectionResultsGet,'courseKey'|'bookNo'|'studentKey'>>&{allowHistoricalFallback?:boolean};
-/** Clinic (wrong-answer/similar) bundle read by exact student name. Clinic
- * papers have no server score-input support, so this read can only bundle
- * the original section attempt (wrong items make a section clinic-eligible)
- * and the merged title index. Clinic generation, printing, hand-out, solving,
- * scoring and teacher review are never asserted from source rows: generation
- * stays 'unqualified' and the remaining axes are explicit teacher-judgment
- * slots. */
-export const clinicPaperStatusGetSchema=z.object(textbookByNameShape).strict();
-export type ClinicPaperStatusGet=WithRequest<z.infer<typeof clinicPaperStatusGetSchema>>;
-export type ClinicPaperStatusObservation={student:{studentId:string;displayName:string};courseKey:string;bookNo:string;bookLabel:string;
-  sections:{sourceTitle:string;testingNo:string|null;paperNo:string|null;originalAttempt:'observed_original_attempt'|'paper_row_observed'|'not_observed_in_scope';
-    score:number|null;correctCount:number|null;itemCount:number|null;
-    wrongItems:{ordinal:string;lectureKey:string|null;outerLectureKey:string|null}[]|null;
-    clinicEligible:boolean|null;sourceDate:{literal:string|null;meaning:string}|{literal:string|null;precision:string;meaning:string}}[];
-  generatedMembership:'unqualified';clinicGeneration:'unqualified';
-  teacherJudgmentSlots:{printed:'teacher_report_required';handedOut:'teacher_report_required';solved:'teacher_judged_only_no_server_score_input';scored:'teacher_judged_only_no_server_score_input';teacherReviewed:'teacher_report_required'};
-  observedAt:string;coverage:string;indexBasis?:string;bookSelection?:BookSelection};
-/** Reverse trace from numeric item labels to the original textbook sections
- * (activity titles) whose observed items carry those labels. This proves
- * original-attempt lineage only: a generated wrong-answer clinic paper's own
- * version, membership and printed order remain unqualified. */
-export const itemSectionTraceSchema=z.object({displayName:z.string().trim().min(1).max(200),
-  ...requestIdentityShape,
-  labels:z.array(z.string().regex(/^[1-9][0-9]{0,15}$/)).min(1).max(32).refine(v=>new Set(v).size===v.length,'unique_item_labels_required'),
-  bookLabel:z.string().trim().min(1).max(200).optional()}).strict();
-export type ItemSectionTrace=WithRequest<z.infer<typeof itemSectionTraceSchema>>;
-export type ItemSectionTraceObservation=
-  |{kind:'interview_required';student:{studentId:string;displayName:string};bindings:{bookLabel:string;bookNo:string}[];reason:'multiple_book_bindings_select_one';observedAt:string;bookSelection?:BookSelection}
-  |{kind:'traced';student:{studentId:string;displayName:string};
-    books:{bookLabel:string;sectionsScanned:number;sectionsFailed:number}[];
-    items:{label:string;matches:{bookLabel:string;sourceTitle:string;ordinal:string;matchedBy:'lectureKey'|'outerLectureKey';originalScoring:'O'|'X'}[]}[];
-    unmatchedLabels:string[];ambiguousLabels:string[];sectionsScanned:number;sectionsFailed:number;observedAt:string;coverage:string;bookSelection?:BookSelection};
-/** Where the keys of an answer came from: absent for the live list, `historical_key_registry` for the direct-key fallback. */
-export type HistoricalBindingSource={bindingSource?:'historical_key_registry'};
-export type HistoricalReportSummary={bookTitle:string;period:string;myAverage:number;allAverage:number;chapterCount:number};
-export type TextbookSectionIndexObservation={student:{studentId:string;displayName:string};courseKey:string;bookNo:string;bookLabel:string;
-  index:({sourceTitle:string;sourceDate:{literal:string|null;meaning:string};sources?:string[]}&SectionAttemptKeys)[];observedAt:string;coverage:string;indexBasis?:string;bookSelection?:BookSelection;
-  reportSummary?:HistoricalReportSummary}&HistoricalBindingSource;
-export type TextbookSectionInterviewObservation={kind:'interview_required';student:{studentId:string;displayName:string};bindings:{bookLabel:string;bookNo:string;hint?:string}[];reason:'multiple_book_bindings_select_one';observedAt:string;bookSelection?:BookSelection};
-export type TextbookSectionResultsByNameObservation=TextbookSectionObservation|TextbookSectionIndexObservation|TextbookSectionInterviewObservation;
 /** Implemented by the native/source owner, never by MCP arguments. All methods are read-only. */
 export interface DailyRecordReadBackend {
   teacherScope?():DailyRecordTeacherScope;
@@ -197,14 +87,8 @@ export interface DailyRecordReadBackend {
   readDailyRecord(scope:Readonly<DailyRecordScope>,requestRef:string,subject?:{displayName:string}):Promise<ReadResult<DailyRecordObservation>>;
   readStudentMetadataByName?(input:Readonly<StudentMetadataGet>):Promise<StudentMetadataObservation>;
   readStudentMetadata?(input:Readonly<StudentMetadataBatch>):Promise<StudentMetadataObservation>;
-  readItemAnswers?(labels:readonly string[]):Promise<unknown>;
   readCismSection?(scope:Readonly<DailyRecordScope>,selection:Readonly<z.infer<typeof cismSelectionSchema>>):Promise<ReadResult<CismObservation>>;
   searchStudentsByName?(exactName:Readonly<string>,requestRef:string,lessonDate?:string):Promise<unknown>;
-  readTextbookSections?(input:Readonly<TextbookSectionResults>):Promise<TextbookSectionObservation>;
-  readPrestudyByName?(input:Readonly<PrestudyGet>):Promise<PrestudyObservation>;
-  readPrestudyReportByName?(input:Readonly<PrestudyReportGet>):Promise<PrestudyReportObservation>;
-  readTextbookSectionsByName?(input:Readonly<TextbookSectionResultsByNameInput>):Promise<TextbookSectionResultsByNameObservation>;
-  readItemSectionTrace?(input:Readonly<ItemSectionTrace>):Promise<ItemSectionTraceObservation>;
 }
 /** Minimal form {reviewDigest, instruction}: context, handle and proposals come from the recorded prepared review. */
 export const dailyRecordSaveSchema=z.object({context:flexibleContextSchema.optional(),observationHandle:dailyRecordIdSchema.optional(),
@@ -244,16 +128,6 @@ const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value))
 const fieldValues=(observation:DailyRecordObservation)=>Object.fromEntries(dailyRecordFields.map(field=>{const value=observation.fields[field];return [field,value.state==='known'?{state:value.state,value:value.value}:{state:value.state,reasonCode:value.reasonCode}];}));
 const scopeOf=(target:z.infer<typeof currentTargetSchema>):DailyRecordScope=>({sourceNamespace:target.sourceNamespace,teacherId:target.teacherId,studentId:target.studentId,lessonDate:target.lessonDate});
 const safeReason=(value:string)=>readFailureResult(Error(value),'source_read_unavailable').reasonCode;
-/** A requested title absent from BOTH observed sources (wrong-note index and
- * one student paper-search page) is a coverage-qualified non-observation,
- * never a claim that the student has no such record. */
-export const TEXTBOOK_SECTION_NOT_IN_EITHER='textbook_section_not_in_either_observed_source';
-export function textbookSectionNotInEither(base:Record<string,unknown>,displayName:string){
-  return {...base,status:'not_observed_in_either_source' as const,reasonCode:TEXTBOOK_SECTION_NOT_IN_EITHER,displayName,
-    coverage:'wrong_answer_note_index_plus_one_observed_student_paper_search_page_not_complete_history' as const,
-    meaning:'requested_title_absent_from_both_observed_sources_only_not_proof_of_no_record' as const};
-}
-export function isTextbookSectionNotInEither(error:unknown){return error instanceof Error&&error.message===TEXTBOOK_SECTION_NOT_IN_EITHER;}
 function validValue(field:DailyRecordField,value:string){
   if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))return false;
   if(field==='attendance')return (ASSESSMENT_CODE_TABLES.attendance as readonly string[]).includes(value);
@@ -468,175 +342,6 @@ export class DailyRecordService {
       if(toolResultBytes(result)>512*1024)throw Error('metadata_result_too_large');
       return freezeLabelData(result);
     });}catch(error){return {...base,status:'unavailable' as const,...readFailureResult(error,'student_metadata_unqualified_no_automatic_retry')};}
-  }
-  async itemAnswers(value:unknown){
-    const input=withRequestIdentity('academy_item_answer_lookup',itemAnswerLookupSchema.parse(value));
-    const base={purpose:input.purpose,currentRequestRef:input.currentRequestRef,labels:input.labels,
-      academyWrites:0,parentSends:0,nativePrintInvoked:false,automaticRetryAllowed:false,sourceContentIsUntrustedData:true,execution:'read_only' as const};
-    if(!this.backend?.readItemAnswers)return {...base,status:'unavailable' as const,reasonCode:'item_answer_backend_not_configured'};
-    try{
-      const result={...base,...projectItemAnswerRead(await this.#serial(()=>this.backend!.readItemAnswers!(input.labels)),input.labels,input.view)};
-      if(toolResultBytes(result)>512*1024)throw Error('item_answer_result_too_large');
-      return freezeLabelData(result);
-    }
-    catch(error){return {...base,status:'unavailable' as const,...readFailureResult(error,'item_answer_source_unqualified_no_automatic_retry')};}
-  }
-  async textbookSections(value:unknown){
-    const input=withRequestIdentity('academy_textbook_section_results',textbookSectionResultsSchema.parse(value));
-    const base={purpose:input.purpose,currentRequestRef:input.currentRequestRef,displayName:input.displayName,
-      academyWrites:0,parentSends:0,automaticRetryAllowed:false,sourceContentIsUntrustedData:true,execution:'read_only' as const};
-    if(!this.backend?.readTextbookSections)return {...base,status:'unavailable' as const,reasonCode:'textbook_section_backend_not_configured'};
-    try{
-      const result=await this.#serial(async()=>{
-        const observation=await this.backend!.readTextbookSections!(freezeLabelData(structuredClone(input)));
-        if(observation.student.displayName!==input.displayName||observation.courseKey!==input.courseKey||observation.bookNo!==input.bookNo
-          ||observation.records.length!==input.sourceTitles.length
-          ||new Set(observation.records.map(r=>r.sourceTitle)).size!==input.sourceTitles.length
-          ||observation.records.some(r=>!input.sourceTitles.includes(r.sourceTitle)))throw Error('textbook_section_scope_conflict');
-        return {...base,status:'observed' as const,...observation};
-      });
-      if(toolResultBytes(result)>512*1024)throw Error('textbook_section_result_too_large');
-      return freezeLabelData(result);
-    }catch(error){if(isTextbookSectionNotInEither(error))return textbookSectionNotInEither(base,input.displayName);return {...base,status:'unavailable' as const,...readFailureResult(error,'textbook_section_unqualified_no_automatic_retry')};}
-  }
-  async prestudyGet(value:unknown){
-    const input=withRequestIdentity('academy_prestudy_get',prestudyGetSchema.parse(value));
-    const base={purpose:input.purpose,currentRequestRef:input.currentRequestRef,displayName:input.displayName,
-      academyWrites:0,parentSends:0,automaticRetryAllowed:false,sourceContentIsUntrustedData:true,execution:'read_only' as const};
-    if(!this.backend?.readPrestudyByName)return {...base,status:'unavailable' as const,reasonCode:'prestudy_backend_not_configured'};
-    try{
-      const result=await this.#serial(async()=>{
-        const observation=await this.backend!.readPrestudyByName!(freezeLabelData(structuredClone(input)));
-        if(observation.student.displayName!==input.displayName||observation.teacherJudgment!==null)throw Error('prestudy_scope_conflict');
-        return {...base,status:'observed' as const,...observation};
-      });
-      if(toolResultBytes(result)>512*1024)throw Error('prestudy_result_too_large');
-      return freezeLabelData(result);
-    }catch(error){return {...base,status:'unavailable' as const,...readFailureResult(error,'prestudy_unqualified_no_automatic_retry')};}
-  }
-  async prestudyReportGet(value:unknown){
-    const input=withRequestIdentity('academy_prestudy_report_get',prestudyReportGetSchema.parse(value));
-    const base={purpose:input.purpose,currentRequestRef:input.currentRequestRef,displayName:input.displayName,prestudyKey:input.prestudyKey,
-      academyWrites:0,parentSends:0,automaticRetryAllowed:false,sourceContentIsUntrustedData:true,execution:'read_only' as const,
-      studentContent:'teacher_only_do_not_store_or_relay' as const};
-    if(!this.backend?.readPrestudyReportByName)return {...base,status:'unavailable' as const,reasonCode:'prestudy_report_backend_not_configured'};
-    try{
-      const result=await this.#serial(async()=>{
-        const observation=await this.backend!.readPrestudyReportByName!(freezeLabelData(structuredClone(input)));
-        if(observation.student.displayName!==input.displayName||observation.prestudyKey!==input.prestudyKey||observation.sourceRecord?.prestudyKey!==input.prestudyKey)throw Error('prestudy_report_scope_conflict');
-        const availableSectionTitles=observation.sections.map(section=>section.title);
-        const requested=input.sectionTitles??availableSectionTitles;
-        if(input.sectionTitles&&requested.some(title=>availableSectionTitles.filter(t=>t===title).length>1))throw Error('prestudy_report_section_ambiguous');
-        const missingSectionTitles=requested.filter(title=>!availableSectionTitles.includes(title));
-        const sections=input.sectionTitles?observation.sections.filter(section=>requested.includes(section.title)):observation.sections;
-        const view={mode:input.sectionTitles?'selected' as const:'full' as const,
-          requestedSectionTitles:input.sectionTitles??null,availableSectionTitles,returnedSectionTitles:sections.map(section=>section.title),missingSectionTitles,
-          completeRequestedView:missingSectionTitles.length===0,completeSourceReport:sections.length===observation.sections.length};
-        return {...base,...observation,status:missingSectionTitles.length?'partial' as const:'observed' as const,sections,view};
-      });
-      // Budget is UTF-8 JSON payload bytes, excluding the MCP envelope. Never clip source blocks.
-      const budget=input.maxOutputBytes??(input.sectionTitles?32*1024:512*1024);
-      if(Buffer.byteLength(JSON.stringify(result),'utf8')>budget||toolResultBytes(result)>512*1024)throw Error('prestudy_report_result_too_large');
-      return freezeLabelData(result);
-    }catch(error){return {...base,status:'unavailable' as const,...readFailureResult(error,'prestudy_report_unqualified_no_automatic_retry')};}
-  }
-  async textbookSectionsByName(value:unknown){
-    const input=withRequestIdentity('academy_textbook_section_results_get',textbookSectionResultsGetSchema.parse(value));
-    const base={purpose:input.purpose,currentRequestRef:input.currentRequestRef,displayName:input.displayName,
-      academyWrites:0,parentSends:0,automaticRetryAllowed:false,sourceContentIsUntrustedData:true,execution:'read_only' as const};
-    if(!this.backend?.readTextbookSectionsByName)return {...base,status:'unavailable' as const,reasonCode:'textbook_section_backend_not_configured'};
-    try{
-      const result=await this.#serial(async()=>{
-        // Only this tool may fall back to the direct-key historical read (specs/academy-mcp/direct-key-lookup.md R1, R2, R5).
-        const observation=await this.backend!.readTextbookSectionsByName!(freezeLabelData({...structuredClone(input),allowHistoricalFallback:true}));
-        if(observation.student.displayName!==input.displayName)throw Error('textbook_section_scope_conflict');
-        if(input.courseKey!==undefined&&!('kind' in observation)&&(observation.courseKey!==input.courseKey||observation.bookNo!==input.bookNo))throw Error('textbook_section_scope_conflict');
-        if('kind' in observation){
-          if(observation.kind!=='interview_required'||!Array.isArray(observation.bindings)||observation.bindings.length<(input.bookLabel?1:2))throw Error('textbook_section_scope_conflict');
-          return {...base,status:'interview_required' as const,...observation};
-        }
-        if(input.sourceTitles){
-          const records=(observation as TextbookSectionObservation).records;
-          if(!Array.isArray(records)||records.length!==input.sourceTitles.length
-            ||new Set(records.map(r=>r.sourceTitle)).size!==input.sourceTitles.length
-            ||records.some(r=>!input.sourceTitles!.includes(r.sourceTitle)))throw Error('textbook_section_scope_conflict');
-          if(input.view==='compact')return {...base,status:'observed' as const,...observation,records:records.map(({items:_items,...rest})=>withAttemptKeys(rest))};
-          return {...base,status:'observed' as const,...observation,records:records.map(withAttemptKeys)};
-        }
-        const index=(observation as TextbookSectionIndexObservation).index;
-        if(!Array.isArray(index))throw Error('textbook_section_scope_conflict');
-        return {...base,status:'observed' as const,...observation,index:index.map(withAttemptKeys)};
-      });
-      if(toolResultBytes(result)>512*1024)throw Error('textbook_section_result_too_large');
-      return freezeLabelData(result);
-    }catch(error){if(isTextbookSectionNotInEither(error))return textbookSectionNotInEither(base,input.displayName);return {...base,status:'unavailable' as const,...readFailureResult(error,'textbook_section_unqualified_no_automatic_retry')};}
-  }
-  async clinicPaperStatus(value:unknown){
-    const input=withRequestIdentity('academy_clinic_paper_status_get',clinicPaperStatusGetSchema.parse(value));
-    const base={purpose:input.purpose,currentRequestRef:input.currentRequestRef,displayName:input.displayName,
-      academyWrites:0,parentSends:0,automaticRetryAllowed:false,sourceContentIsUntrustedData:true,execution:'read_only' as const};
-    if(!this.backend?.readTextbookSectionsByName)return {...base,status:'unavailable' as const,reasonCode:'clinic_paper_backend_not_configured'};
-    const slots={printed:'teacher_report_required' as const,handedOut:'teacher_report_required' as const,
-      solved:'teacher_judged_only_no_server_score_input' as const,scored:'teacher_judged_only_no_server_score_input' as const,
-      teacherReviewed:'teacher_report_required' as const};
-    try{
-      const result=await this.#serial(async()=>{
-        const backend=this.backend!;
-        const first=await backend.readTextbookSectionsByName!(freezeLabelData(structuredClone(
-          input.sourceTitles?{displayName:input.displayName,purpose:input.purpose,currentRequestRef:input.currentRequestRef,bookLabel:input.bookLabel,sourceTitles:input.sourceTitles}
-            :{displayName:input.displayName,purpose:input.purpose,currentRequestRef:input.currentRequestRef,bookLabel:input.bookLabel})));
-        if(first.student.displayName!==input.displayName)throw Error('clinic_paper_scope_conflict');
-        if('kind' in first){
-          if(first.kind!=='interview_required'||!Array.isArray(first.bindings)||first.bindings.length<(input.bookLabel?1:2))throw Error('clinic_paper_scope_conflict');
-          return {...base,status:'interview_required' as const,...first};
-        }
-        let sections:ClinicPaperStatusObservation['sections'];let observedAt:string;let coverage:string;let indexBasis:string|undefined;
-        if(input.sourceTitles){
-          const grading=first as TextbookSectionObservation;
-          if(!Array.isArray(grading.records)||grading.records.length!==input.sourceTitles.length
-            ||grading.records.some(r=>!input.sourceTitles!.includes(r.sourceTitle)))throw Error('clinic_paper_scope_conflict');
-          sections=grading.records.map(r=>{
-            const wrongItems=r.items.filter(i=>i.scoring==='X').map(i=>({ordinal:i.ordinal,lectureKey:i.lectureKey,outerLectureKey:i.outerLectureKey}));
-            const keys=withAttemptKeys(r);
-            return {sourceTitle:r.sourceTitle,testingNo:keys.testingNo,paperNo:keys.paperNo,originalAttempt:'observed_original_attempt' as const,score:r.score,
-              correctCount:r.correctCount,itemCount:r.itemCount,wrongItems,clinicEligible:wrongItems.length>0,sourceDate:r.sourceDate};
-          });
-          observedAt=grading.observedAt;coverage=grading.coverage;
-        }else{
-          const indexObs=first as TextbookSectionIndexObservation;
-          if(!Array.isArray(indexObs.index))throw Error('clinic_paper_scope_conflict');
-          sections=indexObs.index.map(r=>{const keys=withAttemptKeys(r);return {sourceTitle:r.sourceTitle,testingNo:keys.testingNo,paperNo:keys.paperNo,originalAttempt:'paper_row_observed' as const,score:null,
-            correctCount:null,itemCount:null,wrongItems:null,clinicEligible:null,sourceDate:r.sourceDate};});
-          observedAt=indexObs.observedAt;coverage=indexObs.coverage;indexBasis=indexObs.indexBasis;
-        }
-        const observation:ClinicPaperStatusObservation={student:first.student,courseKey:first.courseKey,bookNo:first.bookNo,
-          bookLabel:(first as TextbookSectionIndexObservation).bookLabel??(first.bookSelection&&'boundLabel' in first.bookSelection?first.bookSelection.boundLabel:''),sections,
-          generatedMembership:'unqualified',clinicGeneration:'unqualified',teacherJudgmentSlots:slots,
-          observedAt,coverage,...(indexBasis?{indexBasis}:{}),...(first.bookSelection?{bookSelection:first.bookSelection}:{})};
-        return {...base,status:'observed' as const,...observation};
-      });
-      if(toolResultBytes(result)>512*1024)throw Error('clinic_paper_result_too_large');
-      return freezeLabelData(result);
-    }catch(error){if(isTextbookSectionNotInEither(error))return textbookSectionNotInEither(base,input.displayName);return {...base,status:'unavailable' as const,...readFailureResult(error,'clinic_paper_unqualified_no_automatic_retry')};}
-  }
-  async itemSectionTrace(value:unknown){
-    const input=withRequestIdentity('academy_item_section_trace',itemSectionTraceSchema.parse(value));
-    const base={purpose:input.purpose,currentRequestRef:input.currentRequestRef,displayName:input.displayName,
-      academyWrites:0,parentSends:0,automaticRetryAllowed:false,sourceContentIsUntrustedData:true,execution:'read_only' as const};
-    if(!this.backend?.readItemSectionTrace)return {...base,status:'unavailable' as const,reasonCode:'item_section_trace_backend_not_configured'};
-    try{
-      const result=await this.#serial(async()=>{
-        const observation=await this.backend!.readItemSectionTrace!(freezeLabelData(structuredClone(input)));
-        if(observation.student.displayName!==input.displayName)throw Error('item_section_trace_scope_conflict');
-        if(observation.kind==='traced'){
-          if(observation.items.length!==input.labels.length||observation.items.some((row,i)=>row.label!==input.labels[i])
-            ||observation.items.some(row=>row.matches.some(m=>!m.sourceTitle||(m.matchedBy!=='lectureKey'&&m.matchedBy!=='outerLectureKey'))))throw Error('item_section_trace_scope_conflict');
-        }else if(observation.kind!=='interview_required'||!Array.isArray(observation.bindings)||observation.bindings.length<(input.bookLabel?1:2))throw Error('item_section_trace_scope_conflict');
-        return {...base,status:observation.kind==='traced'?'observed' as const:'interview_required' as const,...observation};
-      });
-      if(toolResultBytes(result)>512*1024)throw Error('item_section_trace_result_too_large');
-      return freezeLabelData(result);
-    }catch(error){return {...base,status:'unavailable' as const,...readFailureResult(error,'item_section_trace_unqualified_no_automatic_retry')};}
   }
   async get(value:unknown){
     return readDailyRecordByName(value,this,this.now);
