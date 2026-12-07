@@ -173,7 +173,7 @@ test('dailyRecordFactSchema defaults omitted array fields to empty arrays',()=>{
   expect(parsed.facts[0]).toMatchObject({requiredFragments:[],questionCounts:[],deadlines:[],stageClaims:[]});
 });
 
-test('intake and get expose assessmentCodeTables and compact view omits authoringHandle/answerLiteral/items',async()=>{
+test('intake and get expose assessmentCodeTables and compact view omits authoringHandle',async()=>{
   const obs=observation();
   const numScope={...obs.scope,sourceNamespace:'academy.lms.dayrecord',teacherId:'99001',studentId:'77001'};
   const numObs={...obs,scope:numScope,target:{...obs.target,sourceNamespace:'academy.lms.dayrecord',teacherId:'99001',studentId:'77001'},previousTarget:obs.previousTarget?{...obs.previousTarget,sourceNamespace:'academy.lms.dayrecord',teacherId:'99001',studentId:'77001'}:null,toneSamples:obs.toneSamples.map(s=>({...s,target:{...s.target,sourceNamespace:'academy.lms.dayrecord',teacherId:'99001',studentId:'77001'}}))};
@@ -181,16 +181,6 @@ test('intake and get expose assessmentCodeTables and compact view omits authorin
     ...backend(()=>numObs),
     teacherScope:()=>({sourceNamespace:'academy.lms.dayrecord' as const,teacherId:'99001'}),
     searchStudentsByName:async(name:string)=>[{studentKey:'77001',studentName:name}],
-    readItemAnswers:async(labels:readonly string[])=>({
-      family:'item_answer',status:'observed',requestedAnswerLabels:labels,pendingAnswerLabels:[],answerBlockedReason:null,
-      itemAnswers:labels.map(l=>({identity:{sourceNamespace:'academy_item',lectureKey:l,outerLectureKey:l,sourceId:l},sourceUnitName:'Unit 1',sourcePatternName:'Pattern A',answerLiteral:'1|_|42',answerAvailability:'literal_payload_not_rendered',answerMeaning:'source_official_item_answer_not_student_response',rendering:'not_qualified',paperMembership:'unqualified'})),
-      coverage:'exact_requested_shared_answers_not_printed_versions',observedAt:new Date(clock).toISOString(),nativePrintInvoked:false,automaticRetryAllowed:false,
-    }),
-    readTextbookSectionsByName:async()=>({
-      student:{studentId:'student-synthetic',displayName:'Synthetic Student'},courseKey:'5',bookNo:'7',
-      records:[{sourceTitle:'Sec 1',score:100,correctCount:1,itemCount:1,items:[{ordinal:'1',lectureKey:'101',outerLectureKey:'101',scoring:'O' as const}],sourceDate:{literal:'2040-01-12',precision:'day',meaning:'source_apply_date_not_exact_grade_time'}}],
-      observedAt:new Date(clock).toISOString(),coverage:'exact_selected_existing_records_not_whole_book',
-    }),
   };
   const service=new DailyRecordService(b,safeguard,()=>clock,learningPolicy);
   const intake=await service.intake({context:context()});
@@ -201,14 +191,6 @@ test('intake and get expose assessmentCodeTables and compact view omits authorin
   const compactGet=await service.get({displayName:'Synthetic Student',lessonDate:'2040-01-16',purpose:'check',currentRequestRef:'req-1',view:'compact'});
   expect(compactGet).toMatchObject({status:'observed',assessmentCodeTables:ASSESSMENT_CODE_TABLES});
   expect('authoringHandle' in compactGet).toBe(false);
-  const compactAns=await service.itemAnswers({labels:['101'],purpose:'check',currentRequestRef:'req-1',view:'compact'});
-  expect(compactAns.status).toBe('observed');
-  expect('answerLiteral' in (compactAns as any).answers[0]).toBe(false);
-  expect((compactAns as any).answers[0].answerPayloadCandidate).toBe('42');
-  const compactSec=await service.textbookSectionsByName({displayName:'Synthetic Student',purpose:'check',currentRequestRef:'req-1',sourceTitles:['Sec 1'],view:'compact'});
-  expect(compactSec.status).toBe('observed');
-  expect('items' in (compactSec as any).records[0]).toBe(false);
-  expect((compactSec as any).records[0].score).toBe(100);
 });
 
 test('a save whose text differs from the reviewed text only in line endings is held with sanitized mismatchPaths',async()=>{

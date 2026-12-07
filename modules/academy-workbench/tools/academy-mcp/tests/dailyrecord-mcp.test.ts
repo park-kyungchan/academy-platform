@@ -10,17 +10,6 @@ async function connect(entry:string){
   const transport=new StdioClientTransport({command:process.execPath,args:['--preload',resolve(import.meta.dir,'network-deny.ts'),resolve(import.meta.dir,'../src',entry)],env:{PATH:process.env.PATH??'/usr/bin:/bin'},stderr:'pipe'});
   await client.connect(transport);return {client,transport};
 }
-test('label MCP keeps the three label tools and the DailyRecord save tool, and refuses the save without a backend',async()=>{
-  const {client,transport}=await connect('label-server.ts');
-  try{
-    const tools=(await client.listTools()).tools;
-    // Review, intake and the other DailyRecord tools are no longer registered on this entry point (U4): only the save stays.
-    expect(tools.map(t=>t.name).sort()).toEqual(['academy_endpoint_identity','academy_dailyrecord_save','academy_find_item_labels','academy_item_label_scope','academy_review_type_questions'].sort());
-    const saveTool=tools.find(t=>t.name==='academy_dailyrecord_save')!;expect(saveTool.annotations?.readOnlyHint).toBe(false);expect(saveTool.annotations?.destructiveHint).toBe(true);
-    const saveRefused=await client.callTool({name:'academy_dailyrecord_save',arguments:{context:context(),observationHandle:'dailyrecord-observation:synthetic',reviewDigest:'9'.repeat(64),proposals:[{field:'progress',value:'- 지정 문제 12문항 풀이 진행.',factRefs:['user-fact:progress'],decision:{kind:'replace',requestRef:context().currentRequestRef}}]}});
-    expect(saveRefused.structuredContent).toMatchObject({status:'unavailable',reasonCode:'dailyrecord_save_backend_not_configured',academyWrites:0});
-  }finally{await client.close();await transport.close();}
-},20000);
 test('dedicated entrypoint discovers exactly the flat surface tools (no retired tool) with network denied',async()=>{
   const {client,transport}=await connect('dailyrecord-server.ts');
   try{

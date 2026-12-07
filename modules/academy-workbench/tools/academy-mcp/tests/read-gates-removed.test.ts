@@ -46,12 +46,6 @@ function sourcePort(options:{rowTeacher?:string}={}){
         events.push('day:'+input.date);const name=input.studentNames[0],key=keyOf(name);
         return {dayRecords:key?[{...dayRow(name,key,input.date,options.rowTeacher),fields:{progress:state.progress,homework:state.homework,lessonMemo:state.lessonMemo,attendance:state.attendance}}]:[]};
       }
-      if(input.family==='textbook'){
-        events.push('textbook:'+input.studentKey);
-        return {family:'textbook',status:'observed',observedAt:new Date().toISOString(),coverage:'fictional',
-          records:input.sourceTitles.map((sourceTitle:string)=>({sourceTitle,studentKey:input.studentKey,studentName:input.studentName,courseKey:input.courseKey,bookNo:input.bookNo,score:80,
-            items:[{originalOrdinal:'1',lectureKey:'8101',outerLectureKey:null,scoring:'O'}],sourceDate:{literal:null,precision:'unknown',meaning:'source_apply_date_not_exact_grade_time'}}))};
-      }
       throw Error('unexpected_family');
     },
     journalState:async(target:any)=>({target,fields:{...state},previousRecordKey:previousDate(target.date).replaceAll('-',''),previousDate:previousDate(target.date),wireDigest:'a'.repeat(64)}),
@@ -60,8 +54,6 @@ function sourcePort(options:{rowTeacher?:string}={}){
       if((await approval.consumeApproval(action)).status!=='verified')throw Error('journal_http_approval_rejected');
       state[action.field]=action.after;return {status:'persisted' as const,transport:'returned' as const};
     },
-    readPrestudy:async(input:any)=>{events.push('prestudy:'+input.studentName);return {waiting:[],completed:[{unitLabel:'Fictional unit',dateLiteral:'06-30',statusLiteral:'done',prestudyKey:'4401'}],summary:[],observedAt:new Date().toISOString(),coverage:'fictional'};},
-    readTextbookBindings:async(input:any)=>{events.push('bindings:'+input.studentKey);return [{courseKey:'5',bookNo:'7',studentKey:input.studentKey,bookLabel:'Book One'}];},
     readDailyTestHistory:async(input:any)=>{events.push('history:'+input.studentKey);
       return {status:'observed',studentKey:input.studentKey,studentName:input.studentName,currentFilterQualification:{observedAt:new Date().toISOString(),selector:'1',rows:metadataPage(input.studentKey,input.studentName,'1').rows},
         observations:input.periods.map((selector:string)=>({...metadataPage(input.studentKey,input.studentName,selector),selector})),
@@ -82,10 +74,6 @@ test('check 1: a student in no list, on a date outside every old window, is reso
     .toMatchObject({status:'resolved',studentKey:unlisted.studentId});
   expect(await read(s=>s.get({...request,displayName:unlisted.displayName,lessonDate:outsideDate})))
     .toMatchObject({status:'observed',sourceAvailability:'observed',scope:{teacherId,studentId:unlisted.studentId,lessonDate:outsideDate}});
-  expect(await read(s=>s.prestudyGet({...request,displayName:unlisted.displayName})))
-    .toMatchObject({status:'observed',student:{studentId:unlisted.studentId,displayName:unlisted.displayName}});
-  expect(await read(s=>s.textbookSectionsByName({...request,displayName:unlisted.displayName,bookLabel:'Book One',sourceTitles:['Fictional section']})))
-    .toMatchObject({status:'observed',student:{studentId:unlisted.studentId},records:[{sourceTitle:'Fictional section',score:80}]});
   expect(await read(s=>s.metadataByName({...request,displayName:unlisted.displayName,lessonDate:outsideDate,queries:[{kind:'daily_history',periods:['11']}]})))
     .toMatchObject({status:'observed',scope:{sourceNamespace:'academy.lms.metadata',teacherId,studentId:unlisted.studentId,lessonDate:outsideDate},
       results:[{query:{kind:'daily_history',periods:['11']},observation:{status:'observed',studentKey:unlisted.studentId}}]});

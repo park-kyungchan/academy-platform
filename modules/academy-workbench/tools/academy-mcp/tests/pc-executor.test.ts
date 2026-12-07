@@ -390,9 +390,7 @@ describe('streaming ssh -T argv, bootstrap and limits',()=>{
     expect(()=>sshOptionArgv({connectTimeoutSeconds:10,serverAliveCountMax:-1})).toThrow('ssh_arguments_invalid');
   });
 
-  test('native_pool_ssh_argv_is_byte_identical',async()=>{
-    const {nativePoolSshArgv}=await import('../src/native-pool-backend.ts');
-    expect(nativePoolSshArgv('invented-host','remote words')).toEqual(['-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8','invented-host','remote words']);
+  test('native_pool_ssh_argv_is_byte_identical',()=>{
     expect(sshOptionArgv({connectTimeoutSeconds:8})).toEqual(['-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8']);
     expect(()=>sshOptionArgv({connectTimeoutSeconds:0})).toThrow('ssh_arguments_invalid');
   });
