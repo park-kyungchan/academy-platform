@@ -11,11 +11,13 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -95,7 +97,7 @@ def wfile(path, data, owner=None, mode=0o600):
     assign_owner(path, owner)
 
 
-def read_file(path, code, limit=PIN_LIMIT, modes=None):
+def read_file(path, code, limit=PIN_LIMIT, modes=None, owned=False):
     try:
         if not isinstance(path, str) or not os.path.isabs(path) or os.path.realpath(path) != path:
             sys.exit(code)
@@ -104,6 +106,8 @@ def read_file(path, code, limit=PIN_LIMIT, modes=None):
             before = os.fstat(fd)
             mode = stat.S_IMODE(before.st_mode)
             if not stat.S_ISREG(before.st_mode) or mode & 0o022 or (modes and mode not in modes) or before.st_size > limit:
+                sys.exit(code)
+            if owned and (before.st_uid != os.geteuid() or before.st_nlink != 1):
                 sys.exit(code)
             data = f.read(limit + 1)
             after = os.fstat(fd)
@@ -137,12 +141,12 @@ def is_absolute(value):
     return isinstance(value, str) and '\0' not in value and os.path.isabs(value)
 
 
-def read_pin(ref, code, expected=None, limit=PIN_LIMIT, modes=None):
+def read_pin(ref, code, expected=None, **options):
     if not isinstance(ref, dict) or set(ref) != {'path', 'sha256'} or not is_sha(ref['sha256']):
         sys.exit(code)
     if expected is not None and ref['path'] != expected:
         sys.exit(code)
-    data = read_file(ref['path'], code, limit, modes)
+    data = read_file(ref['path'], code, **options)
     if sha(data) != ref['sha256']:
         sys.exit(code)
     return data
@@ -291,10 +295,11 @@ def guard_spawn(base, graphs):
         return
     within_root(base, 'base')
     within_root(os.path.join(base, 'launcher.mjs'), 'launcher')
-    runtimes = {os.path.realpath(p) for p in (BUN, PYTHON, sys.executable, '/bin/false', '/bin/true') if p}
+    interpreters = {os.path.realpath(p) for p in (BUN, PYTHON, sys.executable) if p}
+    inert = {os.path.realpath(p) for p in ('/bin/false', '/bin/true')}
     for graph in graphs:
         for spec in graph.endpoints.values():
-            command, prefix, inner = specification(spec)
+            command, prefix, _ = specification(spec)
             executable = [command, *prefix]
             if os.path.basename(command) == 'flock':
                 lock, size = lock_prefix(command, prefix)
@@ -302,14 +307,13 @@ def guard_spawn(base, graphs):
                 executable = prefix[size:]
             if not executable:
                 sys.exit('endpoint_spec_unqualified')
-            if os.path.realpath(executable[0]) not in runtimes:
+            program = os.path.realpath(executable[0])
+            if program in interpreters:
+                args = iter(executable[1:])
+                script = next((arg for arg in args if arg not in ('-I', '-u', '--no-env-file', '--')), None)
+                within_root(script, 'launcher')
+            elif program not in inert:
                 within_root(executable[0], 'launcher')
-            if inner is not None and os.path.realpath(executable[0]) == os.path.realpath(PYTHON):
-                within_root(launcher_path(executable), 'launcher')
-            if inner is None:
-                for arg in executable[1:]:
-                    if arg.endswith(('.py', '.sh', '.mjs', '.ts')) and not arg.startswith('--'):
-                        within_root(arg, 'launcher')
 
 
 def optional_file(path, code, **options):
@@ -317,7 +321,7 @@ def optional_file(path, code, **options):
 
 
 class Graph:
-    def __init__(self, base, pointer_bytes, *, restore=False, complete=False, require_probe=False):
+    def __init__(self, base, pointer_bytes, *, restore=False, complete=False, require_probe=False, launches_only=False):
         self.base = base
         self.pointer_bytes = pointer_bytes
         p = parse(pointer_bytes, 'release_pointer_unqualified')
@@ -344,6 +348,15 @@ class Graph:
             sys.exit('provenance_unqualified')
         self.test_build = self.provenance.get('testBuild') is True
         scratch_paths(self.test_build, base=base, generation=self.dir)
+        if launches_only:
+            self.endpoints = {}
+            if TEST_ROOT:
+                # A rollback can recover from corrupt active artifacts. Only the prior launch paths are needed for scratch confinement.
+                self.endpoints = parse(read_file(os.path.join(self.dir, 'endpoints.json'), 'release_payload_unqualified'),
+                                       'release_payload_unqualified')
+                if not isinstance(self.endpoints, dict):
+                    sys.exit('release_payload_unqualified')
+            return
         hash_code = 'restore_hash_mismatch@' if restore else 'copy_hash_mismatch@'
         self.files = {}
         for key in GRAPH_FILES:
@@ -354,8 +367,9 @@ class Graph:
                 self.files[key + '.json'] = read_pin(p[key], hash_code + key, path)
         bridge_path = os.path.join(self.dir, 'server.mjs')
         bridge_code = 'restore_hash_mismatch@bridge' if restore else 'bridge_hash_mismatch'
-        bridge_pin = p['bridge'] if self.v2 else parse(read_file(os.path.join(self.dir, 'bridge-pin.json'), bridge_code), bridge_code)
-        self.files['server.mjs'] = read_pin(bridge_pin, bridge_code, bridge_path, limit=PIN_LIMIT if self.v2 else 32*1024*1024)
+        bridge_pin = p['bridge'] if self.v2 else parse(read_file(os.path.join(self.dir, 'bridge-pin.json'), bridge_code, 4096, owned=True), bridge_code)
+        self.files['server.mjs'] = read_pin(bridge_pin, bridge_code, bridge_path,
+                                           limit=PIN_LIMIT if self.v2 else 32*1024*1024, owned=True)
         if 'textbookStructure' in p:
             read_pin(p['textbookStructure'], hash_code + 'textbookStructure')
         self.endpoints = parse(self.files['endpoints.json'], 'release_payload_unqualified')
@@ -552,6 +566,9 @@ def move_memory(stage, dest, data):
 def activation_lock(base):
     fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022 or os.path.realpath(base) != base:
+            sys.exit('release_base_unqualified')
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
@@ -581,15 +598,17 @@ def restore(base, kept, keep):
     with activation_lock(base):
         target, reverse = restore_state(base, kept, keep)
     print('restored', target.generation, flush=True)
-    print('kept', reverse, flush=True)
+    if reverse is not None:
+        print('kept', reverse, flush=True)
     readback(base, target.generation)
 
 
 def restore_state(base, kept, keep):
-    old = active_graph(base)
     pointer = read_file(os.path.abspath(kept), 'restore_pointer_unqualified', 65536)
     target = Graph(base, pointer, complete=True, restore=True)
-    guard_spawn(base, (old, target))
+    old_pointer = optional_file(os.path.join(base, 'release.json'), 'release_pointer_unqualified', limit=65536)
+    old = Graph(base, old_pointer, launches_only=True) if old_pointer is not None else None
+    guard_spawn(base, (old, target) if old is not None else (target,))
     prior = read_memory(base)
     mkeep = memory_keep(kept) if re.fullmatch(r'pointer\.before-.*\.json', os.path.basename(kept)) else None
     if mkeep and os.path.lexists(mkeep + '.json'):
@@ -605,8 +624,10 @@ def restore_state(base, kept, keep):
     if target.memory is not None and memory != target.memory:
         sys.exit('restore_memory_bindings_unqualified')
     # The restore is itself reversible, with the same exact-byte companion format.
-    state_hash = sha(compact([sha(old.pointer_bytes), sha(prior) if prior is not None else None]))
-    reverse = keep_state(base, old.pointer_bytes, prior, keep, 'restore-' + target.generation + '-' + state_hash[:12])
+    reverse = None
+    if old_pointer is not None:
+        state_hash = sha(compact([sha(old_pointer), sha(prior) if prior is not None else None]))
+        reverse = keep_state(base, old_pointer, prior, keep, 'restore-' + target.generation + '-' + state_hash[:12])
     commit_state(base, pointer, memory, prior, restoring=True)
     return target, reverse
 
@@ -617,18 +638,38 @@ def tools_list(command, code='readback_failed', *, env=None, cwd=None):
     try:
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=cwd) as p:
             try:
-                p.stdin.write(b''.join(compact(m) + b'\n' for m in msgs))
+                p.stdin.write(compact(msgs[0]) + b'\n')
                 p.stdin.flush()
-                for line in p.stdout:
-                    try:
-                        message = json.loads(line)
-                    except ValueError:
-                        continue
-                    if message.get('id') == 2 and isinstance(message.get('result', {}).get('tools'), list):
-                        return message['result']['tools']
+                deadline = time.monotonic() + 120
+                buffer = b''
+                while len(buffer) < PIN_LIMIT and (remaining := deadline - time.monotonic()) > 0:
+                    if not select.select([p.stdout], [], [], remaining)[0]:
+                        break
+                    chunk = os.read(p.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    *lines, buffer = (buffer + chunk).split(b'\n')
+                    for line in lines:
+                        try:
+                            message = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(message, dict):
+                            continue
+                        if message.get('id') == 1 and 'result' in message:
+                            p.stdin.write(b''.join(compact(m) + b'\n' for m in msgs[1:]))
+                            p.stdin.flush()
+                        elif message.get('id') == 2:
+                            result = message.get('result')
+                            if isinstance(result, dict) and isinstance(result.get('tools'), list):
+                                return result['tools']
+                            sys.exit(code)
             finally:
-                p.stdin.close()
                 p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
     except OSError:
         pass
     sys.exit(code)
@@ -815,6 +856,13 @@ def launcher_options(options):
     return lock, pc
 
 
+def stage_pc_launcher(old, options, source, files):
+    # The launcher runs as root. Keep it in the release directory, outside the endpoint-owned artifacts directory.
+    data = read_file(source, IDENTITY_MISMATCH)
+    files[PC] = data
+    return pin(os.path.join(old.base, 'releases', options.generation, PC), data)
+
+
 def assemble_v2(old, options, art, owner, files, endpoint_override=None):
     lock, pc_source = launcher_options(options)
     dailyrecord = old.endpoints.get('dailyrecord')
@@ -828,13 +876,15 @@ def assemble_v2(old, options, art, owner, files, endpoint_override=None):
     if os.path.basename(native) != NATIVE:
         sys.exit(IDENTITY_MISMATCH)
     native_pin = pin(native, read_file(native, IDENTITY_MISMATCH))
-    pc_bytes = read_file(pc_source, IDENTITY_MISMATCH)
-    pc_launcher = os.path.join(art, PC)
+    pc_launcher = stage_pc_launcher(old, options, pc_source, files)
     eps = parse(files['endpoints.json'], 'release_payload_unqualified')
     sources = {'server.mjs': 'src/neutral-server.ts', 'direct-probe.mjs': 'scripts/direct-probe.ts'}
     entries = {}
-    for endpoint in dict.fromkeys([*eps, 'direct_probe', 'pc_render']):
-        if endpoint in ('dailyrecord', *NON_MCP):
+    requested = [endpoint_override[0]] if endpoint_override else []
+    for endpoint in dict.fromkeys([*eps, *requested, 'direct_probe', 'pc_render']):
+        if endpoint_override and endpoint == endpoint_override[0]:
+            source = endpoint_override[1]
+        elif endpoint in ('dailyrecord', *NON_MCP):
             source = 'src/' + endpoint.replace('_', '-') + '-server.ts'
         elif endpoint in ('paper1', 'paper2', 'saved'):
             source = 'src/pool-server.ts'
@@ -844,16 +894,11 @@ def assemble_v2(old, options, art, owner, files, endpoint_override=None):
             if len(candidates) != 1:
                 sys.exit('endpoint_bundle_unqualified@' + endpoint)
             source = 'src/' + candidates[0].replace('_', '-') + '.ts'
-        if endpoint_override and endpoint == endpoint_override[0]:
-            source = endpoint_override[1]
         bundle = endpoint + '-server.mjs'
         sources[bundle] = source
         entries[endpoint] = os.path.join(art, bundle)
-    if endpoint_override and endpoint_override[0] not in entries:
-        sys.exit('endpoint_unknown@' + endpoint_override[0])
     repo, full, built = build_sources(old.base, options.commit, sources)
     artifact_dir(art, owner)
-    wfile(pc_launcher, pc_bytes)
     for endpoint, entry in entries.items():
         wfile(entry, built[endpoint + '-server.mjs'], owner)
     identities, endpoints = {}, {}
@@ -862,7 +907,7 @@ def assemble_v2(old, options, art, owner, files, endpoint_override=None):
     for endpoint, entry in entries.items():
         if endpoint == 'pc_render':
             continue
-        source = dailyrecord if endpoint == 'direct_probe' else eps[endpoint]
+        source = dailyrecord if endpoint == 'direct_probe' else eps.get(endpoint, dailyrecord)
         _, _, launch = specification(source)
         if launch is None:
             sys.exit('endpoint_spec_unqualified@' + endpoint)
@@ -900,8 +945,8 @@ def assemble_v2(old, options, art, owner, files, endpoint_override=None):
         del pc_pins[prior_entry]
     pc_pins[entry] = sha(built['pc_render-server.mjs'])
     endpoints['pc_render'], identities['pc_render'] = write_wrapped(
-        {'command': PYTHON, 'args': ['-I', pc_launcher]}, 'pc_render', ['--no-env-file', entry, *pc_options], pc_pins, entry,
-        pin(pc_launcher, pc_bytes), os.path.join(art, 'pc_render-manifest.json'), owner, old.manifests.get('pc_render'))
+        {'command': PYTHON, 'args': ['-I', pc_launcher['path']]}, 'pc_render', ['--no-env-file', entry, *pc_options], pc_pins, entry,
+        pc_launcher, os.path.join(art, 'pc_render-manifest.json'), owner, old.manifests.get('pc_render'))
     files.update({'server.mjs': built['server.mjs'], 'direct-probe.mjs': built['direct-probe.mjs'],
                   'endpoints.json': json.dumps(endpoints, indent=1).encode()})
     textbook = old.pointer.get('textbookStructure')
@@ -977,10 +1022,7 @@ def update_pc_render(old, options, art, owner, source, files):
                 eps['dailyrecord'] = {**dailyrecord, 'args': [*prefix, compact({**inner, 'argv': remaining, 'pins': pins}).decode()]}
     launcher = (prior or {}).get('launcher')
     if launcher is None or options.pc_render_launcher is not None:
-        pc_bytes = read_file(pc_source, IDENTITY_MISMATCH)
-        pc_path = os.path.join(art, PC)
-        wfile(pc_path, pc_bytes)
-        launcher = pin(pc_path, pc_bytes)
+        launcher = stage_pc_launcher(old, options, pc_source, files)
     path = os.path.join(art, 'pc_render-server.mjs')
     bundle = built['pc_render-server.mjs']
     wfile(path, bundle, owner)

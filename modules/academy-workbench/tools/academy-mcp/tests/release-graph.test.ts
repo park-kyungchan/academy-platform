@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import {writeFile,readFile,rename,readdir,chmod} from 'node:fs/promises';
+import {writeFile,readFile,rename,readdir,chmod,mkdir} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {dlopen,FFIType,ptr} from 'bun:ffi';
@@ -134,7 +134,8 @@ async function setRelease(f:Awaited<ReturnType<typeof fixture>>,label:string,end
 
 async function wrappedEndpoint(f:Awaited<ReturnType<typeof fixture>>,endpoint:string,label:string,entry:{path:string;sha256:string},
  args:string[],launcherName:string,order=lockPrefix(resolve(f.base,'account.lock'))){
- const launcher=await f.pin(launcherName,'# synthetic launcher\n');
+ await mkdir(resolve(f.base,label));
+ const launcher=await f.pin(label+'/'+launcherName,'# synthetic launcher\n');
  const pc=endpoint==='pc_render';
  const command=pc?'/usr/bin/python3':'/usr/bin/flock';
  const prefixArgs=pc?['-I',launcher.path]:[...order,'/usr/bin/python3','-I',launcher.path];
@@ -176,25 +177,21 @@ test('v2_wrapped_launcher_pins',async()=>{
    expect({error,exit}).toEqual({error:'',exit:0});
    expect(JSON.parse(output)).toMatchObject({operation:'identity',endpointIdentity:{status:'qualified',endpoint,manifestSha256:launch.manifest.sha256}});
   }
+  const callerDir=resolve(f.base,'releases',f.release.generation);
+  await mkdir(callerDir,{recursive:true});
+  expect((await Bun.build({entrypoints:[resolve(import.meta.dir,'../scripts/direct-probe.ts')],target:'bun',outdir:callerDir,naming:'direct-probe.mjs'})).success).toBe(true);
+  const caller=Bun.spawn([process.execPath,resolve(callerDir,'direct-probe.mjs'),'--calls',resolve(f.base,'absent-calls.json'),'--report',f.base],
+   {stderr:'pipe',env:f.env});
+  expect((await new Response(caller.stderr).text()).trim()).toBe('direct_call_list_invalid');
+  expect(await caller.exited).toBe(1);
   const wrong=await wrappedEndpoint(f,'direct_probe','wrong',direct,[],'unexpected-launcher.py');
-  const reversed=await wrappedEndpoint(f,'direct_probe','reversed',direct,[],'native-endpoint-v2.py.copy',[
+  const reversed=await wrappedEndpoint(f,'direct_probe','reversed',direct,[],'native-endpoint-v2.py',[
    '--conflict-exit-code','75','--wait','45',resolve(f.base,'account.lock')]);
-  // Keep the actual native launcher basename for the reversed-order test.
-  const reversedManifest=JSON.parse(await readFile(reversed.manifest.path,'utf8'));
-  const reverseArgs=reversed.make().args.slice(0,-1);
-  reverseArgs[6]=probe.launcher.path;
-  reversedManifest.launcher=probe.launcher;
-  reversedManifest.launchPrefixSha256=hash(JSON.stringify({command:'/usr/bin/flock',prefixArgs:reverseArgs}));
-  const reverseRef=await f.pin('reverse-manifest.json',reversedManifest);
-  await chmod(reverseRef.path,0o644);
-  const wrongOrder={command:'/usr/bin/flock',args:[...reverseArgs,JSON.stringify({
-   argv:['--no-env-file',direct.path,'--runtime-identity',reverseRef.path,reverseRef.sha256],
-   pins:{[direct.path]:direct.sha256,[reverseRef.path]:reverseRef.sha256}})]};
   const duplicate=JSON.stringify({argv:probe.argv,pins:probe.pins}).replace('"pins":{',
    '"pins":{'+JSON.stringify(direct.path)+':'+JSON.stringify(direct.sha256)+',');
   const cases:[string,LaunchSpec,typeof probe.manifest][]=[
    ['wrong-launcher',wrong.make(),wrong.manifest],
-   ['wrong-order',wrongOrder,reverseRef],
+   ['wrong-order',reversed.make(),reversed.manifest],
    ['misplaced-json',{...endpoints.direct_probe,args:[endpoints.direct_probe.args.at(-1)!,...endpoints.direct_probe.args.slice(0,-1)]},probe.manifest],
    ['extra-json',{...endpoints.direct_probe,args:[...endpoints.direct_probe.args,'{}']},probe.manifest],
    ['pin-drift',probe.make(JSON.stringify({argv:probe.argv,pins:{...probe.pins,[direct.path]:'0'.repeat(64)}})),probe.manifest],

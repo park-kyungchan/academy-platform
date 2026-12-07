@@ -839,7 +839,9 @@ v2stage() {
 v2_invalid_graph_preserves_pointer() {
   local r=$tmp/v2-invalid b=$tmp/v2-invalid/base
   mk_v2_base "$r"
-  run 0 o v2stage "$r" canonical
+  run 0 o v2env "$r" env ACADEMY_MCP_INSTALL_TEST_BUILD="$r/build" python3 -I "$inst/endpoint_install.py" \
+    "$commit" canonical canonical --format 2 --base "$b" --artifacts "$r/artifacts"
+  cmp -s "$inst/pc-render-endpoint.py" "$b/releases/canonical/pc-render-endpoint.py" || fail "default PC launcher differs from source"
   python3 -I - "$b/releases/canonical/endpoints.json" <<'PY'
 import json,sys
 e = json.load(open(sys.argv[1]))
@@ -984,6 +986,12 @@ PY
   cmp -s "$b/release.json" "$b/releases/v1/release.json" && [ ! -e "$b/memory-bindings.json" ] ||
     fail "v2 to v1 did not restore exact prior state"
   local kept; kept=$(sed -n 's/^kept //p' o)
+  cp "$b/releases/named/server.mjs" "$r/bridge.original"
+  printf '\n// fixture drift\n' >>"$b/releases/named/server.mjs"
+  run 1 o v2env "$r" python3 -I "$inst/loop_install.py" --restore "$kept" --base "$b"
+  grep -q '^restore_hash_mismatch@bridge' o.err && cmp -s "$b/release.json" "$b/releases/v1/release.json" &&
+    [ ! -e "$b/memory-bindings.json" ] || fail "refused v2 restore changed the v1 state"
+  cp "$r/bridge.original" "$b/releases/named/server.mjs"
   run 0 o v2env "$r" python3 -I "$inst/loop_install.py" --restore "$kept" --base "$b"
   cmp -s "$b/release.json" "$r/v2.pointer" && cmp -s "$b/memory-bindings.json" "$r/v2.memory" ||
     fail "v1 to v2 did not restore exact prior state"

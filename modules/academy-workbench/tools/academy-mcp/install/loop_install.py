@@ -11,6 +11,7 @@
 # (checked against the pointer's sha256); pin the surface file when given; write bridge-pin and release.json; activate the
 # pointer by rename; read tools/list back through the base's launcher. The copied registry and endpoints.json of the new generation
 # drop the retired tools and endpoints (RETIRED_TOOLS, RETIRED_ENDPOINTS); a surface naming a retired tool is refused; the old files stay as they are.
+# --format 2 assembles the bridge and endpoint bundles under --artifacts/--artifact-name. It stages until --activate is supplied.
 # --paper-admit adds student ids to the paperScopes entry of an endpoint in the copied routing.json (specs/academy-mcp/paper-admit.md);
 # it is computed before any file of the base is written. --paper-admit-preview prints the sha256 of the routing.json an install
 # would write and writes nothing.
@@ -180,6 +181,7 @@ elif not old.v2 and o.format is None:
     files.pop('surface.json', None)
 memory = textbook = None
 o.commit = commit
+o.generation = gen
 if o.format == '2':
     if o.artifacts is None or o.artifact_name is None:
         ap.error('--format 2 requires --artifacts and --artifact-name')

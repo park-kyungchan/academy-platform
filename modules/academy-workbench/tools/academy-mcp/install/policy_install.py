@@ -12,9 +12,8 @@
 # Stage (only new paths are written): <artifacts>/<artifact-name>/ (0700) with the file(s) (0600, owned by --owner-uid when
 # given); releases/<generation> with the routing, registry, surface and bridge of the pointer's generation (each checked
 # against its pin) and an endpoints.json in which every endpoint whose JSON argument carries --dailyrecord-policy has the
-# safeguard (and policy) path and sha256 swapped in its argv and in its pins; every other byte of the spec is kept.
-# --probe: start each changed MCP endpoint exactly as the new endpoints.json does and list its tools (it waits for the
-# account lock as a lesson read does). --activate: keep the old pointer's bytes under --kept (default <base>/pointers),
+# safeguard (and policy) path and sha256 swapped in its argv and in its pins. In v2 the affected manifests are repinned.
+# --probe reads tools/list or the identity operation of each changed endpoint. --activate keeps the old pointer's bytes under --kept (default <base>/pointers),
 # swap the pointer by rename, read tools/list back through the base's launcher.
 import argparse, json, os, re, subprocess, sys
 

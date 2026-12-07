@@ -11,7 +11,7 @@ import {retiredToolNames} from './consolidated-tools.ts';
 const paperScopesSchema=z.unknown();
 
 const pin=z.object({path:z.string().refine(isAbsolute),sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
-const commonRelease={generation:z.string().regex(/^[a-zA-Z0-9._-]{1,64}$/),routing:pin,endpoints:pin,registry:pin,surface:pin.optional(),textbookStructure:pin.optional()};
+const commonRelease={generation:z.string().regex(/^[a-zA-Z0-9._-]{1,64}$/).refine(value=>value!=='.'&&value!=='..'),routing:pin,endpoints:pin,registry:pin,surface:pin.optional(),textbookStructure:pin.optional()};
 const releaseSchema=z.discriminatedUnion('schemaVersion',[
   z.object({schemaVersion:z.literal('academy.mcp-release/1'),...commonRelease}).strict(),
   z.object({schemaVersion:z.literal('academy.mcp-release/2'),...commonRelease,bridge:artifactPinSchema,
@@ -176,7 +176,7 @@ export async function loadPinnedSurface(base:string){
   const pointer=await readPointer(base);if(pointer===null)throw Error('release_pointer_missing');
   const release=releaseSchema.parse(JSON.parse(pointer.toString('utf8')));
   const parsedRegistry=registrySchema.parse(JSON.parse((await readPinnedLocalBytes(release.registry.path,release.registry.sha256)).bytes.toString('utf8')));
-  if(new Set(parsedRegistry.map(r=>r.tool.name)).size!==parsedRegistry.length)throw Error('release_payload_unqualified');
+  if(new Set(parsedRegistry.map(r=>r.tool.name)).size!==parsedRegistry.length||parsedRegistry.some(r=>NON_MCP_ENDPOINTS.has(r.endpoint)))throw Error('release_payload_unqualified');
   const parsedSurface=release.surface===undefined?undefined:parseSurface((await readPinnedLocalBytes(release.surface.path,release.surface.sha256)).bytes,parsedRegistry.map(r=>r.tool.name));
   const after=await readPointer(base);
   if(after===null||!after.equals(pointer))throw Error('release_pointer_changed');
