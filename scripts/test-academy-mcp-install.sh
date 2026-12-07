@@ -852,10 +852,22 @@ for name in ('dailyrecord', 'direct_probe'):
 assert e['pc_render']['command'] != '/usr/bin/flock'
 PY
   [ ! -e "$r/spawned" ] || fail "canonical lock check spawned an endpoint"
+  run 1 o v2env "$r" python3 -I "$inst/endpoint_install.py" "$commit" canonical canonical \
+    --format 2 --base "$b" --artifacts "$r/artifacts" --probe
+  grep -q '^install_test_path_outside_root@account-lock' o.err && [ ! -e "$r/spawned" ] ||
+    fail "v2 target lock was not confined before any probe"
   run 1 o v2stage "$r" outside-lock --account-lock "$tmp/outside.lock" --probe
   grep -q '^install_test_path_outside_root@account-lock' o.err || fail "outside lock override refusal"
   run 1 o v2env "$r" python3 -I "$inst/endpoint_install.py" "$commit" outside-pc outside-pc --format 2     --base "$b" --artifacts "$r/artifacts" --pc-render-launcher "$tmp/pc-render-endpoint.py" --probe
   grep -q '^install_test_path_outside_root@pc-render-launcher' o.err || fail "outside PC override refusal"
+  mkdir "$tmp/launcher-outside"
+  cp "$r/native-endpoint-v2.py" "$tmp/launcher-outside/"
+  run 0 o v2stage "$r" outside-launcher --account-lock "$r/account.lock" \
+    --native-launcher "$tmp/launcher-outside/native-endpoint-v2.py"
+  run 1 o v2env "$r" python3 -I "$inst/endpoint_install.py" "$commit" outside-launcher outside-launcher \
+    --format 2 --base "$b" --artifacts "$r/artifacts" --probe
+  grep -q '^install_test_path_outside_root@launcher' o.err && [ ! -e "$r/spawned" ] &&
+    [ ! -e "$tmp/launcher-outside/spawned" ] || fail "v2 target launcher was not confined before any probe"
   run 0 o v2stage "$r" v2 --account-lock "$r/account.lock"
   local d=$b/releases/v2 m=$r/artifacts/v2/dailyrecord-manifest.json
   cp "$b/release.json" "$r/before.pointer"
@@ -917,6 +929,15 @@ PY
     cmp -s "$r/at-refusal.pointer" "$b/release.json" && cmp -s "$r/before.memory" "$b/memory-bindings.json" ||
       fail "$fault changed the active files"
     [ ! -e "$r/spawned" ] || fail "$fault spawned an endpoint"
+    if [ "$fault" = wrong-launcher ]; then
+      cp "$d/release.json" "$b/release.json"
+      run 1 o v2env "$r" python3 -I "$inst/endpoint_install.py" "$commit" invalid-named invalid-named \
+        --base "$b" --artifacts "$r/artifacts" --endpoint direct_probe
+      grep -q '^release_endpoint_identity_mismatch' o.err && [ ! -e "$b/releases/invalid-named" ] &&
+        cmp -s "$d/release.json" "$b/release.json" && cmp -s "$r/before.memory" "$b/memory-bindings.json" ||
+        fail "a named install mutated an invalid v2 base"
+      cp "$r/before.pointer" "$b/release.json"
+    fi
     chmod 644 "$m"
     if [ "$fault" = missing-caller ]; then mv "$r/direct-probe.mjs" "$d/"; fi
     if [[ "$fault" == prior-* ]]; then

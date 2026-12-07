@@ -284,14 +284,14 @@ def within_root(path, label):
 
 
 def scratch_paths(test_build=False, **paths):
-    if TEST_ROOT or test_build:
+    if TEST_ROOT is not None or test_build:
         for label, path in paths.items():
             within_root(path, label)
 
 
 def guard_spawn(base, graphs):
     """Check both generations as a group before the first endpoint or bridge probe."""
-    if not TEST_ROOT and not any(g.test_build for g in graphs):
+    if TEST_ROOT is None and not any(g.test_build for g in graphs):
         return
     within_root(base, 'base')
     within_root(os.path.join(base, 'launcher.mjs'), 'launcher')
@@ -395,7 +395,9 @@ class Graph:
         direct = optional_file(direct_path, 'direct_probe_caller_unqualified')
         if direct is not None:
             self.files['direct-probe.mjs'] = direct
-        elif require_probe or (self.v2 and 'direct_probe' in self.endpoints):
+        elif (require_probe or (self.v2 and 'direct_probe' in self.endpoints)
+              or (isinstance(self.provenance.get('endpointServer'), dict)
+                  and self.provenance['endpointServer'].get('endpoint') == 'direct_probe')):
             sys.exit('direct_probe_caller_missing')
         self.memory = optional_file(os.path.join(self.dir, 'memory-bindings.json'), 'memory_bindings_unqualified', modes=(0o600,))
         if 'memoryBindingsSha256' in self.provenance and (self.memory is None or sha(self.memory) != self.provenance['memoryBindingsSha256']):
@@ -621,8 +623,6 @@ def restore_state(base, kept, keep):
         memory = None
     else:
         memory = target.memory if target.memory is not None else prior
-    if target.memory is not None and memory != target.memory:
-        sys.exit('restore_memory_bindings_unqualified')
     # The restore is itself reversible, with the same exact-byte companion format.
     reverse = None
     if old_pointer is not None:
@@ -679,7 +679,7 @@ def readback(base, generation):
     if BUN is None:
         sys.exit('readback_failed: bun_missing')
     tools = tools_list([BUN, '--no-env-file', os.path.join(base, 'launcher.mjs')],
-                       env={**os.environ, 'ACADEMY_MCP_INSTALL_DIR': base})
+                       env={**env_for({}), 'ACADEMY_MCP_INSTALL_DIR': base})
     names = sorted(t['name'] for t in tools)
     print('pointer', generation, 'tools', len(names), 'bytes', len(compact({'tools': tools})), 'names_sha', sha('\n'.join(names).encode())[:12])
 
@@ -991,6 +991,7 @@ def update_pc_render(old, options, art, owner, source, files):
             if '--pc-executor' in pc_args:
                 sys.exit('pc_executor_arguments_invalid')
             pc_args.extend(moved)
+            remaining = [arg for arg in remaining if arg != '--no-session-cache']
             if inner is None:
                 manifest = old.manifests.get('dailyrecord')
                 if manifest is None:
@@ -1065,6 +1066,8 @@ def update_endpoint(old, options, art, owner, endpoint, source, files):
         old_path = entry.get('runtimePath', entry['path'])
         ix = prefix.index(old_path)
         argv, memory_prefix, memory = transfer_memory(old.base, prefix[ix+4:], prefix[:ix], memory)
+        if endpoint == 'dailyrecord':
+            argv = [arg for arg in argv if arg != '--no-session-cache']
         manifest = {**previous, 'launchArgumentsSha256': sha(compact(argv)),
                     'artifacts': [{**pin(path, bundle), 'role': 'entry'} if a is entry else a for a in previous['artifacts']]}
         if 'launchPrefixSha256' in manifest:
@@ -1084,6 +1087,8 @@ def update_endpoint(old, options, art, owner, endpoint, source, files):
         argv, pins = replace_bundle(inner, template_ep, path, bundle)
         argv, pins = without_identity(argv, pins)
         argv, prefix, memory = transfer_memory(old.base, argv, prefix, memory)
+        if endpoint == 'dailyrecord':
+            argv = [arg for arg in argv if arg != '--no-session-cache']
         artifact_dir(art, owner)
         if old.v2:
             launcher = (old.manifests.get(template_ep) or {}).get('launcher')
@@ -1092,7 +1097,6 @@ def update_endpoint(old, options, art, owner, endpoint, source, files):
         if old.v2:
             if endpoint == 'dailyrecord':
                 argv, _ = take_option(argv, '--pc-executor', 4)
-                argv = [a for a in argv if a != '--no-session-cache']
             spec, identities[endpoint] = write_wrapped(
                 {**template, 'command': command, 'args': prefix}, endpoint, argv, pins, path, launcher,
                 os.path.join(art, endpoint + '-manifest.json'), owner, previous)

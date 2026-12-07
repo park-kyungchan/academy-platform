@@ -439,9 +439,9 @@ test('direct_reads_r8_a_lock_held_past_45_s_ends_with_owner_account_busy_and_0_r
  try{
   for(let i=0;i<200&&!lockHeld(s.lock);i++)await Bun.sleep(25);
   expect(lockHeld(s.lock)).toBe(true);
-  const started=Date.now();
+  const started=performance.now();
   const run=await runCaller(s,[call('getUserWorkBookList',{pri_no:ROSTER[0]!})]);
-  expect(Date.now()-started).toBeGreaterThanOrEqual(44000);
+  expect(performance.now()-started).toBeGreaterThanOrEqual(44000);
   expect({exitCode:run.exitCode,stderr:run.stderr,launched:run.launched,lms:current.requests.length}).toEqual({exitCode:1,stderr:'owner_account_busy\n',launched:false,lms:0});
   expect(run.report).toEqual([{run:true,generation:'g1',startedAt:expect.any(String),loginMs:null,rosterMs:null,rosterRows:null,rosterShape:null,calls:0,requests:0,code:'owner_account_busy'}]);
  }finally{holder.kill('SIGKILL');await holder.exited;}

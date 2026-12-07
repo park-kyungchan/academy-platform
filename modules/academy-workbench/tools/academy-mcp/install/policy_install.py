@@ -87,6 +87,8 @@ for ep_name, spec in eps.items():
     argv, pins = release.without_identity(inner['argv'], inner['pins'])
     if '--dailyrecord-policy' not in argv:
         continue
+    if ep_name == 'dailyrecord':
+        argv = [arg for arg in argv if arg != '--no-session-cache']
     if argv.count('--dailyrecord-policy') != 1:
         sys.exit('policy_argument_unqualified@' + ep_name)
     j = argv.index('--dailyrecord-policy')
