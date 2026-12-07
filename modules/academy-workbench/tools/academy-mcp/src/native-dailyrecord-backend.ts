@@ -613,8 +613,9 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     const principal={teacherKey,collegeKey,teacherLabel};
     const items={lectureList:async(labels:readonly string[])=>{
       const lectureKeys=[...labels];
+      // Preserve the entity failure previously produced by the item lookup schema.
       if(!lectureKeys.length||lectureKeys.length>32||new Set(lectureKeys).size!==lectureKeys.length
-        ||lectureKeys.some(label=>typeof label!=='string'||!directKey(label)))throw Error('tool_input_invalid');
+        ||lectureKeys.some(label=>typeof label!=='string'||!directKey(label)))throw Error('source_read_unavailable');
       await this.#authenticate();
       const raw=await this.client.execute({family:'item_answer',teacherLabel,teacherKey,lectureKeys,answerReadAdmission:true}) as {status?:string;answerBlockedReason?:string|null;itemAnswers?:{identity:{lectureKey:string;outerLectureKey:string};answerLiteral:string;sourceUnitName?:string;sourcePatternName?:string;sourceDifficulty?:number;sourcePlaySeconds?:number}[]};
       if(raw.status==='blocked')throw Error(raw.answerBlockedReason??'item_answer_blocked');

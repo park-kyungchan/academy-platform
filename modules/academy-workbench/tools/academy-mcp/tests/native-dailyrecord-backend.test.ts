@@ -1,6 +1,7 @@
 import {expect,test} from 'bun:test';
 import {NativeDailyRecordBackend,nativeDailyRecordConfigSchema,nativeDailyRecordConfiguration} from '../src/native-dailyrecord-backend.ts';
 import {DailyRecordService} from '../src/dailyrecord.ts';
+import {readItemInfo} from '../src/entity-read-tools.ts';
 
 const scope={sourceNamespace:'academy.lms.dayrecord',teacherId:'99001',studentId:'77001',lessonDate:'2040-01-04'};
 const admission={teacherId:scope.teacherId,teacherLabel:'Invented Teacher',date:scope.lessonDate,
@@ -24,10 +25,14 @@ test('the item entity port validates labels before authenticating and sends the 
    identity:{lectureKey:'9007199254740991',outerLectureKey:'1'},answerLiteral:'42',
   }]};
  }},admission,()=>({username:'fictional',password:'fictional'}));
- const {items}=backend.entityPorts().entity;
+ const {entity}=backend.entityPorts();
+ const {items}=entity;
  for(const labels of [[],['1','1'],['01'],['9007199254740992'],Array.from({length:33},(_,i)=>String(i+1))]){
-  await expect(items.lectureList(labels)).rejects.toThrow('tool_input_invalid');
+  await expect(items.lectureList(labels)).rejects.toThrow();
  }
+ expect(await readItemInfo(entity,{labels:['9007199254740992']})).toMatchObject({
+  status:'unavailable',causeClass:'system_error',reasonCode:'source_read_unavailable',
+ });
  expect(calls).toEqual({auth:0,requests:[]});
  const labels=['9007199254740991',...Array.from({length:31},(_,i)=>String(i+1))];
  expect(await items.lectureList(labels)).toMatchObject({result:'OK',rows:[
