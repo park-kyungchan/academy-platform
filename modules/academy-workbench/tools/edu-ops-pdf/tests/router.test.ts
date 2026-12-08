@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { runCli } from '../src/cli.ts';
+import { parsePdfEnvFile, resolvePdfEnv, runCli } from '../src/cli.ts';
 import {
   DEFAULT_GCP_INSTANCE,
   DEFAULT_GCP_PROJECT,
@@ -29,7 +29,10 @@ import { createPdfRouter, type PdfRouterConfig } from '../src/router.ts';
 import {
   DEFAULT_EXE_DIR,
   DEFAULT_PC_TARGET,
+  buildPaperPowerShellScript,
+  buildReportPowerShellScript,
   buildSshArgv,
+  createSshPdfTransport,
   type PaperRenderRequest,
   type PdfEndpointConfig,
   type PdfTransport,
@@ -573,6 +576,109 @@ describe('PDF verification, CP949 encoding, and SSH argv helpers', () => {
     expect(argv).toContain('ServerAliveInterval=15');
     expect(argv).toContain('-F');
   });
+
+  test('PowerShell scripts omit post-END $ack ReadLine wait and streaming SSH sends stdinFrame immediately with EOF', async () => {
+    const reportScript = buildReportPowerShellScript(DEFAULT_EXE_DIR, { idleMinutes: 15 });
+    const paperScript = buildPaperPowerShellScript(DEFAULT_EXE_DIR, { idleMinutes: 15 });
+
+    for (const script of [reportScript, paperScript]) {
+      expect(script).toContain('__ACADEMY_END__');
+      expect(script).toContain('__ACADEMY_CLEANUP__');
+      expect(script).toContain('AcaStampIdle 15');
+      expect(script).not.toContain('$ack=[Console]::In.ReadLine()');
+      expect(script).not.toContain('__ACADEMY_ACK_COMMIT__');
+      expect(script).not.toContain('__ACADEMY_ACK_CLEANUP__');
+    }
+
+    // Fake SSH binary that reads ALL of stdin until EOF BEFORE writing __ACADEMY_READY__.
+    // If executeStreamingRender waited for __ACADEMY_READY__ or kept stdin open, this test would deadlock!
+    const pdfBytes = makeValidHaruPdf({ bodyTag: 'immediate-stdin-eof' });
+    const pdfSha = sha256Hex(pdfBytes);
+    const pdfB64 = pdfBytes.toString('base64');
+    const resultJson = JSON.stringify({
+      result: 'ok',
+      pdf_list: [{ pdf_type: 'report', pdf_file: '20261208150000001.pdf', page_cnt: 3 }],
+    });
+    const resultB64 = Buffer.from(resultJson, 'utf8').toString('base64');
+    const capturedStdin = join(tempDir, 'captured-stdin.txt');
+    const fakeSsh = join(tempDir, 'fake-ssh.sh');
+    writeFileSync(
+      fakeSsh,
+      [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        `cat > "${capturedStdin}"`,
+        'echo "__ACADEMY_READY__"',
+        'echo "__ACADEMY_IDLE_DEADLINE__:2026-12-08T15:15:00.000Z"',
+        `echo "__ACADEMY_RESULT_CHUNK__:${resultB64}"`,
+        'echo "__ACADEMY_RESULT__:ok"',
+        `echo "__ACADEMY_CHUNK__:${pdfB64}"`,
+        `echo "__ACADEMY_END__:${pdfSha}"`,
+        'echo "__ACADEMY_CLEANUP__:done"',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    chmodSync(fakeSsh, 0o755);
+
+    const transport = createSshPdfTransport({ sshPath: fakeSsh, exeWaitMs: 5000, stepTimeoutMs: 5000 });
+    const outPath = join(tempDir, 'streamed-ok.pdf');
+    const res = await transport.renderReport(PC_ENDPOINT, {
+      reportType: 'course_book',
+      keys: { studentKey: '77001' },
+      blockData: { ok: 1 },
+      outputPath: outPath,
+      stampIdleMinutes: 15,
+    });
+
+    expect(res.expectedSha256).toBe(pdfSha);
+    expect(res.pages).toBe(3);
+    expect(res.pcCleanup).toBe('done');
+    expect(res.sshCallCount).toBe(1);
+    expect(res.idleShutdownDeadlineIso).toBe('2026-12-08T15:15:00.000Z');
+    expect(res.tempFilePath).toBeDefined();
+    expect(readFileSync(res.tempFilePath!).equals(pdfBytes)).toBe(true);
+    const stdinText = readFileSync(capturedStdin, 'utf8');
+    expect(stdinText).toContain('__ACADEMY_SCRIPT_END__');
+    expect(stdinText).toContain('__ACADEMY_PAYLOAD_END__');
+  });
+
+  test('parsePdfEnvFile and resolvePdfEnv load unset EDU_OPS_PDF_* defaults without overriding explicit env or leaking in tests', () => {
+    const envPath = join(tempDir, 'edu-ops-pdf.env');
+    writeFileSync(
+      envPath,
+      [
+        '# comment line',
+        '',
+        'EDU_OPS_PDF_PC_TARGET=packr@100.95.252.75',
+        'EDU_OPS_PDF_PC_IDENTITY="/opt/data/academy-pc/id_ed25519"',
+        'EDU_OPS_PDF_GCP_INSTANCE=edu-ops-pdf-win',
+        'IGNORED_VAR=should-not-load',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const parsed = parsePdfEnvFile(readFileSync(envPath, 'utf8'));
+    expect(parsed).toEqual({
+      EDU_OPS_PDF_PC_TARGET: 'packr@100.95.252.75',
+      EDU_OPS_PDF_PC_IDENTITY: '/opt/data/academy-pc/id_ed25519',
+      EDU_OPS_PDF_GCP_INSTANCE: 'edu-ops-pdf-win',
+    });
+
+    // Explicit env wins over env file defaults
+    const merged = resolvePdfEnv({
+      env: { EDU_OPS_PDF_PC_TARGET: 'override@100.64.0.9' },
+      envFilePath: envPath,
+    });
+    expect(merged.env.EDU_OPS_PDF_PC_TARGET).toBe('override@100.64.0.9');
+    expect(merged.env.EDU_OPS_PDF_PC_IDENTITY).toBe('/opt/data/academy-pc/id_ed25519');
+    expect(merged.env.EDU_OPS_PDF_GCP_INSTANCE).toBe('edu-ops-pdf-win');
+    expect(merged.env.IGNORED_VAR).toBeUndefined();
+
+    // Passing deps.env without envFilePath preserves test isolation (does not load host file)
+    const isolated = resolvePdfEnv({ env: {} });
+    expect(isolated.allowDefaultHostKeyPaths).toBe(false);
+    expect(isolated.env.EDU_OPS_PDF_PC_TARGET).toBeUndefined();
+  });
 });
 
 describe('GCP Compute Engine v1 REST client (gcp-vm.ts)', () => {
@@ -717,6 +823,7 @@ describe('Standalone CLI (src/cli.ts) & provisioning script (scripts/gcp-windows
     expect(createDry).toContain('e2-medium');
     expect(createDry).toContain('windows-2022');
     expect(createDry).toContain('--no-address');
+    expect(createDry).toContain('enable-oslogin=TRUE');
 
     const statusDry = execFileSync('bash', [scriptPath, '--dry-run', 'status'], { encoding: 'utf8' });
     expect(statusDry).toContain('compute instances describe');
@@ -735,5 +842,9 @@ describe('Standalone CLI (src/cli.ts) & provisioning script (scripts/gcp-windows
     expect(guide).toContain('gulim.ttc');
     expect(guide).toContain('NanumGothic');
     expect(guide).toContain('EduOpsPdfIdleAutoStop');
+    expect(guide).toContain('edu-ops-pdf-router');
+    expect(guide).toContain('edu-ops-pdf-nat');
+    expect(guide).toContain('"grants"');
+    expect(guide).toContain('tcp:22');
   });
 });
