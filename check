@@ -2,10 +2,12 @@
 # The one check of this repository. An agent runs it before a push; the CI job
 # `rust` runs it unchanged. Call it from any directory, or as `bash <path>`.
 # Contract: specs/check.md.
-#   ./check             every part: typescript, then rust over the default members
-#   ./check all         every part: typescript, then rust over the whole workspace; the default
+#   ./check             every part: python, typescript, then rust over the default members
+#   ./check all         every part: python, typescript, then rust over the whole workspace; the default
 #                       members equal the workspace members, so it does what ./check does
-#   ./check rust        format, clippy, offline teacher harness, i6, academy-mcp install scripts,
+#   ./check python      offline teacher harness and lesson eval tests (needs python3; no build lock,
+#                       fixture directory, Cargo, or Bun)
+#   ./check rust        format, clippy, i6, academy-mcp install scripts, deliver-host script test,
 #                       build, tests: the default members
 #   ./check typescript  `bun install --frozen-lockfile --ignore-scripts` in the directory of every
 #                       bun.lock outside imported/ (with `--offline` when BUN_INSTALL_CACHE_DIR is
@@ -34,16 +36,19 @@
 set -euo pipefail
 self=$(realpath "$0")
 cd "$(dirname "$self")"
-usage="usage: ./check [all|rust|typescript]"
+usage="usage: ./check [all|rust|typescript|python]"
 mode=${1:-default}
 case "$mode" in
-  default | all | rust | typescript) ;;
+  default | all | rust | typescript | python) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
 [ "$#" -le 1 ] || { echo "$usage" >&2; exit 2; }
-run_rust=true run_typescript=true
-[ "$mode" = typescript ] && run_rust=false
-[ "$mode" = rust ] && run_typescript=false
+run_python=true run_rust=true run_typescript=true
+case "$mode" in
+  python) run_rust=false; run_typescript=false ;;
+  typescript) run_rust=false; run_python=false ;;
+  rust) run_typescript=false; run_python=false ;;
+esac
 
 # I6: secret values and, when a roster is given, student names, in the given directories.
 # It prints `file:line` only, never the text it matched.
@@ -215,10 +220,32 @@ check_typescript() {
       failed=1
     fi
   done
+  bash scripts/test-academy-mcp-install.sh || failed=1
   return "$failed"
 }
-if [ "$run_typescript" = true ] && [ "$run_rust" = false ]; then
-  check_typescript || { echo "check: typescript: failed" >&2; exit 1; }
+check_python() {
+  command -v python3 >/dev/null || { echo "python_missing@check:$LINENO: python3 is not on PATH" >&2; return 4; }
+  local failed=0 rc suite
+  for suite in crates/edu-academy-teacher/harness evals/lesson/tests; do
+    rc=0
+    python3 -B -m unittest discover -s "$suite" </dev/null || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "check: python $suite: ok"
+    else
+      echo "check: python $suite: exit $rc"
+      failed=1
+    fi
+  done
+  return "$failed"
+}
+
+if [ "$run_rust" = false ]; then
+  if [ "$run_python" = true ]; then
+    check_python || { echo "check: python: failed" >&2; exit 1; }
+  fi
+  if [ "$run_typescript" = true ]; then
+    check_typescript || { echo "check: typescript: failed" >&2; exit 1; }
+  fi
   echo "check: ok"
   exit 0
 fi
@@ -257,16 +284,18 @@ if [ "$mode" = all ]; then
   scope=(--workspace)
 fi
 
+if [ "$run_python" = true ]; then
+  check_python || { echo "check: python: failed" >&2; exit 1; }
+fi
 if [ "$run_typescript" = true ]; then
   check_typescript || { echo "check: typescript: failed" >&2; exit 1; }
 fi
 
 cargo fmt --all -- --check
 cargo clippy ${scope[@]+"${scope[@]}"} --all-targets --locked -- -D warnings
-python3 -B -m unittest discover -s crates/edu-academy-teacher/harness
 echo "check: i6"
 i6_scan specs modules/academy-workbench/tools/academy-mcp/src apps/academy/dc-gang-a/src || { echo "i6: failed" >&2; exit 5; }
-bash scripts/test-academy-mcp-install.sh
+bash scripts/test-deliver-host.sh
 cargo build ${scope[@]+"${scope[@]}"} --bins --examples --locked
 # shellcheck source=scripts/rust-test-env.sh
 source scripts/rust-test-env.sh "$fixture_parent"

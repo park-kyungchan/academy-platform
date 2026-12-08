@@ -16,8 +16,94 @@ concurrency:
   group: ${{ github.event_name == 'pull_request' && format('rust-pr-{0}', github.ref) || format('rust-push-{0}', github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  rust:
-    name: rust
+  python:
+    name: python
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scope check
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_ACTION: ${{ github.event.action }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_python=true
+          # A pull request that is marked ready AGAIN on a head the aggregate `rust` job already passed
+          # does not run again: the earlier run on the same head commit is the evidence.
+          if [[ "${EVENT_ACTION:-}" == ready_for_review && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            passed="$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=rust&status=completed&per_page=100" --jq '[.check_runs[] | select(.conclusion == "success" and .app.slug == "github-actions" and .head_sha == env.HEAD_SHA)] | length' 2>/dev/null || echo 0)"
+            if [[ "$passed" =~ ^[1-9][0-9]*$ ]]; then
+              echo "this head passed rust before ($passed run): skipping python"
+              echo "run_python=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- '*.py' 'crates/edu-academy-teacher/harness/**' 'crates/edu-academy-teacher/tests/fixtures/**' 'evals/lesson/**' 'check' '.github/workflows/rust.yml' ':!imported/**' ':!docs/**' ':!**/README.md' ':!README.md'; then
+              run_python=false
+            fi
+          fi
+          echo "run_python=$run_python" >> "$GITHUB_OUTPUT"
+      - name: Check Python
+        if: steps.scope.outputs.run_python == 'true'
+        run: ./check python
+
+  typescript:
+    name: typescript
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scope check
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_ACTION: ${{ github.event.action }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_typescript=true
+          if [[ "${EVENT_ACTION:-}" == ready_for_review && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            passed="$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=rust&status=completed&per_page=100" --jq '[.check_runs[] | select(.conclusion == "success" and .app.slug == "github-actions" and .head_sha == env.HEAD_SHA)] | length' 2>/dev/null || echo 0)"
+            if [[ "$passed" =~ ^[1-9][0-9]*$ ]]; then
+              echo "this head passed rust before ($passed run): skipping typescript"
+              echo "run_typescript=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mts' '*.cts' '*.mjs' '*.cjs' '**/package.json' 'package.json' '**/bun.lock' 'bun.lock' '**/tsconfig*.json' 'tsconfig*.json' 'apps/**' 'modules/**' 'releases/**' 'scripts/test-academy-mcp-install.sh' 'check' '.github/workflows/rust.yml' ':!imported/**' ':!docs/**' ':!**/README.md' ':!README.md'; then
+              run_typescript=false
+            fi
+          fi
+          echo "run_typescript=$run_typescript" >> "$GITHUB_OUTPUT"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: steps.scope.outputs.run_typescript == 'true'
+        with:
+          bun-version: 1.4.3
+      - name: Check TypeScript
+        if: steps.scope.outputs.run_typescript == 'true'
+        run: ./check typescript
+
+  cargo:
+    name: cargo
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -31,7 +117,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Apply docs-only paths-ignore semantics inside the always-run job
+      - name: Scope check
         id: scope
         shell: bash
         env:
@@ -42,29 +128,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          run_rust=true
-          # A pull request that is marked ready AGAIN on a head this job already passed (a draft
-          # and ready toggle asks the automatic reviewer for a pushed head) does not build a
-          # second time: the earlier run on the same head commit is the evidence. This rests on
-          # the ruleset's rule that a branch is up to date before it merges: the tree the earlier
-          # run tested is then the head's tree. A reading that fails counts as no earlier run.
+          run_cargo=true
           if [[ "${EVENT_ACTION:-}" == ready_for_review && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             passed="$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=rust&status=completed&per_page=100" --jq '[.check_runs[] | select(.conclusion == "success" and .app.slug == "github-actions" and .head_sha == env.HEAD_SHA)] | length' 2>/dev/null || echo 0)"
             if [[ "$passed" =~ ^[1-9][0-9]*$ ]]; then
-              echo "this head passed the job before ($passed run): not built again"
-              echo "run_rust=false" >> "$GITHUB_OUTPUT"
+              echo "this head passed rust before ($passed run): skipping cargo"
+              echo "run_cargo=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
           if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             # imported/ is never built or tested here: a change there alone does not run the build either.
-            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- . ':!docs/**' ':!README.md' ':!imported/**'; then
-              run_rust=false
+            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- '*.rs' '**/Cargo.toml' 'Cargo.toml' 'Cargo.lock' 'rust-toolchain.toml' 'crates/**' ':!crates/edu-academy-teacher/harness/**' 'ontology/**' 'specs/**' 'scripts/**' 'modules/academy-workbench/tools/academy-mcp/src/**' 'modules/academy-workbench/tools/academy-mcp/install/**' 'apps/academy/dc-gang-a/src/**' 'check' '.github/workflows/rust.yml' ':!imported/**' ':!docs/**' ':!**/README.md' ':!README.md'; then
+              run_cargo=false
             fi
           fi
-          echo "run_rust=$run_rust" >> "$GITHUB_OUTPUT"
+          echo "run_cargo=$run_cargo" >> "$GITHUB_OUTPUT"
       - name: Install pinned Rust toolchain
-        if: steps.scope.outputs.run_rust == 'true'
+        if: steps.scope.outputs.run_cargo == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -72,13 +153,27 @@ jobs:
           test -n "$toolchain"
           rustup toolchain install "$toolchain" --profile minimal --component clippy --component rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        if: steps.scope.outputs.run_rust == 'true'
+        if: steps.scope.outputs.run_cargo == 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        if: steps.scope.outputs.run_rust == 'true'
-        with:
-          bun-version: 1.4.3
-      - name: Check
-        if: steps.scope.outputs.run_rust == 'true'
-        run: ./check
+      - name: Check Rust
+        if: steps.scope.outputs.run_cargo == 'true'
+        run: ./check rust
+
+  rust:
+    name: rust
+    needs: [cargo, typescript, python]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All language checks succeeded
+        shell: bash
+        env:
+          CARGO_RESULT: ${{ needs.cargo.result }}
+          TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
+          PYTHON_RESULT: ${{ needs.python.result }}
+        run: |
+          set -euo pipefail
+          echo "cargo: $CARGO_RESULT, typescript: $TYPESCRIPT_RESULT, python: $PYTHON_RESULT"
+          [ "$CARGO_RESULT" = success ] && [ "$TYPESCRIPT_RESULT" = success ] && [ "$PYTHON_RESULT" = success ]
