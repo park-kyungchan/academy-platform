@@ -1,7 +1,7 @@
 {
   "format": "ontology-schema/v1",
   "domain": "academy_memory",
-  "version": 2,
+  "version": 3,
   "namespace": {
     "instance": "vps://palantirkc",
     "account": "root"
@@ -1210,7 +1210,74 @@
       ]
     }
   },
-  "functions": {},
+  "functions": {
+    "sql_roster_overview": {
+      "kind": "sql",
+      "description": "One row per student with counts of active textbook bindings, open reminders, and observations, ordered by memory_as_of ascending.",
+      "parameters": {},
+      "returns": {
+        "array": {
+          "struct": {
+            "slug": "string",
+            "name": "string",
+            "status": "string",
+            "class_slot": "string",
+            "memory_as_of": "string",
+            "active_bindings": "integer",
+            "open_reminders": "integer",
+            "observations_count": "integer"
+          }
+        }
+      },
+      "sql": "SELECT s.slug AS slug, coalesce(s.name, '') AS name, s.status AS status, coalesce(s.class_slot, '') AS class_slot, coalesce(s.memory_as_of, '') AS memory_as_of, (SELECT count(*) FROM object_textbook_binding AS b WHERE json_extract(b.student, '$.native_key') = s._key AND b.status = 'active') AS active_bindings, (SELECT count(*) FROM object_reminder AS r WHERE json_extract(r.student, '$.native_key') = s._key AND r.status != 'closed') AS open_reminders, (SELECT count(*) FROM object_observation AS o WHERE json_extract(o.student, '$.native_key') = s._key) AS observations_count FROM object_student AS s ORDER BY coalesce(s.memory_as_of, '') ASC, s._key ASC",
+      "answer_bytes": 65536
+    },
+    "sql_student_brief": {
+      "kind": "sql",
+      "description": "Pre-filtered one-shot summary for one student slug with counts of active bindings, open reminders, lesson notes, observations, and latest lesson date.",
+      "parameters": {
+        "student": {
+          "type": "string",
+          "required": true,
+          "description": "Student slug (native key)."
+        }
+      },
+      "returns": {
+        "array": {
+          "struct": {
+            "slug": "string",
+            "name": "string",
+            "status": "string",
+            "class_slot": "string",
+            "memory_as_of": "string",
+            "active_bindings": "integer",
+            "open_reminders": "integer",
+            "notes_count": "integer",
+            "observations_count": "integer",
+            "latest_lesson_date": "string"
+          }
+        }
+      },
+      "sql": "SELECT s.slug AS slug, coalesce(s.name, '') AS name, s.status AS status, coalesce(s.class_slot, '') AS class_slot, coalesce(s.memory_as_of, '') AS memory_as_of, (SELECT count(*) FROM object_textbook_binding AS b WHERE json_extract(b.student, '$.native_key') = s._key AND b.status = 'active') AS active_bindings, (SELECT count(*) FROM object_reminder AS r WHERE json_extract(r.student, '$.native_key') = s._key AND r.status != 'closed') AS open_reminders, (SELECT count(*) FROM object_lesson_note AS n WHERE json_extract(n.student, '$.native_key') = s._key) AS notes_count, (SELECT count(*) FROM object_observation AS o WHERE json_extract(o.student, '$.native_key') = s._key) AS observations_count, max(coalesce((SELECT max(o.lesson_date) FROM object_observation AS o WHERE json_extract(o.student, '$.native_key') = s._key), ''), coalesce((SELECT max(n.lesson_date) FROM object_lesson_note AS n WHERE json_extract(n.student, '$.native_key') = s._key), '')) AS latest_lesson_date FROM object_student AS s WHERE s._key = :student ORDER BY s._key ASC",
+      "answer_bytes": 65536
+    },
+    "sql_observation_coverage": {
+      "kind": "sql",
+      "description": "Observation counts grouped by kind and normalized Academy server tool name, ordered by observation count descending.",
+      "parameters": {},
+      "returns": {
+        "array": {
+          "struct": {
+            "kind": "string",
+            "normalized_tool": "string",
+            "obs_count": "integer"
+          }
+        }
+      },
+      "sql": "SELECT o.kind AS kind, CASE WHEN o.tool IN ('academy_textbook_section_results', 'academy_textbook_section_results_get') THEN 'academy_textbook_results_get' WHEN o.tool LIKE 'academy_dailytest_history%' THEN 'academy_assessment_results_get' ELSE coalesce(o.tool, '') END AS normalized_tool, count(*) AS obs_count FROM object_observation AS o GROUP BY o.kind, normalized_tool ORDER BY obs_count DESC, kind ASC, normalized_tool ASC",
+      "answer_bytes": 65536
+    }
+  },
   "grants": [
     {
       "principal": "agent",
@@ -1245,6 +1312,11 @@
         "record_counseling",
         "close_counseling",
         "close_lesson_day"
+      ],
+      "functions": [
+        "sql_observation_coverage",
+        "sql_roster_overview",
+        "sql_student_brief"
       ]
     }
   ],
@@ -1360,6 +1432,10 @@
         {
           "header": "Role",
           "property": "role"
+        },
+        {
+          "header": "Status",
+          "property": "status"
         },
         {
           "header": "Provenance",
@@ -1583,12 +1659,84 @@
           "property": "name"
         },
         {
+          "header": "Status",
+          "property": "status"
+        },
+        {
           "header": "Class slot",
           "property": "class_slot"
         },
         {
           "header": "Memory as of",
           "property": "memory_as_of"
+        }
+      ]
+    },
+    "observations": {
+      "description": "Every observation across students, newest observed_at first.",
+      "object_type": "observation",
+      "args": [],
+      "order": [
+        {
+          "property": "observed_at",
+          "direction": "desc"
+        }
+      ],
+      "limit": 200,
+      "columns": [
+        {
+          "header": "Student",
+          "property": "student"
+        },
+        {
+          "header": "Lesson date",
+          "property": "lesson_date"
+        },
+        {
+          "header": "Kind",
+          "property": "kind"
+        },
+        {
+          "header": "Tool",
+          "property": "tool"
+        },
+        {
+          "header": "Summary",
+          "property": "summary"
+        }
+      ]
+    },
+    "counselings": {
+      "description": "Every counseling across students, newest date first.",
+      "object_type": "counseling",
+      "args": [],
+      "order": [
+        {
+          "property": "date",
+          "direction": "desc"
+        }
+      ],
+      "limit": 200,
+      "columns": [
+        {
+          "header": "Student",
+          "property": "student"
+        },
+        {
+          "header": "Date",
+          "property": "date"
+        },
+        {
+          "header": "Status",
+          "property": "status"
+        },
+        {
+          "header": "Purpose",
+          "property": "purpose"
+        },
+        {
+          "header": "Result",
+          "property": "result"
         }
       ]
     },

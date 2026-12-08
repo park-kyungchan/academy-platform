@@ -71,7 +71,7 @@ impl Env {
         assert_eq!(code, 0, "{ans}");
         assert_eq!(
             ans["result"]["pin"],
-            json!({"domain":"academy_memory","version":2,"sha256":format!("{:x}", Sha256::digest(ACADEMY_MEMORY_SCHEMA.as_bytes()))}),
+            json!({"domain":"academy_memory","version":3,"sha256":format!("{:x}", Sha256::digest(ACADEMY_MEMORY_SCHEMA.as_bytes()))}),
             "{ans}"
         );
         env
@@ -161,7 +161,7 @@ fn file_declares_the_interface() {
     let s: Value = serde_json::from_str(ACADEMY_MEMORY_SCHEMA).unwrap();
     assert_eq!(s["format"], "ontology-schema/v1");
     assert_eq!(s["domain"], "academy_memory");
-    assert_eq!(s["version"], 2);
+    assert_eq!(s["version"], 3);
     assert_eq!(s["namespace"], namespace());
     assert_eq!(s["scope_keys"], json!([]));
     assert_eq!(s["sources"], json!({}));
@@ -205,6 +205,8 @@ fn file_declares_the_interface() {
         "student_counselings",
         "roster",
         "open_reminders",
+        "observations",
+        "counselings",
     ];
     views.sort();
     assert_eq!(names(&s["views"]), views);
@@ -217,19 +219,29 @@ fn file_declares_the_interface() {
     ];
     links.sort();
     assert_eq!(names(&s["link_types"]), links);
+    let mut functions = vec![
+        "sql_observation_coverage",
+        "sql_roster_overview",
+        "sql_student_brief",
+    ];
+    functions.sort();
+    assert_eq!(names(&s["functions"]), functions);
+    for name in &functions {
+        assert_eq!(s["functions"][name]["kind"], "sql", "{name}");
+    }
     let mut sorted_types: Vec<Value> = types.iter().map(|t| json!(t)).collect();
     sorted_types.sort_by_key(|v| v.to_string());
     let grants = s["grants"].as_array().unwrap();
     assert_eq!(grants.len(), 1);
     let mut grant = grants[0].clone();
-    for list in ["read", "derive", "actions"] {
+    for list in ["read", "derive", "actions", "functions"] {
         let mut v = grant[list].as_array().unwrap().clone();
         v.sort_by_key(|x| x.to_string());
         grant[list] = json!(v);
     }
     assert_eq!(
         grant,
-        json!({"principal":"agent","scope":{},"role":"academy","read":sorted_types,"derive":sorted_types,"actions":actions})
+        json!({"principal":"agent","scope":{},"role":"academy","read":sorted_types,"derive":sorted_types,"actions":actions,"functions":functions})
     );
     for (name, ty) in s["object_types"].as_object().unwrap() {
         for (prop, def) in ty["properties"].as_object().unwrap() {
@@ -239,8 +251,7 @@ fn file_declares_the_interface() {
             assert!(bounded, "{name}.{prop} has no bound");
         }
     }
-    // No action calls anything outside the store: no function, no source.
-    assert_eq!(s["functions"], json!({}));
+    // No action calls anything outside the store: SQL-only functions, no source.
     for (name, action) in s["action_types"].as_object().unwrap() {
         for rule in action["rules"].as_array().unwrap() {
             let kinds: Vec<&String> = rule.as_object().unwrap().keys().collect();
@@ -402,8 +413,8 @@ fn views_read_the_memory_newest_first() {
     assert_eq!(
         env.rows("roster", json!({})),
         [
-            "| invented-a | Invented invented-a | Mon 16 | 2040-01-20 |",
-            "| invented-b | Invented invented-b | Mon 16 | (missing) |"
+            "| invented-a | Invented invented-a | active | Mon 16 | 2040-01-20 |",
+            "| invented-b | Invented invented-b | onboarding | Mon 16 | (missing) |"
         ]
     );
 
@@ -420,7 +431,7 @@ fn views_read_the_memory_newest_first() {
     let bindings = env.rows("student_bindings", json!({"student":"invented-a"}));
     assert_eq!(bindings.len(), 1, "{bindings:?}");
     assert!(
-        bindings[0].starts_with("| invented-a\\|12 | 12 |"),
+        bindings[0].starts_with("| invented-a\\|12 | 12 |") && bindings[0].contains("| active |"),
         "{bindings:?}"
     );
 
@@ -439,6 +450,13 @@ fn views_read_the_memory_newest_first() {
     assert!(
         observations[11].contains("| R1 | Record 1 |"),
         "{observations:?}"
+    );
+    let global_observations = env.rows("observations", json!({}));
+    assert_eq!(global_observations.len(), 13);
+    assert!(
+        global_observations[0]
+            .starts_with("| invented-a | 2040-01-02 | dailyrecord | invented_tool | Record 12 |"),
+        "{global_observations:?}"
     );
     assert!(
         env.rows("student_observations", json!({"student":"invented-b"}))
@@ -510,4 +528,164 @@ fn views_read_the_memory_newest_first() {
         counselings[0].starts_with("| 2040-03-05 | closed |"),
         "{counselings:?}"
     );
+    let global_counselings = env.rows("counselings", json!({}));
+    assert_eq!(global_counselings.len(), 3);
+    assert!(
+        global_counselings[0].starts_with(
+            "| invented-a | 2040-03-05 | closed | Invented purpose | Invented result |"
+        ),
+        "{global_counselings:?}"
+    );
+}
+
+#[test]
+fn sql_functions_return_prefiltered_summaries() {
+    let parent =
+        PathBuf::from(std::env::var("S10_TEST_ROOT").expect("explicit synthetic root required"));
+    let root = parent.join(format!(
+        "academy-memory-sql-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    let sql_dir = root.join("sql");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&sql_dir)
+        .unwrap();
+    let owner = fs::metadata(&sql_dir).unwrap().uid();
+    let mut principals = serde_json::Map::new();
+    for uid in [0, owner] {
+        principals.insert(format!("uid:{uid}"), json!(["academy", "lead"]));
+    }
+    let roles = sql_dir.join("roles.json");
+    fs::write(&roles, json!({"principals": principals}).to_string()).unwrap();
+    fs::set_permissions(&roles, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let run_sql = |args: &[&str], stdin: &[u8]| -> (i32, Value) {
+        let mut all: Vec<String> = vec![
+            "--sql-store".into(),
+            sql_dir.display().to_string(),
+            "--now".into(),
+            NOW.to_string(),
+        ];
+        all.extend(args.iter().map(|s| (*s).to_string()));
+        let out = ont::run(&all, stdin, 0, 0);
+        assert_eq!(out.stderr, "");
+        (out.code, serde_json::from_str(out.stdout.trim()).unwrap())
+    };
+
+    let schema_file = root.join("academy-memory.schema.json");
+    fs::write(&schema_file, ACADEMY_MEMORY_SCHEMA).unwrap();
+    let (code, ans) = run_sql(
+        &["schema", "install", &schema_file.display().to_string()],
+        b"",
+    );
+    assert_eq!(code, 0, "{ans}");
+
+    let rid = Cell::new(0u64);
+    let apply = |action: &str, parameters: Value| {
+        let n = rid.get() + 1;
+        rid.set(n);
+        let body = json!({
+            "action_type": action,
+            "parameters": parameters,
+            "request_id": format!("sql-{n}"),
+            "role": "academy",
+        });
+        let (c, a) = run_sql(
+            &["action", "apply", "--client", "edu-academy"],
+            body.to_string().as_bytes(),
+        );
+        assert_eq!(c, 0, "{action}: {a}");
+        assert_eq!(a["result"]["outcome"], "applied", "{action}: {a}");
+    };
+
+    apply(
+        "register_student",
+        json!({"student":student("syn-alpha"),"slug":"syn-alpha","name":"Synthetic Alpha","status":"active","class_slot":"Mon 16","memory_as_of":"2040-01-10","updated_at":utc(1)}),
+    );
+    apply(
+        "register_student",
+        json!({"student":student("syn-beta"),"slug":"syn-beta","name":"Synthetic Beta","status":"onboarding","class_slot":"Tue 18","updated_at":utc(2)}),
+    );
+    apply(
+        "bind_textbook",
+        json!({"binding":id("textbook_binding","syn-alpha|101"),"student":student("syn-alpha"),"book_no":"101","status":"active"}),
+    );
+    apply(
+        "bind_textbook",
+        json!({"binding":id("textbook_binding","syn-alpha|102"),"student":student("syn-alpha"),"book_no":"102","status":"candidate"}),
+    );
+    apply(
+        "open_reminder",
+        json!({"reminder":id("reminder","rem-1"),"student":student("syn-alpha"),"text":"Check homework"}),
+    );
+    apply(
+        "open_reminder",
+        json!({"reminder":id("reminder","rem-2"),"student":student("syn-alpha"),"text":"Closed item"}),
+    );
+    apply("close_reminder", json!({"reminder":id("reminder","rem-2")}));
+    apply(
+        "write_lesson_note",
+        json!({"note":id("lesson_note","syn-alpha|2040-01-12"),"student":student("syn-alpha"),"lesson_date":"2040-01-12","text":"Synthetic note","provenance":"teacher_confirmed"}),
+    );
+    apply(
+        "record_observation",
+        json!({"observation":id("observation","o-1"),"student":student("syn-alpha"),"kind":"section_results","lesson_date":"2040-01-10","observed_at":utc(10),"tool":"academy_textbook_section_results","summary":"Unit 1"}),
+    );
+    apply(
+        "record_observation",
+        json!({"observation":id("observation","o-2"),"student":student("syn-alpha"),"kind":"section_results","lesson_date":"2040-01-11","observed_at":utc(11),"tool":"academy_textbook_section_results_get","summary":"Unit 2"}),
+    );
+    apply(
+        "record_observation",
+        json!({"observation":id("observation","o-3"),"student":student("syn-alpha"),"kind":"dailytest","lesson_date":"2040-01-11","observed_at":utc(12),"tool":"academy_dailytest_history_get","summary":"Dailytest"}),
+    );
+    apply(
+        "record_observation",
+        json!({"observation":id("observation","o-4"),"student":student("syn-beta"),"kind":"dailyrecord","lesson_date":"2040-01-11","observed_at":utc(13),"tool":"academy_dailyrecord_get","summary":"Dailyrecord"}),
+    );
+
+    let call_fn = |name: &str, parameters: Value| -> Value {
+        let mut ctx = ont::Context::new(sql_dir.clone(), NOW);
+        ctx.role = Some("academy".into());
+        let body = json!({"domain": "academy_memory", "parameters": parameters});
+        let req = ont::function::FnRequest::parse_stdin(name, body.to_string().as_bytes()).unwrap();
+        let ans = ont::function::call_sql(&ctx, &req, &sql_dir)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        match ans {
+            ont::Answer::Plain(v) => v["answer"].clone(),
+            ont::Answer::Enveloped { result, .. } => result["answer"].clone(),
+            ont::Answer::Failed { result, .. } => panic!("{name} failed: {result}"),
+        }
+    };
+
+    assert_eq!(
+        call_fn("sql_roster_overview", json!({})),
+        json!([
+            {"slug":"syn-beta","name":"Synthetic Beta","status":"onboarding","class_slot":"Tue 18","memory_as_of":"","active_bindings":0,"open_reminders":0,"observations_count":1},
+            {"slug":"syn-alpha","name":"Synthetic Alpha","status":"active","class_slot":"Mon 16","memory_as_of":"2040-01-10","active_bindings":1,"open_reminders":1,"observations_count":3}
+        ])
+    );
+    assert_eq!(
+        call_fn("sql_student_brief", json!({"student":"syn-alpha"})),
+        json!([
+            {"slug":"syn-alpha","name":"Synthetic Alpha","status":"active","class_slot":"Mon 16","memory_as_of":"2040-01-10","active_bindings":1,"open_reminders":1,"notes_count":1,"observations_count":3,"latest_lesson_date":"2040-01-12"}
+        ])
+    );
+    assert_eq!(
+        call_fn("sql_student_brief", json!({"student":"syn-missing"})),
+        json!([])
+    );
+    assert_eq!(
+        call_fn("sql_observation_coverage", json!({})),
+        json!([
+            {"kind":"section_results","normalized_tool":"academy_textbook_results_get","obs_count":2},
+            {"kind":"dailyrecord","normalized_tool":"academy_dailyrecord_get","obs_count":1},
+            {"kind":"dailytest","normalized_tool":"academy_assessment_results_get","obs_count":1}
+        ])
+    );
+
+    fs::remove_dir_all(&root).unwrap();
 }
