@@ -1,0 +1,2508 @@
+import { createHash } from 'node:crypto';
+import {
+  AcademyHttpClient,
+  OwnerSessionCache,
+  executeWithOwnerSession,
+  sourceDomParser,
+  type AcademyCredential,
+  type AcademyPrincipal,
+  type SourceTransport,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
+import {
+  CISM_PATH,
+  cismMonthDates,
+  parseCismReport,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/cismWeeklyProtocol.ts';
+import { compactBookReportSummary } from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport.ts';
+import {
+  dayRecordMainBody,
+  parseDayRecordHistoryPage,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/dayRecordReadProtocol.ts';
+import {
+  COURSE_D_MANAGE_PATH,
+  OBJECT_SELECT_PATH,
+  REG_APP_COMMAND_PATH,
+  TESTPAGE_SELECT_EX_PATH,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry.ts';
+import {
+  attendanceWindows,
+  isLmsLoginPage,
+  parseAttendance,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsScheduleRead.ts';
+import {
+  paperNoQualified,
+  type PaperPrintCase,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead.ts';
+import {
+  COURSE_DMANAGE_PATH,
+  PRESTUDY_SUMMARY_PATH,
+  parsePrestudyReport,
+  parsePrestudySummary,
+  prestudyAiReportPath,
+  prestudyDirectDetail,
+  prestudyDirectRows,
+  prestudyRowsForStudent,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead.ts';
+import { decodePaperCode } from '../../../../../apps/academy/dc-gang-a/src/lms/printedPaperCode.ts';
+import {
+  TEXTBOOK_CATALOG_PATH,
+  TEXTBOOK_SCHOOL_LEVELS,
+  parseTextbookCatalog,
+  type TextbookSchoolLevel,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/textbookCatalogRead.ts';
+import {
+  AcademyReadCache,
+  type AlimtalkDispatchRow,
+  type AssessmentResultRow,
+  type AttendanceSnapshotRow,
+  type CismWeeklyRecordRow,
+  type LessonRecordRow,
+  type PrestudySnapshotRow,
+  type TextbookUnitCatalogRow,
+} from './cache.ts';
+import {
+  computeItemCardPreviews,
+  computeItemCardUrl,
+  readItemBankCategories,
+  readItemBankList,
+} from './item-bank.ts';
+import {
+  ISO_MONTH,
+  KEY_DIGITS,
+  UNIT_CODE,
+  addDays,
+  assertNoTestpageCreateFlags,
+  executeInStrictReadMode,
+  guardReadOnlyRequest,
+  redactSensitive,
+  refuse,
+  resolveDateInput,
+  seoulDateString,
+  type CacheMeta,
+} from './types.ts';
+
+const DAY_RECORD_PATH = '/servlet/controller.cct.tutor.DayRecordServlet';
+const ALIMTALK_PATH = '/servlet/controller.appui.alimtalk.AlimtalkServlet';
+
+export interface ReaderRuntime {
+  cache: AcademyReadCache;
+  principal: AcademyPrincipal;
+  credential: () => AcademyCredential;
+  transport?: SourceTransport;
+  sessionCache?: OwnerSessionCache | null;
+  noSessionCache?: boolean;
+  fresh?: boolean;
+  cacheOnly?: boolean;
+}
+
+const rec = (v: unknown): Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const arr = (v: unknown): Record<string, unknown>[] =>
+  Array.isArray(v)
+    ? (v.filter((x) => x !== null && typeof x === 'object' && !Array.isArray(x)) as Record<
+        string,
+        unknown
+      >[])
+    : [];
+const keyStr = (v: unknown): string | null =>
+  typeof v === 'number' && Number.isSafeInteger(v)
+    ? String(v)
+    : typeof v === 'string' && /^[0-9]{1,16}$/.test(v)
+      ? v
+      : null;
+
+/**
+ * Wraps any SourceTransport with R10 (read-only route guard) + R11 (no Drive operational reads)
+ * + exact outbound LMS request counting.
+ */
+export function createGuardedReadTransport(baseTransport: SourceTransport = fetch): {
+  transport: SourceTransport;
+  getCount: () => number;
+} {
+  let count = 0;
+  const transport: SourceTransport = async (url, init) => {
+    guardReadOnlyRequest(url, init);
+    count++;
+    return baseTransport(url, init);
+  };
+  return { transport, getCount: () => count };
+}
+
+export async function withReadOnlyLmsClient<T>(
+  rt: ReaderRuntime,
+  fn: (client: AcademyHttpClient) => Promise<T>,
+): Promise<{ value: T; lmsCalls: number }> {
+  const { transport, getCount } = createGuardedReadTransport(rt.transport ?? fetch);
+  const value = await executeInStrictReadMode(() =>
+    executeWithOwnerSession({
+      mode: 'read',
+      principal: rt.principal,
+      credential: rt.credential,
+      transport,
+      sessionCache: rt.sessionCache ?? null,
+      noSessionCache: rt.noSessionCache ?? !rt.sessionCache,
+      run: fn,
+    }),
+  );
+  return { value, lmsCalls: getCount() };
+}
+
+async function directPost(
+  client: AcademyHttpClient,
+  servletPath: string,
+  nameParam: 'reqCmd' | 'p_process',
+  name: string,
+  params: Record<string, string>,
+  okValues: readonly string[] = ['OK', 'ok'],
+): Promise<Record<string, unknown>> {
+  if (servletPath === TESTPAGE_SELECT_EX_PATH && params.condition) {
+    assertNoTestpageCreateFlags(params.condition);
+  }
+  const answer = rec(
+    await client.callDirectServlet({
+      servletPath,
+      nameParam,
+      name,
+      method: 'POST',
+      params,
+      expectedFormat: 'json',
+    }),
+  );
+  const result = answer.result;
+  if (typeof result !== 'string' || !okValues.includes(result)) {
+    refuse(
+      'parser_drift',
+      'direct_result_not_ok',
+      [name],
+      `Upstream ${name} returned a non-OK result code.`,
+    );
+  }
+  return answer;
+}
+
+export interface StudentSelector {
+  studentKey?: string;
+  studentName?: string;
+}
+
+export interface ResolvedStudent {
+  studentKey: string;
+  studentName: string | null;
+  onRoster: boolean;
+  source: 'roster' | 'name_search' | 'explicit_key';
+}
+
+export function parseStudentSelectorArg(raw: string | undefined): StudentSelector {
+  if (!raw || !raw.trim()) return {};
+  const trimmed = raw.trim();
+  if (KEY_DIGITS.test(trimmed)) return { studentKey: trimmed };
+  return { studentName: trimmed };
+}
+
+async function resolveStudentLive(
+  client: AcademyHttpClient,
+  principal: AcademyPrincipal,
+  input: StudentSelector,
+  opts: { teacherKey?: string; branchWide?: boolean } = {},
+): Promise<ResolvedStudent> {
+  const { studentKey, studentName } = input;
+  if (studentKey === undefined && (!studentName || !studentName.trim())) {
+    refuse(
+      'invalid_input',
+      'student_selector_required',
+      ['student'],
+      'Pass a numeric studentKey or studentName.',
+    );
+  }
+  if (studentKey !== undefined && !KEY_DIGITS.test(studentKey)) {
+    refuse('invalid_input', 'student_key_invalid', ['studentKey'], 'studentKey must be decimal digits.');
+  }
+
+  const rosterAnswer = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'getStudentList', {
+    pri_no: opts.teacherKey ?? principal.teacherKey,
+    clg_no: principal.collegeKey,
+    search_type: opts.branchWide ? '1' : '0',
+  });
+  const roster = arr(rosterAnswer.student_list);
+  if (studentKey !== undefined) {
+    const byKey = roster.find((r) => keyStr(r.user_key) === studentKey);
+    const rosterName = typeof byKey?.user_name === 'string' ? byKey.user_name : null;
+    if (studentName && rosterName && rosterName !== studentName) {
+      refuse(
+        'invalid_input',
+        'student_key_name_conflict',
+        ['getStudentList'],
+        'studentKey and studentName refer to different students.',
+      );
+    }
+    return {
+      studentKey,
+      studentName: rosterName ?? studentName ?? null,
+      onRoster: Boolean(byKey),
+      source: byKey ? 'roster' : 'explicit_key',
+    };
+  }
+
+  const matches = roster.filter((r) => r.user_name === studentName);
+  if (matches.length === 1) {
+    return {
+      studentKey: keyStr(matches[0]!.user_key)!,
+      studentName: studentName!,
+      onRoster: true,
+      source: 'roster',
+    };
+  }
+  if (matches.length > 1) {
+    refuse(
+      'invalid_input',
+      'student_name_ambiguous',
+      ['getStudentList'],
+      'Multiple roster students share this name; pass numeric studentKey.',
+    );
+  }
+  const foundAns = await directPost(client, OBJECT_SELECT_PATH, 'reqCmd', 'getStudentList', {
+    studentName: studentName!,
+  });
+  const found = arr(foundAns.student_list).filter((r) => r.student_name === studentName);
+  if (found.length === 1 && keyStr(found[0]!.pri_no)) {
+    return {
+      studentKey: keyStr(found[0]!.pri_no)!,
+      studentName: studentName!,
+      onRoster: false,
+      source: 'name_search',
+    };
+  }
+  if (found.length > 1) {
+    refuse(
+      'invalid_input',
+      'student_name_ambiguous',
+      ['ObjectSelectServlet.getStudentList'],
+      'Multiple students share this name; pass numeric studentKey.',
+    );
+  }
+  refuse(
+    'no_data',
+    'student_not_found',
+    ['RegAppCommandServlet.getStudentList', 'ObjectSelectServlet.getStudentList'],
+    'Student not found; verify spelling or pass numeric studentKey.',
+  );
+}
+
+// ---- 1. student (list | show) ------------------------------------------------------------------------
+
+export interface StudentReadInput extends StudentSelector {
+  teacherKey?: string;
+  branchWide?: boolean;
+  includeReserved?: boolean;
+  courseKey?: string;
+  includeUnits?: boolean;
+}
+
+export async function readStudent(
+  rt: ReaderRuntime,
+  input: StudentReadInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  if (input.teacherKey !== undefined && !KEY_DIGITS.test(input.teacherKey)) {
+    refuse('invalid_input', 'teacher_key_invalid', ['teacherKey'], 'teacherKey must be decimal digits.');
+  }
+  if (input.courseKey !== undefined && !KEY_DIGITS.test(input.courseKey)) {
+    refuse('invalid_input', 'course_key_invalid', ['courseKey'], 'courseKey must be decimal digits.');
+  }
+  const targetTeacher = input.teacherKey ?? rt.principal.teacherKey;
+  const branchWide = input.branchWide === true;
+  const includeReserved = input.includeReserved === true;
+  const scopeKey = `${targetTeacher}:${branchWide ? 'branch' : 'teacher'}:${input.studentKey ?? input.studentName ?? 'list'}:${includeReserved ? 'res' : 'std'}:${input.includeUnits ? 'units' : 'base'}:${input.courseKey ?? ''}`;
+  const cacheKey = `student:${scopeKey}`;
+
+  if (!rt.fresh) {
+    const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      return {
+        data: cached.payload,
+        cache: {
+          tier: 'tier1_watermark',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          watermark: cached.watermarkValue,
+        },
+      };
+    }
+  }
+  if (rt.cacheOnly) {
+    refuse('invalid_input', 'cache_miss', ['academy_read', cacheKey], 'Student data not cached locally.');
+  }
+
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+    const todayAns = await directPost(client, COURSE_D_MANAGE_PATH, 'reqCmd', 'GetTodayClassStudentList', {
+      teacher_pri_no: targetTeacher,
+      clg_no: rt.principal.collegeKey,
+      user_id: targetTeacher,
+    });
+    const todayClass: Record<string, unknown>[] = arr(todayAns.total_today_student_list).flatMap((g) =>
+      arr(g.today_class_student_list).map(
+        (s) => redactSensitive({ ...s, groupName: g.group_name }) as Record<string, unknown>,
+      ),
+    );
+
+    let reservedStudents: Record<string, unknown>[] | undefined;
+    if (includeReserved) {
+      const resAns = await directPost(client, COURSE_D_MANAGE_PATH, 'reqCmd', 'GetReservedStudentList', {
+        tutor_pri_no: targetTeacher,
+      });
+      reservedStudents = arr(
+        resAns.reserved_student_list ?? resAns.student_list ?? rec(resAns.data).reserved_student_list,
+      ).map(redactSensitive);
+    }
+
+    if (!input.studentKey && !input.studentName) {
+      const rosterAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'getStudentList', {
+        pri_no: targetTeacher,
+        clg_no: rt.principal.collegeKey,
+        search_type: branchWide ? '1' : '0',
+      });
+      const students = arr(rosterAns.student_list).map(redactSensitive);
+      return {
+        mode: 'list',
+        teacherKey: targetTeacher,
+        branchWide,
+        students,
+        totalCount: students.length,
+        todayClass,
+        ...(reservedStudents !== undefined ? { reservedStudents } : {}),
+        observedAt: new Date(rt.cache.nowMs()).toISOString(),
+      };
+    }
+
+    const student = await resolveStudentLive(client, rt.principal, input, {
+      teacherKey: targetTeacher,
+      branchWide,
+    });
+    const sk = student.studentKey;
+    const clg = rt.principal.collegeKey;
+    const courseAns = rec(
+      (await directPost(client, COURSE_D_MANAGE_PATH, 'reqCmd', 'GetMyCourseList', { student_pri_no: sk, clg_no: clg }))
+        .data,
+    );
+    const teachers: Record<string, unknown>[] = arr(courseAns.teacher_list).map((t) => ({
+      ...(redactSensitive(t) as Record<string, unknown>),
+      isLoggedInTeacher: keyStr(t.teacher_pri_no) === rt.principal.teacherKey,
+    }));
+    const courses: Record<string, unknown>[] = arr(courseAns.course_list).map((c) => ({
+      ...(redactSensitive(c) as Record<string, unknown>),
+      isLoggedInTeacher: keyStr(c.teacher_pri_no) === rt.principal.teacherKey,
+    }));
+    const workbooks = arr(
+      (await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'getUserWorkBookList', { pri_no: sk, clg_no: clg }))
+        .workbook_list,
+    ).map(redactSensitive);
+    const classStatus = arr(
+      (
+        await directPost(client, COURSE_D_MANAGE_PATH, 'reqCmd', 'GetStudentClassStatusList', {
+          student_pri_no: sk,
+          clg_no: clg,
+        })
+      ).student_class_status_list,
+    ).map(redactSensitive);
+
+    let courseUnits: Record<string, unknown>[] | undefined;
+    if (input.includeUnits || input.courseKey) {
+      const targets = courses
+        .filter((c) => (!input.courseKey ? true : keyStr(c.course_key) === input.courseKey))
+        .slice(0, 8);
+      courseUnits = [];
+      for (const c of targets) {
+        const ck = keyStr(c.course_key);
+        const uck = keyStr(c.user_course_key);
+        if (!ck || !uck) continue;
+        const units = await directPost(client, COURSE_D_MANAGE_PATH, 'reqCmd', 'GetMyCourseUnitList', {
+          student_pri_no: sk,
+          clg_no: clg,
+          course_key: ck,
+          user_course_key: uck,
+        });
+        const last = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'getCourseLastInfo', {
+          student_pri_no: sk,
+          course_key: ck,
+          user_course_key: uck,
+        });
+        courseUnits.push(
+          redactSensitive({
+            courseKey: ck,
+            userCourseKey: uck,
+            userSunitList: rec(units.data).user_sunit_list ?? [],
+            userStepList: rec(units.data).user_step_list ?? [],
+            lastUnitKey: last.last_sunit_key ?? null,
+          }),
+        );
+      }
+    }
+
+    return {
+      mode: 'show',
+      student,
+      teachers,
+      courses,
+      workbooks,
+      classStatus,
+      ...(courseUnits !== undefined ? { courseUnits } : {}),
+      todayClass: todayClass.filter((s) => keyStr(s.student_pri_no) === sk),
+      ...(reservedStudents !== undefined ? { reservedStudents } : {}),
+      observedAt: new Date(rt.cache.nowMs()).toISOString(),
+    };
+  });
+
+  const today = seoulDateString(rt.cache.nowMs());
+  rt.cache.putEnvelope({
+    cacheKey,
+    tier: 'tier1_watermark',
+    entityKind: 'registered_book',
+    scopeKey,
+    payload: value,
+    watermarkValue: today,
+  });
+
+  return {
+    data: value,
+    cache: {
+      tier: 'tier1_watermark',
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      watermark: today,
+    },
+  };
+}
+
+// ---- 2. textbook-results -----------------------------------------------------------------------------
+
+export interface TextbookResultsInput extends StudentSelector {
+  bookLabel?: string;
+  courseKey?: string;
+  bookNo?: string;
+  unitCode?: string;
+  sectionKind?: string;
+}
+
+export async function readTextbookResults(
+  rt: ReaderRuntime,
+  input: TextbookResultsInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  if (input.bookNo !== undefined && !KEY_DIGITS.test(input.bookNo)) {
+    refuse('invalid_input', 'book_no_invalid', ['bookNo'], 'bookNo must be decimal digits.');
+  }
+  if (input.courseKey !== undefined && !KEY_DIGITS.test(input.courseKey)) {
+    refuse('invalid_input', 'course_key_invalid', ['courseKey'], 'courseKey must be decimal digits.');
+  }
+  if (input.unitCode !== undefined && !UNIT_CODE.test(input.unitCode)) {
+    refuse('invalid_input', 'unit_code_invalid', ['unitCode'], 'unitCode must look like "4" or "4-5".');
+  }
+
+  const scopeKey = `${input.studentKey ?? input.studentName ?? ''}:${input.courseKey ?? ''}:${input.bookNo ?? input.bookLabel ?? ''}:${input.unitCode ?? ''}:${input.sectionKind ?? ''}`;
+  const cacheKey = `textbook_results:${scopeKey}`;
+  const today = seoulDateString(rt.cache.nowMs());
+
+  if (!rt.fresh) {
+    const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      return {
+        data: cached.payload,
+        cache: {
+          tier: 'tier1_watermark',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          watermark: cached.watermarkValue,
+        },
+      };
+    }
+  }
+  if (rt.cacheOnly) {
+    refuse('invalid_input', 'cache_miss', ['academy_read', cacheKey], 'Textbook results not cached locally.');
+  }
+
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+    const student = await resolveStudentLive(client, rt.principal, input);
+    const sk = student.studentKey;
+    const clg = rt.principal.collegeKey;
+
+    const courseAns = rec(
+      (await directPost(client, COURSE_D_MANAGE_PATH, 'reqCmd', 'GetMyCourseList', { student_pri_no: sk, clg_no: clg }))
+        .data,
+    );
+    const courses = arr(courseAns.course_list).map(redactSensitive);
+    const workbooks = arr(
+      (await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'getUserWorkBookList', { pri_no: sk, clg_no: clg }))
+        .workbook_list,
+    ).map(redactSensitive);
+
+    let courseKey = input.courseKey;
+    let bookNo = input.bookNo;
+    let bookLabel = input.bookLabel ?? null;
+
+    if (!courseKey || !bookNo) {
+      const targetCourse = courses.find((c) => {
+        if (courseKey && keyStr(c.course_key) !== courseKey) return false;
+        if (bookLabel && !String(c.course_name ?? '').includes(bookLabel)) return false;
+        return true;
+      });
+      if (targetCourse) {
+        courseKey = courseKey ?? keyStr(targetCourse.course_key) ?? undefined;
+        bookNo = bookNo ?? keyStr(targetCourse.book_no ?? targetCourse.book_code) ?? undefined;
+        bookLabel = bookLabel ?? String(targetCourse.course_name ?? '');
+      }
+    }
+
+    const sections: Record<string, unknown>[] = [];
+    let wrongNoteRows: Record<string, unknown>[] = [];
+
+    if (courseKey && bookNo) {
+      // Strictly read-only condition (create flags MUST be 0 per R10!)
+      const condition = JSON.stringify({
+        userKey: sk,
+        courseKey,
+        bookNo,
+        incorrect: { create: 0 },
+        similar: { create: 0 },
+        advance: { create: 0 },
+        report: { create: 0 },
+      });
+      const wnAns = await directPost(client, TESTPAGE_SELECT_EX_PATH, 'p_process', 'getWrongAnswerNoteResult', {
+        condition,
+      });
+      wrongNoteRows = arr(wnAns.wrong_answer_list ?? wnAns.list ?? rec(wnAns.data).wrong_answer_list).map(
+        redactSensitive,
+      );
+
+      const filteredRows = wrongNoteRows.filter((row) => {
+        const title = String(row.title ?? row.testing_name ?? '');
+        if (input.unitCode && !title.includes(input.unitCode)) return false;
+        if (input.sectionKind && !title.includes(input.sectionKind)) return false;
+        return true;
+      });
+
+      for (const [idx, row] of filteredRows.slice(0, 20).entries()) {
+        const testingNo = keyStr(row.testing_no);
+        let correctCount = typeof row.correct_count === 'number' ? row.correct_count : null;
+        let itemCount = typeof row.item_count === 'number' ? row.item_count : null;
+        let wrongOrdinals: string[] = [];
+
+        if (testingNo) {
+          const singleCond = JSON.stringify({
+            userKey: sk,
+            testingNo,
+            incorrect: { create: 0 },
+            similar: { create: 0 },
+            advance: { create: 0 },
+            report: { create: 0 },
+          });
+          const detailAns = await directPost(
+            client,
+            TESTPAGE_SELECT_EX_PATH,
+            'p_process',
+            'getStudyResultSingleTestingSingleUser',
+            { condition: singleCond },
+          );
+          const items = arr(detailAns.item_list ?? detailAns.exam_list ?? rec(detailAns.data).item_list);
+          if (items.length > 0) {
+            itemCount = items.length;
+            correctCount = items.filter((it) => it.scoring_result === 'O').length;
+            wrongOrdinals = items
+              .filter((it) => it.scoring_result === 'X')
+              .map((it, i) => String(it.ordinal ?? it.exam_no ?? i + 1));
+          }
+        }
+
+        sections.push({
+          indexOrdinal: idx + 1,
+          testingNo,
+          sourceTitle: String(row.title ?? row.testing_name ?? ''),
+          applyDate: String(row.apply_date ?? ''),
+          correctCount,
+          itemCount,
+          wrongOrdinals,
+          graded: itemCount !== null && itemCount > 0,
+        });
+      }
+
+      rt.cache.upsertRegisteredBooks([
+        {
+          student_id: sk,
+          book_no: bookNo,
+          book_label: bookLabel ?? `book:${bookNo}`,
+          course_key: courseKey,
+          binding_ordinal: 1,
+          hint: sections[0]?.sourceTitle ? String(sections[0].sourceTitle) : null,
+        },
+      ]);
+
+      const attemptRows = sections.map((sec) => ({
+        key: `${sk}|${bookNo}|${String(sec.indexOrdinal)}`,
+        student_id: sk,
+        book: `${sk}|${bookNo}`,
+        book_no: bookNo!,
+        book_book_label: bookLabel ?? `book:${bookNo}`,
+        index_ordinal: Number(sec.indexOrdinal),
+        source_title: String(sec.sourceTitle),
+        source_date_literal: sec.applyDate ? String(sec.applyDate) : null,
+        source_date_precision: sec.applyDate ? 'day' : 'unknown',
+        correct_count: typeof sec.correctCount === 'number' ? sec.correctCount : null,
+        item_count: typeof sec.itemCount === 'number' ? sec.itemCount : null,
+        graded: Boolean(sec.graded),
+        wrong_ordinals: Array.isArray(sec.wrongOrdinals) ? (sec.wrongOrdinals as string[]).join(', ') : null,
+      }));
+      rt.cache.upsertSectionAttempts(attemptRows);
+      rt.cache.commitSpoolAndWatermark({
+        source: 'section_attempt',
+        tier: 'tier1_watermark',
+        scopeKey: `${sk}|${bookNo}`,
+        partitionName: `sec_${sk}_${bookNo}`,
+        watermarkValue: today,
+        records: attemptRows,
+      });
+    }
+
+    return {
+      student,
+      selectedBook: { courseKey: courseKey ?? null, bookNo: bookNo ?? null, bookLabel },
+      courses,
+      workbooks,
+      wrongNoteRows,
+      sections,
+      observedAt: new Date(rt.cache.nowMs()).toISOString(),
+    };
+  });
+
+  rt.cache.putEnvelope({
+    cacheKey,
+    tier: 'tier1_watermark',
+    entityKind: 'section_attempt',
+    scopeKey,
+    payload: value,
+    watermarkValue: today,
+  });
+
+  return {
+    data: value,
+    cache: {
+      tier: 'tier1_watermark',
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      watermark: today,
+    },
+  };
+}
+
+// ---- 3. assessments (Tier 1 Watermark Incremental Sync!) ---------------------------------------------
+
+export const ASSESSMENT_TYPES = ['all', 'da', 'fa', 'na', 'dailytest', 'new_diag'] as const;
+export type AssessmentType = (typeof ASSESSMENT_TYPES)[number];
+const ASS_NO_BY_TYPE: Readonly<Record<'da' | 'fa' | 'na', string>> = { da: '1000', fa: '1001', na: '1002' };
+
+export interface AssessmentsInput extends StudentSelector {
+  startDate?: string;
+  endDate?: string;
+  testType?: AssessmentType;
+  testingNo?: string;
+  paperNo?: string;
+  unitCode?: string;
+  teacherKey?: string;
+  includeAnswers?: boolean;
+}
+
+export async function readAssessments(
+  rt: ReaderRuntime,
+  input: AssessmentsInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  const nowMs = rt.cache.nowMs();
+  const testType: AssessmentType = input.testType ?? 'all';
+  if (!(ASSESSMENT_TYPES as readonly string[]).includes(testType)) {
+    refuse(
+      'invalid_input',
+      'test_type_invalid',
+      ['testType'],
+      `testType must be one of: ${ASSESSMENT_TYPES.join(', ')}.`,
+    );
+  }
+  if (input.teacherKey !== undefined && !KEY_DIGITS.test(input.teacherKey)) {
+    refuse('invalid_input', 'teacher_key_invalid', ['teacherKey'], 'teacherKey must be decimal digits.');
+  }
+  const endDate = resolveDateInput(input.endDate, nowMs, 'today');
+  const startDate = resolveDateInput(input.startDate, nowMs, addDays(endDate, -90));
+  if (startDate > endDate) {
+    refuse('invalid_input', 'date_range_inverted', ['startDate', 'endDate'], 'startDate must be <= endDate.');
+  }
+  const targetTeacher = input.teacherKey ?? rt.principal.teacherKey;
+  const studentId = input.studentKey;
+  const canUseIncrementalCache =
+    Boolean(studentId) &&
+    !input.includeAnswers &&
+    !input.testingNo &&
+    !input.paperNo &&
+    !input.unitCode &&
+    testType !== 'new_diag';
+
+  const wmScope = `${studentId ?? 'all'}|${testType}|${targetTeacher}`;
+  const existingWm = canUseIncrementalCache
+    ? rt.cache.getWatermark('tier1_watermark', 'assessment_result', wmScope)
+    : null;
+
+  // Tier 1 Watermark Hit: requested endDate <= watermark and not --fresh -> 0 LMS calls, <10ms!
+  if (canUseIncrementalCache && !rt.fresh && existingWm && endDate <= existingWm.watermark_value) {
+    const cachedRows = rt.cache
+      .queryAssessmentResults(studentId!, startDate, endDate)
+      .filter((r) => {
+        if (testType === 'da' || testType === 'fa' || testType === 'na') {
+          return r.ass_no === ASS_NO_BY_TYPE[testType];
+        }
+        if (testType === 'dailytest') return r.ass_no === '1005';
+        return true;
+      });
+    return {
+      data: {
+        student: { studentKey: studentId! },
+        period: { startDate, endDate },
+        testType,
+        results: cachedRows,
+        totalCount: cachedRows.length,
+        incrementalDelta: null,
+      },
+      cache: {
+        tier: 'tier1_watermark',
+        hit: true,
+        source: 'local_cache',
+        lmsCalls: 0,
+        latencyMs: Math.round((performance.now() - started) * 100) / 100,
+        watermark: existingWm.watermark_value,
+      },
+    };
+  }
+
+  if (rt.cacheOnly) {
+    if (studentId) {
+      const cachedRows = rt.cache.queryAssessmentResults(studentId, startDate, endDate);
+      if (cachedRows.length > 0 || existingWm) {
+        return {
+          data: {
+            student: { studentKey: studentId },
+            period: { startDate, endDate },
+            testType,
+            results: cachedRows,
+            totalCount: cachedRows.length,
+          },
+          cache: {
+            tier: 'tier1_watermark',
+            hit: true,
+            source: 'local_cache',
+            lmsCalls: 0,
+            latencyMs: Math.round((performance.now() - started) * 100) / 100,
+            watermark: existingWm?.watermark_value ?? null,
+            stale: Boolean(existingWm && endDate > existingWm.watermark_value),
+          },
+        };
+      }
+    }
+    refuse('invalid_input', 'cache_miss', ['academy_read', 'assessment_result'], 'Assessments not cached locally.');
+  }
+
+  // Tier 1 Incremental Delta: if watermark exists and endDate > watermark (and not --fresh),
+  // query LMS ONLY for dates strictly newer than the watermark!
+  const isIncrementalDelta =
+    canUseIncrementalCache && !rt.fresh && existingWm !== null && endDate > existingWm.watermark_value;
+  const queryStartDate = isIncrementalDelta ? addDays(existingWm!.watermark_value, 1) : startDate;
+
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+    const student =
+      input.studentKey || input.studentName
+        ? await resolveStudentLive(client, rt.principal, input, { teacherKey: targetTeacher })
+        : undefined;
+
+    const assList =
+      testType === 'da' || testType === 'fa' || testType === 'na'
+        ? ASS_NO_BY_TYPE[testType]
+        : testType === 'dailytest'
+          ? '1005'
+          : '1000,1001,1002,1005';
+
+    const merged = new Map<string, AssessmentResultRow>();
+    const rawRows: Record<string, unknown>[] = [];
+
+    if (student) {
+      const examAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'getStudentExamResult', {
+        teacher_pri_no: targetTeacher,
+        clg_no: rt.principal.collegeKey,
+        student_pri_no: student.studentKey,
+        ass_no_list: assList,
+        start_date: queryStartDate,
+        end_date: endDate,
+      });
+
+      for (const r of arr(examAns.exam_result_list)) {
+        const clean = redactSensitive(r);
+        rawRows.push(clean);
+        const assNo = String(clean.ass_no ?? '');
+        const testingNo = String(clean.testing_no ?? '');
+        const takenDate = /^(\d{4}-\d{2}-\d{2})/.exec(String(clean.apply_date ?? ''))?.[1] ?? endDate;
+        if (KEY_DIGITS.test(assNo) && KEY_DIGITS.test(testingNo)) {
+          merged.set(`${assNo}:${testingNo}`, {
+            student_id: student.studentKey,
+            ass_no: assNo,
+            test_gubun: clean.test_gubun ? String(clean.test_gubun) : null,
+            testing_no: testingNo,
+            paper_no: clean.p_no ? String(clean.p_no) : null,
+            paper_title: String(clean.testing_name ?? 'Untitled Assessment'),
+            taken_date: takenDate,
+            score: typeof clean.score === 'number' ? Math.round(clean.score) : null,
+            correct_count: typeof clean.o_questions === 'number' ? clean.o_questions : null,
+            item_count: typeof clean.questions === 'number' ? clean.questions : null,
+            wrong_ordinals: typeof clean.wrong_ordinals === 'string' ? clean.wrong_ordinals : null,
+            teacher_id: targetTeacher,
+          });
+        }
+      }
+
+      const appAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'appTestingList', {
+        pri_no: student.studentKey,
+        date: queryStartDate,
+      });
+      for (const r of arr(rec(appAns.data).testing_list)) {
+        const clean = redactSensitive(r);
+        const day = /^(\d{4}-\d{2}-\d{2})/.exec(String(clean.date ?? clean.apply_date ?? ''))?.[1];
+        if (day && (day < queryStartDate || day > endDate)) continue;
+        const assNo = String(clean.ass_no ?? '1005');
+        const testingNo = String(clean.testing_no ?? '');
+        if (testType === 'dailytest' && assNo !== '1005') continue;
+        if ((testType === 'da' || testType === 'fa' || testType === 'na') && assNo !== ASS_NO_BY_TYPE[testType]) {
+          continue;
+        }
+        if (KEY_DIGITS.test(assNo) && KEY_DIGITS.test(testingNo)) {
+          const prev = merged.get(`${assNo}:${testingNo}`);
+          merged.set(`${assNo}:${testingNo}`, {
+            student_id: student.studentKey,
+            ass_no: assNo,
+            test_gubun: prev?.test_gubun ?? null,
+            testing_no: testingNo,
+            paper_no: prev?.paper_no ?? (clean.p_no ? String(clean.p_no) : null),
+            paper_title: prev?.paper_title ?? String(clean.testing_name ?? clean.ass_name ?? 'Assessment'),
+            taken_date: day ?? prev?.taken_date ?? endDate,
+            score: prev?.score ?? (typeof clean.score === 'number' ? Math.round(clean.score) : null),
+            correct_count: prev?.correct_count ?? (typeof clean.o_questions === 'number' ? clean.o_questions : null),
+            item_count: prev?.item_count ?? (typeof clean.questions === 'number' ? clean.questions : null),
+            wrong_ordinals:
+              prev?.wrong_ordinals ?? (typeof clean.wrong_ordinals === 'string' ? clean.wrong_ordinals : null),
+            teacher_id: targetTeacher,
+          });
+        }
+      }
+    }
+
+    let answerInfo: unknown;
+    if (input.includeAnswers && student && input.testingNo && input.paperNo) {
+      answerInfo = redactSensitive(
+        await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'appTestingAnswerInfo', {
+          pri_no: student.studentKey,
+          p_no: input.paperNo,
+          testing_no: input.testingNo,
+        }),
+      );
+    }
+
+    const fetchedRows = [...merged.values()];
+    if (student && fetchedRows.length >= 0) {
+      rt.cache.upsertAssessmentResults(fetchedRows);
+      const effectiveScope = `${student.studentKey}|${testType}|${targetTeacher}`;
+      const newWatermark =
+        existingWm && existingWm.watermark_value > endDate ? existingWm.watermark_value : endDate;
+      rt.cache.commitSpoolAndWatermark({
+        source: 'assessment_result',
+        tier: 'tier1_watermark',
+        scopeKey: effectiveScope,
+        partitionName: `assess_${student.studentKey}_${testType}`,
+        watermarkValue: newWatermark,
+        records: fetchedRows as unknown as Record<string, unknown>[],
+      });
+    }
+
+    const combinedRows = student
+      ? rt.cache.queryAssessmentResults(student.studentKey, startDate, endDate).filter((r) => {
+          if (testType === 'da' || testType === 'fa' || testType === 'na') {
+            return r.ass_no === ASS_NO_BY_TYPE[testType];
+          }
+          if (testType === 'dailytest') return r.ass_no === '1005';
+          return true;
+        })
+      : fetchedRows;
+
+    const filteredRows = input.unitCode
+      ? combinedRows.filter((r) => r.paper_title.includes(input.unitCode!))
+      : combinedRows;
+
+    return {
+      student: student ?? null,
+      period: { startDate, endDate },
+      queriedLmsWindow: { startDate: queryStartDate, endDate },
+      incrementalDelta: isIncrementalDelta,
+      testType,
+      results: filteredRows,
+      totalCount: filteredRows.length,
+      ...(answerInfo !== undefined ? { answerInfo } : {}),
+      observedAt: new Date(nowMs).toISOString(),
+    };
+  });
+
+  return {
+    data: value,
+    cache: {
+      tier: 'tier1_watermark',
+      hit: false,
+      source: isIncrementalDelta ? 'hybrid_incremental' : 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      watermark: endDate,
+    },
+  };
+}
+
+// ---- 4. paper (show) ---------------------------------------------------------------------------------
+
+const PRINT_CASE_MAP: Readonly<Record<string, '1' | '2' | '3'>> = {
+  '1': '1',
+  '2': '2',
+  '3': '3',
+  teacher_paper: '1',
+  student_paper: '2',
+  answer_paper: '3',
+};
+
+export interface PaperReadInput extends StudentSelector {
+  paperNo?: string;
+  paperCode?: string;
+  testingNo?: string;
+  printCase?: PaperPrintCase | '1' | '2' | '3';
+}
+
+export async function readPaper(
+  rt: ReaderRuntime,
+  input: PaperReadInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  let paperNo = input.paperNo;
+  if (input.paperCode !== undefined) {
+    let decoded: string;
+    try {
+      decoded = decodePaperCode(input.paperCode);
+    } catch {
+      refuse('invalid_input', 'paper_code_invalid', ['paperCode'], 'paperCode must start with # (e.g., #3).');
+    }
+    if (paperNo !== undefined && paperNo !== decoded) {
+      refuse('invalid_input', 'paper_no_code_conflict', ['paperNo', 'paperCode'], 'Pass matching paperNo or paperCode.');
+    }
+    paperNo = decoded;
+  }
+  if (!paperNo) {
+    refuse('invalid_input', 'paper_no_or_code_required', ['paperNo', 'paperCode'], 'Pass --paper-no or --paper-code.');
+  }
+  if (!paperNoQualified(paperNo)) {
+    refuse('invalid_input', 'paper_no_invalid', ['paperNo'], 'paperNo must be 1..999999999.');
+  }
+  const printCase = input.printCase ?? '2';
+  if (!Object.hasOwn(PRINT_CASE_MAP, printCase)) {
+    refuse('invalid_input', 'print_case_invalid', ['printCase'], 'Use teacher_paper, student_paper, answer_paper, or 1..3.');
+  }
+  const optionType = PRINT_CASE_MAP[printCase]!;
+  const cacheKey = `paper:${paperNo}:${optionType}:${input.testingNo ?? ''}`;
+
+  if (!rt.fresh) {
+    const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      return {
+        data: cached.payload,
+        cache: {
+          tier: 'tier0_immutable',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+        },
+      };
+    }
+  }
+  if (rt.cacheOnly) {
+    refuse('invalid_input', 'cache_miss', ['academy_read', cacheKey], 'Paper is not cached locally.');
+  }
+
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+    const list = await directPost(client, TESTPAGE_SELECT_EX_PATH, 'p_process', 'getTestExamList', {
+      p_no: paperNo!,
+      p_option_type: optionType,
+    });
+    const exams = arr(list.exam_list).map(redactSensitive);
+    if (exams.length === 0) {
+      refuse('no_data', 'paper_not_found', ['getTestExamList'], 'No exam rows found for this paper.');
+    }
+    const scoreAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'actExamofScoreList', {
+      p_no: paperNo!,
+    });
+    const scoreList = arr(scoreAns.score_list).map(redactSensitive);
+    const { exam_list: _e, result: _r, ...header } = list;
+
+    return {
+      paperNo,
+      paperCode: input.paperCode ?? null,
+      printCase,
+      header: redactSensitive(header),
+      examList: exams,
+      scoreList,
+      totalCount: exams.length,
+      observedAt: new Date(rt.cache.nowMs()).toISOString(),
+    };
+  });
+
+  rt.cache.putEnvelope({
+    cacheKey,
+    tier: 'tier0_immutable',
+    entityKind: 'item_bank_entry',
+    scopeKey: `paper_${paperNo}`,
+    payload: value,
+  });
+
+  return {
+    data: value,
+    cache: {
+      tier: 'tier0_immutable',
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+    },
+  };
+}
+
+// ---- 5. items (item info) ----------------------------------------------------------------------------
+
+export async function readItems(
+  rt: ReaderRuntime,
+  labels: readonly string[],
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  if (labels.length === 0 || labels.length > 32) {
+    refuse('invalid_input', 'item_labels_invalid', ['labels'], 'Provide 1 to 32 decimal item labels.');
+  }
+  for (const l of labels) {
+    if (!KEY_DIGITS.test(l)) {
+      refuse('invalid_input', 'item_labels_invalid', ['labels'], `Invalid item label: ${l}`);
+    }
+  }
+  const unique = [...new Set(labels)].sort();
+  const cacheKey = `items:${unique.join(',')}`;
+
+  if (!rt.fresh) {
+    const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      return {
+        data: cached.payload,
+        cache: {
+          tier: 'tier0_immutable',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+        },
+      };
+    }
+  }
+  if (rt.cacheOnly) {
+    refuse('invalid_input', 'cache_miss', ['academy_read', cacheKey], 'Item metadata not cached locally.');
+  }
+
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+    const raw = (await client.execute({
+      family: 'item_answer',
+      teacherLabel: rt.principal.teacherLabel,
+      teacherKey: rt.principal.teacherKey,
+      lectureKeys: unique,
+      answerReadAdmission: true,
+    })) as {
+      status?: string;
+      answerBlockedReason?: string | null;
+      itemAnswers?: Array<{
+        identity: { lectureKey: string; outerLectureKey: string };
+        answerLiteral: string;
+        sourceUnitName?: string;
+        sourcePatternName?: string;
+        sourceDifficulty?: number;
+        sourcePlaySeconds?: number;
+      }>;
+    };
+    if (raw.status === 'blocked') {
+      refuse(
+        'permission_block',
+        raw.answerBlockedReason ?? 'item_answer_blocked',
+        ['GetLectureList'],
+        'Item answer lookup was blocked by read policy.',
+      );
+    }
+    const byKey = new Map<string, NonNullable<typeof raw.itemAnswers>[number]>();
+    for (const row of raw.itemAnswers ?? []) {
+      byKey.set(row.identity.lectureKey, row);
+    }
+    const answers: Record<string, unknown>[] = [];
+    const notFoundLabels: string[] = [];
+    for (const label of unique) {
+      const row = byKey.get(label);
+      if (!row) {
+        notFoundLabels.push(label);
+        continue;
+      }
+      answers.push({
+        label,
+        lectureKey: row.identity.lectureKey,
+        outerLectureKey: row.identity.outerLectureKey ?? null,
+        answerLiteral: row.answerLiteral ?? null,
+        unitName: row.sourceUnitName ?? null,
+        patName: row.sourcePatternName ?? null,
+        difficulty: row.sourceDifficulty ?? null,
+        playSeconds: row.sourcePlaySeconds ?? null,
+        cardUrl: computeItemCardUrl(label, 'obj'),
+        previewUrls: computeItemCardPreviews(label),
+      });
+    }
+    return {
+      answers,
+      notFoundLabels,
+      totalCount: answers.length,
+      observedAt: new Date(rt.cache.nowMs()).toISOString(),
+    };
+  });
+
+  rt.cache.putEnvelope({
+    cacheKey,
+    tier: 'tier0_immutable',
+    entityKind: 'item_bank_entry',
+    scopeKey: `items_${unique.join('_')}`,
+    payload: value,
+  });
+
+  return {
+    data: value,
+    cache: {
+      tier: 'tier0_immutable',
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+    },
+  };
+}
+
+// ---- 6. catalog (Tier 0 Immutable) -------------------------------------------------------------------
+
+export interface CatalogReadInput {
+  book?: string;
+  unit?: string;
+  query?: string;
+  schoolLevel?: TextbookSchoolLevel;
+  documentKind?: 'sample' | 'answer' | 'repair' | 'daily' | 'other' | 'all';
+}
+
+export async function readCatalog(
+  rt: ReaderRuntime,
+  input: CatalogReadInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  const schoolLevel: TextbookSchoolLevel = input.schoolLevel ?? 'middle';
+  if (!(TEXTBOOK_SCHOOL_LEVELS as readonly string[]).includes(schoolLevel)) {
+    refuse('invalid_input', 'school_level_invalid', ['schoolLevel'], 'Use elementary, middle, or high.');
+  }
+  const kind = input.documentKind ?? 'all';
+  const cacheKey = `catalog:${schoolLevel}`;
+
+  let baseCatalog: {
+    schoolLevel: TextbookSchoolLevel;
+    catalogSha256: string;
+    entries: Array<{
+      documentRef: string;
+      filename: string;
+      kind: string;
+      url: string;
+      sourceLabels: string[];
+    }>;
+    observedAt: string;
+  } | null = null;
+
+  let hit = false;
+  let lmsCalls = 0;
+
+  if (!rt.fresh) {
+    const cached = rt.cache.getEnvelope<typeof baseCatalog>(cacheKey);
+    if (cached && cached.payload) {
+      baseCatalog = cached.payload;
+      hit = true;
+    }
+  }
+
+  if (!baseCatalog) {
+    if (rt.cacheOnly) {
+      refuse('invalid_input', 'cache_miss', ['academy_read', cacheKey], 'Catalog not cached locally.');
+    }
+    const fetched = await withReadOnlyLmsClient(rt, async (client) => {
+      const path = TEXTBOOK_CATALOG_PATH + (schoolLevel === 'middle' ? '' : `&grade=${schoolLevel}`);
+      const html = await client.fetchReadPage({ path, method: 'GET' });
+      const parsed = parseTextbookCatalog(html, sourceDomParser.parseFromString, schoolLevel);
+      return {
+        schoolLevel,
+        catalogSha256: parsed.catalogSha256,
+        entries: parsed.entries.map((e) => ({
+          documentRef: e.documentRef,
+          filename: e.filename,
+          kind: e.kind,
+          url: e.url,
+          sourceLabels: [...e.sourceLabels],
+        })),
+        observedAt: new Date(rt.cache.nowMs()).toISOString(),
+      };
+    });
+    baseCatalog = fetched.value;
+    lmsCalls = fetched.lmsCalls;
+
+    const tucRows: TextbookUnitCatalogRow[] = baseCatalog.entries.map((e, idx) => ({
+      book_no: String(idx + 1),
+      book_label: e.filename,
+      school_level: schoolLevel,
+      unit_code: e.documentRef.slice(0, 16),
+      unit_title: e.sourceLabels[0] ?? e.filename,
+      section_ordinal: idx + 1,
+      section_kind: e.kind,
+      cl1: null,
+      cl2: null,
+      cl3: null,
+      cl4: null,
+    }));
+    rt.cache.upsertTextbookCatalog(tucRows);
+    rt.cache.commitSpoolAndWatermark({
+      source: 'textbook_unit_catalog',
+      tier: 'tier0_immutable',
+      scopeKey: `catalog_${schoolLevel}`,
+      partitionName: `catalog_${schoolLevel}`,
+      watermarkValue: baseCatalog.catalogSha256,
+      records: tucRows as unknown as Record<string, unknown>[],
+    });
+    rt.cache.putEnvelope({
+      cacheKey,
+      tier: 'tier0_immutable',
+      entityKind: 'textbook_unit_catalog',
+      scopeKey: `catalog_${schoolLevel}`,
+      payload: baseCatalog,
+      watermarkValue: baseCatalog.catalogSha256,
+    });
+  }
+
+  const needle = (input.query ?? input.book)?.toLocaleLowerCase();
+  const matched = baseCatalog.entries.filter(
+    (e) =>
+      (kind === 'all' || e.kind === kind) &&
+      (!needle ||
+        [e.filename, ...e.sourceLabels].some((s) => s.toLocaleLowerCase().includes(needle))),
+  );
+
+  return {
+    data: {
+      schoolLevel: baseCatalog.schoolLevel,
+      catalogSha256: baseCatalog.catalogSha256,
+      entries: matched.slice(0, 100),
+      totalObservedPdfLinks: baseCatalog.entries.length,
+      totalMatched: matched.length,
+      observedAt: baseCatalog.observedAt,
+    },
+    cache: {
+      tier: 'tier0_immutable',
+      hit,
+      source: hit ? 'local_cache' : 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      watermark: baseCatalog.catalogSha256,
+    },
+  };
+}
+
+// ---- 7. prestudy (Tier 2 Live, 10m TTL + --fresh) ----------------------------------------------------
+
+export interface PrestudyReadInput extends StudentSelector {
+  status?: 'all' | 'waiting' | 'completed';
+  prestudyKey?: string;
+  analysisKey?: string;
+  teacherKey?: string;
+}
+
+export async function readPrestudy(
+  rt: ReaderRuntime,
+  input: PrestudyReadInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  const status = input.status ?? 'all';
+  if (!['all', 'waiting', 'completed'].includes(status)) {
+    refuse('invalid_input', 'status_invalid', ['status'], 'status must be all, waiting, or completed.');
+  }
+  if (input.prestudyKey && !KEY_DIGITS.test(input.prestudyKey)) {
+    refuse('invalid_input', 'prestudy_key_invalid', ['prestudyKey'], 'prestudyKey must be decimal digits.');
+  }
+  if (input.analysisKey && !KEY_DIGITS.test(input.analysisKey)) {
+    refuse('invalid_input', 'analysis_key_invalid', ['analysisKey'], 'analysisKey must be decimal digits.');
+  }
+  const targetTeacher = input.teacherKey ?? rt.principal.teacherKey;
+  const scopeKey = `${input.studentKey ?? input.studentName ?? 'teacher'}:${targetTeacher}:${status}:${input.prestudyKey ?? ''}:${input.analysisKey ?? ''}`;
+  const cacheKey = `prestudy:${scopeKey}`;
+
+  if (!rt.fresh) {
+    const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
+    if (cached && rt.cache.isTier2Fresh(cached.syncedAtMs)) {
+      return {
+        data: cached.payload,
+        cache: {
+          tier: 'tier2_live',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          stale: false,
+        },
+      };
+    }
+  }
+  if (rt.cacheOnly) {
+    refuse(
+      'invalid_input',
+      'cache_stale_or_missing',
+      ['academy_read', cacheKey],
+      'Tier 2 prestudy snapshot is missing or expired (>10m); re-run without --cache-only.',
+    );
+  }
+
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+    if (input.prestudyKey || input.analysisKey) {
+      let detail: Record<string, unknown> | null = null;
+      let analysisKey = input.analysisKey ?? null;
+      let useAi = analysisKey !== null;
+      let videoExpired: boolean | undefined;
+
+      if (input.prestudyKey) {
+        const raw = await client.callDirectServlet({
+          servletPath: COURSE_DMANAGE_PATH,
+          nameParam: 'reqCmd',
+          name: 'GetPreStudyInfo',
+          method: 'POST',
+          params: { prestudy_key: input.prestudyKey },
+          expectedFormat: 'json',
+        });
+        const parsed = prestudyDirectDetail(raw);
+        detail = parsed.detail;
+        videoExpired = parsed.videoExpired;
+        if (analysisKey === null) {
+          analysisKey = parsed.analysisKey;
+          useAi = parsed.useAiReport && analysisKey !== null;
+        }
+      }
+
+      let aiReport: { scores: number[]; sections: unknown[] } | null = null;
+      if (analysisKey && useAi) {
+        try {
+          const html = await client.fetchReadPage({
+            path: prestudyAiReportPath(analysisKey),
+            method: 'GET',
+          });
+          const report = parsePrestudyReport(html, sourceDomParser.parseFromString);
+          aiReport = { scores: report.scores, sections: report.sections };
+        } catch (err) {
+          if (!(err instanceof Error && err.message === 'prestudy_report_not_ready')) throw err;
+        }
+      }
+
+      return {
+        mode: 'detail',
+        detail,
+        ...(videoExpired !== undefined ? { videoExpired } : {}),
+        analysisKey,
+        aiReport,
+        observedAt: new Date(rt.cache.nowMs()).toISOString(),
+      };
+    }
+
+    const student =
+      input.studentKey || input.studentName
+        ? await resolveStudentLive(client, rt.principal, input, { teacherKey: targetTeacher })
+        : null;
+
+    let studentPrestudy: Record<string, unknown>[] | null = null;
+    if (student) {
+      const raw = await client.callDirectServlet({
+        servletPath: COURSE_DMANAGE_PATH,
+        nameParam: 'reqCmd',
+        name: 'GetMyPreStudyList',
+        method: 'POST',
+        params: { school_key: rt.principal.collegeKey, user_key: student.studentKey, type: '2' },
+        expectedFormat: 'json',
+      });
+      studentPrestudy = prestudyDirectRows(raw, 'prestudy_list');
+
+      const snapshots: PrestudySnapshotRow[] = studentPrestudy
+        .filter((r) => KEY_DIGITS.test(String(r.prestudyKey ?? '')))
+        .map((r) => ({
+          student_id: student.studentKey,
+          prestudy_key: String(r.prestudyKey),
+          analysis_key: r.analysisKey ? String(r.analysisKey) : null,
+          status: String(r.status ?? 'observed'),
+          video_expired: String(r.encodingResult ?? '').toUpperCase() === 'EXPIRED',
+          has_ai_report: Boolean(r.analysisKey),
+          score: typeof r.score === 'number' ? Math.round(r.score) : null,
+          lesson_date: /^(\d{4}-\d{2}-\d{2})/.exec(String(r.lessonDate ?? r.regDate ?? ''))?.[1] ?? null,
+          teacher_id: targetTeacher,
+        }));
+      rt.cache.upsertPrestudySnapshots(snapshots);
+      rt.cache.commitSpoolAndWatermark({
+        source: 'prestudy_snapshot',
+        tier: 'tier2_live',
+        scopeKey: student.studentKey,
+        partitionName: `prestudy_${student.studentKey}`,
+        watermarkValue: new Date(rt.cache.nowMs()).toISOString().slice(0, 19) + 'Z',
+        records: snapshots as unknown as Record<string, unknown>[],
+      });
+    }
+
+    const mine = student ? new Set((studentPrestudy ?? []).map((r) => String(r.prestudyKey))) : null;
+    const filterForStudent = (list: Record<string, unknown>[]) =>
+      !student
+        ? list
+        : list.filter(
+            (r) =>
+              mine!.has(String(r.prestudyKey)) ||
+              (student.studentName !== null && r.name === student.studentName),
+          );
+
+    const waiting =
+      status !== 'completed'
+        ? filterForStudent(
+            prestudyDirectRows(
+              await client.callDirectServlet({
+                servletPath: COURSE_DMANAGE_PATH,
+                nameParam: 'reqCmd',
+                name: 'GetUnPreStudyListInfo',
+                method: 'POST',
+                params: { teacher_pri_no: targetTeacher, condition: '0' },
+                expectedFormat: 'json',
+              }),
+              'unprestudy_list_info',
+            ),
+          )
+        : undefined;
+
+    const completed =
+      status !== 'waiting'
+        ? filterForStudent(
+            prestudyDirectRows(
+              await client.callDirectServlet({
+                servletPath: COURSE_DMANAGE_PATH,
+                nameParam: 'reqCmd',
+                name: 'GetCtPreStudyListInfo',
+                method: 'POST',
+                params: { teacher_pri_no: targetTeacher, condition: '0' },
+                expectedFormat: 'json',
+              }),
+              'ctprestudy_list_info',
+            ),
+          )
+        : undefined;
+
+    let summary: unknown[] | undefined;
+    if (targetTeacher === rt.principal.teacherKey && (!student || student.studentName)) {
+      try {
+        const html = await client.fetchReadPage({ path: PRESTUDY_SUMMARY_PATH, method: 'GET' });
+        const all = parsePrestudySummary(html, sourceDomParser.parseFromString);
+        summary = student?.studentName ? prestudyRowsForStudent(all, student.studentName) : all;
+      } catch {
+        // summary is optional enrichment
+      }
+    }
+
+    return {
+      mode: 'list',
+      ...(student ? { student } : {}),
+      ...(studentPrestudy ? { studentPrestudy } : {}),
+      ...(waiting ? { waiting } : {}),
+      ...(completed ? { completed } : {}),
+      ...(summary ? { summary } : {}),
+      observedAt: new Date(rt.cache.nowMs()).toISOString(),
+    };
+  });
+
+  rt.cache.putEnvelope({
+    cacheKey,
+    tier: 'tier2_live',
+    entityKind: 'prestudy_snapshot',
+    scopeKey,
+    payload: value,
+  });
+
+  return {
+    data: value,
+    cache: {
+      tier: 'tier2_live',
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      stale: false,
+    },
+  };
+}
+
+// ---- 8. dailyrecord get (Tier 1 Past Dates / Tier 2 Today + --for-write bypass) ----------------------
+
+export interface DailyRecordGetInput extends StudentSelector {
+  date?: string;
+  dates?: string[];
+  teacherKey?: string;
+  forWrite?: boolean;
+}
+
+export async function readDailyRecord(
+  rt: ReaderRuntime,
+  input: DailyRecordGetInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  const nowMs = rt.cache.nowMs();
+  const today = seoulDateString(nowMs);
+  if (input.teacherKey !== undefined && !KEY_DIGITS.test(input.teacherKey)) {
+    refuse('invalid_input', 'teacher_key_invalid', ['teacherKey'], 'teacherKey must be decimal digits.');
+  }
+
+  const raws = [...(input.date ? [input.date] : []), ...(input.dates ?? [])];
+  const dates: string[] = [];
+  for (const raw of raws.length > 0 ? raws : ['today']) {
+    const d = resolveDateInput(raw, nowMs, 'today');
+    if (!dates.includes(d)) dates.push(d);
+  }
+  if (dates.length > 14) {
+    refuse('invalid_input', 'dates_over_14', ['dates'], 'At most 14 dates per dailyrecord get call.');
+  }
+  dates.sort();
+
+  const requestedTeacher = input.teacherKey ?? rt.principal.teacherKey;
+  const includesToday = dates.some((d) => d >= today);
+  const tier = includesToday ? 'tier2_live' : 'tier1_watermark';
+  const bypassCache = rt.fresh === true || input.forWrite === true;
+  const scopeKey = `${input.studentKey ?? input.studentName ?? ''}:${requestedTeacher}:${dates.join(',')}`;
+  const cacheKey = `dailyrecord:${scopeKey}`;
+
+  if (!bypassCache) {
+    const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
+    if (cached && (tier === 'tier1_watermark' || rt.cache.isTier2Fresh(cached.syncedAtMs))) {
+      return {
+        data: cached.payload,
+        cache: {
+          tier,
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          watermark: cached.watermarkValue,
+          stale: false,
+        },
+      };
+    }
+  }
+  if (rt.cacheOnly) {
+    refuse(
+      'invalid_input',
+      includesToday ? 'cache_stale_or_missing' : 'cache_miss',
+      ['academy_read', cacheKey],
+      'DailyRecord is not cached locally (or today snapshot expired).',
+    );
+  }
+
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+    const student = await resolveStudentLive(client, rt.principal, input, {
+      teacherKey: requestedTeacher,
+    });
+    const records: Record<string, unknown>[] = [];
+    const lessonRowsToPersist: LessonRecordRow[] = [];
+
+    for (const date of dates) {
+      const html = await client.fetchReadPage({
+        path: DAY_RECORD_PATH,
+        method: 'POST',
+        body: dayRecordMainBody(date, requestedTeacher),
+      });
+      const page = parseDayRecordHistoryPage(html, sourceDomParser.parseFromString);
+      if (page.date !== null && page.date !== date) {
+        refuse('parser_drift', 'day_record_scope_conflict', ['DayRecordServlet'], 'Returned date differed from requested date.');
+      }
+
+      const crossTeacher = requestedTeacher !== rt.principal.teacherKey;
+      const echoed = crossTeacher && page.teacherKey !== null && page.teacherKey !== requestedTeacher;
+      if (crossTeacher && !page.forbiddenMarker && page.teacherKey === null) {
+        refuse('parser_drift', 'source_drift', ['DayRecordServlet'], 'Prior-teacher DayRecord page omitted teacher key.');
+      }
+      if (crossTeacher && (page.forbiddenMarker || echoed)) {
+        records.push({
+          lessonDate: date,
+          teacherKey: requestedTeacher,
+          recordStatus: 'prior_teacher_scope_forbidden',
+          causeClass: 'permission_block',
+          reasonCode: 'prior_teacher_scope_forbidden',
+          fields: [],
+        });
+        continue;
+      }
+
+      const mine = page.rows.filter((r) => r.studentKey === student.studentKey);
+      if (mine.length === 0) {
+        records.push({
+          lessonDate: date,
+          teacherKey: requestedTeacher,
+          recordStatus: 'no_record_on_date',
+          causeClass: 'no_data',
+          reasonCode: 'no_record_on_date',
+          fields: [],
+        });
+        continue;
+      }
+
+      for (const [ord, row] of mine.entries()) {
+        records.push({
+          lessonDate: date,
+          teacherKey: requestedTeacher,
+          recordStatus: 'observed',
+          courseKey: row.courseKey,
+          membershipKey: row.membershipKey,
+          recordKey: row.recordKey,
+          fields: row.fields,
+        });
+
+        const fieldVal = (name: string) => row.fields.find((f) => f.field === name)?.value ?? '';
+        const fieldLabel = (name: string) => row.fields.find((f) => f.field === name)?.label ?? '';
+        if (KEY_DIGITS.test(student.studentKey) && row.membershipKey && KEY_DIGITS.test(row.membershipKey)) {
+          lessonRowsToPersist.push({
+            source_namespace: 'studyq:day_record',
+            student_id: student.studentKey,
+            lesson_date: date,
+            row_ordinal: ord,
+            course_id: row.courseKey ?? '0',
+            course_label: row.courseKey ?? 'course',
+            membership_key: row.membershipKey,
+            record_key: row.recordKey ?? null,
+            attendance: fieldVal('attendance'),
+            attendance_label: fieldLabel('attendance') || fieldVal('attendance'),
+            progress: fieldVal('progress'),
+            homework: fieldVal('homework'),
+            lesson_memo: fieldVal('lessonMemo'),
+            daily_test_assessment: fieldVal('dailyTestAssessment'),
+            previous_homework_assessment: fieldVal('previousHomeworkAssessment'),
+            cut_fields: 0,
+          });
+        }
+      }
+    }
+
+    if (lessonRowsToPersist.length > 0) {
+      rt.cache.upsertLessonRecords(lessonRowsToPersist);
+      const maxDate = dates[dates.length - 1]!;
+      rt.cache.commitSpoolAndWatermark({
+        source: 'lesson_record',
+        tier,
+        scopeKey: `${student.studentKey}|${requestedTeacher}`,
+        partitionName: `lesson_${student.studentKey}_${maxDate}`,
+        watermarkValue: maxDate,
+        records: lessonRowsToPersist as unknown as Record<string, unknown>[],
+      });
+    }
+
+    return {
+      student,
+      dates,
+      teacherKey: requestedTeacher,
+      forWrite: input.forWrite === true,
+      records,
+      totalCount: records.length,
+      observedAt: new Date(nowMs).toISOString(),
+    };
+  });
+
+  const latestDate = dates[dates.length - 1]!;
+  rt.cache.putEnvelope({
+    cacheKey,
+    tier,
+    entityKind: 'lesson_record',
+    scopeKey,
+    payload: value,
+    watermarkValue: latestDate,
+  });
+
+  return {
+    data: value,
+    cache: {
+      tier,
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      watermark: latestDate,
+      stale: false,
+    },
+  };
+}
+
+// ---- 9. cism get (Tier 1 Watermarked, colleague --teacher allowed) -----------------------------------
+
+export interface CismReadInput {
+  date?: string;
+  month?: string;
+  teacherKey?: string;
+}
+
+export async function readCism(
+  rt: ReaderRuntime,
+  input: CismReadInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  const nowMs = rt.cache.nowMs();
+  if (input.teacherKey !== undefined && !KEY_DIGITS.test(input.teacherKey)) {
+    refuse('invalid_input', 'teacher_key_invalid', ['teacherKey'], 'teacherKey must be decimal digits.');
+  }
+  if (input.month !== undefined && !ISO_MONTH.test(input.month)) {
+    refuse('invalid_input', 'month_invalid', ['month'], 'month must be YYYY-MM.');
+  }
+  const targetTeacher = input.teacherKey ?? rt.principal.teacherKey;
+  const colleagueMode = targetTeacher !== rt.principal.teacherKey;
+  const resolvedDate = input.month ? undefined : resolveDateInput(input.date, nowMs, 'today');
+  const scopeKey = `${targetTeacher}:${input.month ?? resolvedDate}`;
+  const cacheKey = `cism:${scopeKey}`;
+  const wmValue = input.month ?? resolvedDate!;
+
+  if (!rt.fresh) {
+    const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      return {
+        data: cached.payload,
+        cache: {
+          tier: 'tier1_watermark',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          watermark: cached.watermarkValue,
+        },
+      };
+    }
+  }
+  if (rt.cacheOnly) {
+    refuse('invalid_input', 'cache_miss', ['academy_read', cacheKey], 'CISM report not cached locally.');
+  }
+
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+    const teacher = {
+      teacherKey: targetTeacher,
+      teacherLabel: colleagueMode ? '' : rt.principal.teacherLabel,
+    };
+    const fetchWeek = async (date: string) => {
+      const path =
+        CISM_PATH + '?' + new URLSearchParams({ reqCmd: 'CismChartMain', tutor_pri_no: targetTeacher, the_date: date });
+      const html = await client.fetchReadPage({ path, method: 'GET' });
+      return parseCismReport(
+        html,
+        sourceDomParser.parseFromString,
+        date,
+        teacher,
+        colleagueMode ? { colleagueMode: true } : undefined,
+      );
+    };
+
+    const cismRows: CismWeeklyRecordRow[] = [];
+    if (input.month) {
+      const dates = cismMonthDates(input.month);
+      const monthReports = [];
+      for (const [idx, d] of dates.entries()) {
+        const rep = await fetchWeek(d);
+        monthReports.push(rep);
+        cismRows.push({
+          teacher_id: targetTeacher,
+          month: input.month,
+          week_index: String(idx + 1),
+          lesson_date: d,
+          entry_count: rep.fields.length,
+          summary_sha256: createHash('sha256').update(JSON.stringify(rep.fields)).digest('hex'),
+        });
+      }
+      rt.cache.upsertCismWeeklyRecords(cismRows);
+      rt.cache.commitSpoolAndWatermark({
+        source: 'cism_weekly_record',
+        tier: 'tier1_watermark',
+        scopeKey: `${targetTeacher}|${input.month}`,
+        partitionName: `cism_${targetTeacher}_${input.month}`,
+        watermarkValue: input.month,
+        records: cismRows as unknown as Record<string, unknown>[],
+      });
+      return {
+        mode: 'month',
+        month: input.month,
+        teacherKey: targetTeacher,
+        monthReports,
+        totalCount: monthReports.length,
+        observedAt: new Date(nowMs).toISOString(),
+      };
+    }
+
+    const weekReport = await fetchWeek(resolvedDate!);
+    cismRows.push({
+      teacher_id: targetTeacher,
+      month: resolvedDate!.slice(0, 7),
+      week_index: resolvedDate!,
+      lesson_date: resolvedDate!,
+      entry_count: weekReport.fields.length,
+      summary_sha256: createHash('sha256').update(JSON.stringify(weekReport.fields)).digest('hex'),
+    });
+    rt.cache.upsertCismWeeklyRecords(cismRows);
+    rt.cache.commitSpoolAndWatermark({
+      source: 'cism_weekly_record',
+      tier: 'tier1_watermark',
+      scopeKey: `${targetTeacher}|${resolvedDate!}`,
+      partitionName: `cism_${targetTeacher}_${resolvedDate!}`,
+      watermarkValue: resolvedDate!,
+      records: cismRows as unknown as Record<string, unknown>[],
+    });
+    return {
+      mode: 'week',
+      date: resolvedDate!,
+      teacherKey: targetTeacher,
+      weekReport,
+      observedAt: new Date(nowMs).toISOString(),
+    };
+  });
+
+  rt.cache.putEnvelope({
+    cacheKey,
+    tier: 'tier1_watermark',
+    entityKind: 'cism_weekly_record',
+    scopeKey,
+    payload: value,
+    watermarkValue: wmValue,
+  });
+
+  return {
+    data: value,
+    cache: {
+      tier: 'tier1_watermark',
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      watermark: wmValue,
+    },
+  };
+}
+
+// ---- 10. attendance (Tier 2 Live, 10m TTL + --fresh) -------------------------------------------------
+
+export interface AttendanceReadInput {
+  date?: string;
+  month?: string;
+  startDate?: string;
+  endDate?: string;
+  groupKey?: string;
+}
+
+export async function readAttendance(
+  rt: ReaderRuntime,
+  input: AttendanceReadInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  const nowMs = rt.cache.nowMs();
+  if (input.groupKey !== undefined && !KEY_DIGITS.test(input.groupKey)) {
+    refuse('invalid_input', 'group_key_invalid', ['groupKey'], 'groupKey must be decimal digits.');
+  }
+  if (input.month !== undefined && !ISO_MONTH.test(input.month)) {
+    refuse('invalid_input', 'month_invalid', ['month'], 'month must be YYYY-MM.');
+  }
+
+  let windowSpec: { from?: string; through?: string; month?: string } = {};
+  if (input.startDate || input.endDate) {
+    const a = resolveDateInput(input.startDate ?? input.endDate, nowMs, 'today');
+    const b = resolveDateInput(input.endDate ?? input.startDate, nowMs, 'today');
+    if (a > b) refuse('invalid_input', 'date_range_inverted', ['startDate', 'endDate'], 'startDate must be <= endDate.');
+    windowSpec = { from: a, through: b };
+  } else if (input.date) {
+    const d = resolveDateInput(input.date, nowMs, 'today');
+    windowSpec = { from: d, through: d };
+  } else if (input.month) {
+    windowSpec = { month: input.month };
+  }
+
+  const scopeKey = `${windowSpec.month ?? `${windowSpec.from ?? 'current'}..${windowSpec.through ?? ''}`}:${input.groupKey ?? ''}`;
+  const cacheKey = `attendance:${scopeKey}`;
+
+  if (!rt.fresh) {
+    const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
+    if (cached && rt.cache.isTier2Fresh(cached.syncedAtMs)) {
+      return {
+        data: cached.payload,
+        cache: {
+          tier: 'tier2_live',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          stale: false,
+        },
+      };
+    }
+  }
+  if (rt.cacheOnly) {
+    refuse(
+      'invalid_input',
+      'cache_stale_or_missing',
+      ['academy_read', cacheKey],
+      'Tier 2 attendance snapshot is missing or expired (>10m).',
+    );
+  }
+
+  let windows;
+  try {
+    windows = attendanceWindows({
+      ...(windowSpec.from ? { from: windowSpec.from, through: windowSpec.through } : {}),
+      ...(windowSpec.month ? { month: windowSpec.month } : {}),
+      ...(input.groupKey ? { groupKey: input.groupKey } : {}),
+    });
+  } catch {
+    refuse('invalid_input', 'date_range_over_31_days_or_invalid', ['attendance'], 'Attendance range must be <= 31 days.');
+  }
+
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+    const rows: Record<string, unknown>[] = [];
+    let groups: Array<{ groupKey: string; groupName: string; selected: boolean }> = [];
+    let students: Array<{ studentKey: string; studentName: string }> = [];
+
+    for (const w of windows) {
+      const html = await client.fetchReadPage({ path: w.request.path, method: 'GET' });
+      const page = parseAttendance(html, sourceDomParser.parseFromString, rt.principal.teacherKey, {
+        month: w.month,
+        ...(w.range ? { range: w.range } : {}),
+      });
+      rows.push(...(page.rows as unknown as Record<string, unknown>[]));
+      if (groups.length === 0) {
+        groups = page.groups.map((g) => ({ groupKey: g.key, groupName: g.label, selected: g.selected }));
+        students = page.students.map((s) => ({ studentKey: s.key, studentName: s.label }));
+      }
+    }
+
+    const snapshots: AttendanceSnapshotRow[] = rows
+      .filter((r) => typeof r.lessonDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.lessonDate))
+      .map((r, idx) => ({
+        student_id: students[idx]?.studentKey && KEY_DIGITS.test(students[idx]!.studentKey) ? students[idx]!.studentKey : String(idx + 1),
+        lesson_date: String(r.lessonDate),
+        attendance_code: String(r.attendanceStatus ?? 'unknown').slice(0, 32),
+        attendance_label: String(r.attendanceStatus ?? 'unknown').slice(0, 64),
+        group_label: groups.find((g) => g.selected)?.groupName ?? null,
+        teacher_id: rt.principal.teacherKey,
+      }));
+    if (snapshots.length > 0) {
+      rt.cache.upsertAttendanceSnapshots(snapshots);
+      rt.cache.commitSpoolAndWatermark({
+        source: 'attendance_snapshot',
+        tier: 'tier2_live',
+        scopeKey,
+        partitionName: `attendance_${rt.principal.teacherKey}`,
+        watermarkValue: new Date(nowMs).toISOString().slice(0, 19) + 'Z',
+        records: snapshots as unknown as Record<string, unknown>[],
+      });
+    }
+
+    return {
+      rows,
+      groups,
+      students,
+      totalCount: rows.length,
+      observedAt: new Date(nowMs).toISOString(),
+    };
+  });
+
+  rt.cache.putEnvelope({
+    cacheKey,
+    tier: 'tier2_live',
+    entityKind: 'attendance_snapshot',
+    scopeKey,
+    payload: value,
+  });
+
+  return {
+    data: value,
+    cache: {
+      tier: 'tier2_live',
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      stale: false,
+    },
+  };
+}
+
+// ---- 11. alimtalk list (Tier 1 Watermarked, zero message bodies in cache!) ---------------------------
+
+export interface AlimtalkListInput extends StudentSelector {
+  startDate?: string;
+  endDate?: string;
+}
+
+const ALIMTALK_NO_DATA =
+  /^(?:조회된\s*데이터가\s*없습니다|데이터가\s*없습니다|검색\s*결과가\s*없습니다|내역이\s*없습니다|no\s*data)\.?$/i;
+
+function cleanAlimtalkCell(raw: string): string {
+  return raw
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/\b(?:jsessionid|cookie|user_jumin)\s*[=:]\s*\S+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
+}
+
+function parseAlimtalkTable(html: string): Array<{
+  alimKey: string;
+  reportDate: string | null;
+  sentDatetime: string | null;
+  status: string;
+  templateKind: string | null;
+  isReserve: boolean;
+}> {
+  if (Buffer.byteLength(html, 'utf8') > 2 * 1024 * 1024) {
+    refuse('parser_drift', 'source_rejected', ['AlimtalkList'], 'AlimtalkList response exceeded 2 MiB.');
+  }
+  if (isLmsLoginPage(html)) {
+    throw Error('authentication_required');
+  }
+  const doc = sourceDomParser.parseFromString(html, 'text/html');
+  const tables = [...doc.querySelectorAll('table')];
+  if (tables.length === 0) {
+    refuse('parser_drift', 'source_drift', ['AlimtalkList'], 'AlimtalkList HTML contained no table.');
+  }
+  const rows: Array<{
+    alimKey: string;
+    reportDate: string | null;
+    sentDatetime: string | null;
+    status: string;
+    templateKind: string | null;
+    isReserve: boolean;
+  }> = [];
+
+  let syntheticIdx = 1;
+  for (const table of tables) {
+    for (const tr of [...table.querySelectorAll('tr')]) {
+      const tds = [...tr.querySelectorAll('td')];
+      if (tds.length === 0) continue;
+      if (tds.length === 1) {
+        const txt = cleanAlimtalkCell(tds[0]!.textContent ?? '');
+        if (!txt || ALIMTALK_NO_DATA.test(txt)) continue;
+      }
+      const cells = tds.map((td) => cleanAlimtalkCell(td.textContent ?? ''));
+      if (cells.every((c) => !c)) continue;
+
+      const sentCell = cells.find((c) => /\b20\d{2}[-./]\d{2}[-./]\d{2}\b/.test(c)) ?? null;
+      const dateMatch = sentCell ? /(20\d{2})[-./](\d{2})[-./](\d{2})/.exec(sentCell) : null;
+      const reportDate = dateMatch ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}` : null;
+      const explicitKey = tr.getAttribute('data-alim-key') ?? cells.find((c) => /^[1-9][0-9]{3,15}$/.test(c));
+      const alimKey = explicitKey && KEY_DIGITS.test(explicitKey) ? explicitKey : String(900000 + syntheticIdx++);
+      const status = cells[3] || 'observed';
+      const templateKind = cells[2] || null;
+      const isReserve = /예약|reserve/i.test(status);
+
+      rows.push({
+        alimKey,
+        reportDate,
+        sentDatetime: sentCell,
+        status,
+        templateKind,
+        isReserve,
+      });
+    }
+  }
+  return rows;
+}
+
+export async function readAlimtalkList(
+  rt: ReaderRuntime,
+  input: AlimtalkListInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  const nowMs = rt.cache.nowMs();
+  const endDate = input.endDate ? resolveDateInput(input.endDate, nowMs, 'today') : seoulDateString(nowMs);
+  const startDate = input.startDate ? resolveDateInput(input.startDate, nowMs, 'today') : undefined;
+  if (startDate && startDate > endDate) {
+    refuse('invalid_input', 'date_range_inverted', ['startDate', 'endDate'], 'startDate must be <= endDate.');
+  }
+  const wmScope = `${input.studentKey ?? 'all'}|${rt.principal.teacherKey}`;
+  const existingWm = rt.cache.getWatermark('tier1_watermark', 'alimtalk_dispatch', wmScope);
+
+  if (!rt.fresh && existingWm && endDate <= existingWm.watermark_value) {
+    const cachedRows = rt.cache.queryAlimtalkDispatches({
+      studentId: input.studentKey,
+      startDate,
+      endDate,
+    });
+    return {
+      data: {
+        period: { startDate: startDate ?? null, endDate },
+        rows: cachedRows,
+        totalCount: cachedRows.length,
+      },
+      cache: {
+        tier: 'tier1_watermark',
+        hit: true,
+        source: 'local_cache',
+        lmsCalls: 0,
+        latencyMs: Math.round((performance.now() - started) * 100) / 100,
+        watermark: existingWm.watermark_value,
+      },
+    };
+  }
+  if (rt.cacheOnly) {
+    refuse('invalid_input', 'cache_miss', ['academy_read', 'alimtalk_dispatch'], 'Alimtalk history not cached locally.');
+  }
+
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+    const html = await client.fetchReadPage({
+      path: `${ALIMTALK_PATH}?p_process=AlimtalkList`,
+      method: 'GET',
+    });
+    const parsed = parseAlimtalkTable(html);
+    const dispatchRows: AlimtalkDispatchRow[] = parsed
+      .filter((r) => r.reportDate !== null)
+      .map((r) => ({
+        alim_key: r.alimKey,
+        student_id: input.studentKey && KEY_DIGITS.test(input.studentKey) ? input.studentKey : '0',
+        report_seq: null,
+        report_date: r.reportDate!,
+        is_reserve: r.isReserve,
+        sent_datetime: r.sentDatetime,
+        status: r.status,
+        template_kind: r.templateKind,
+        teacher_id: rt.principal.teacherKey,
+      }));
+
+    rt.cache.upsertAlimtalkDispatches(dispatchRows);
+    rt.cache.commitSpoolAndWatermark({
+      source: 'alimtalk_dispatch',
+      tier: 'tier1_watermark',
+      scopeKey: wmScope,
+      partitionName: `alimtalk_${input.studentKey ?? 'all'}`,
+      watermarkValue: endDate,
+      records: dispatchRows as unknown as Record<string, unknown>[],
+    });
+
+    const filtered = dispatchRows.filter((r) => {
+      if (startDate && r.report_date < startDate) return false;
+      if (r.report_date > endDate) return false;
+      return true;
+    });
+
+    return {
+      period: { startDate: startDate ?? null, endDate },
+      rows: filtered,
+      totalCount: filtered.length,
+      observedAt: new Date(nowMs).toISOString(),
+    };
+  });
+
+  return {
+    data: value,
+    cache: {
+      tier: 'tier1_watermark',
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      watermark: endDate,
+    },
+  };
+}
+
+// ---- 12. brief (Composite local sql_student_cache_brief fast path + live hydration) ------------------
+
+export interface BriefReadInput extends StudentSelector {
+  date?: string;
+  assessmentDays?: number;
+  bookLabel?: string;
+}
+
+export async function readBrief(
+  rt: ReaderRuntime,
+  input: BriefReadInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  const nowMs = rt.cache.nowMs();
+  const assessmentDays = input.assessmentDays ?? 30;
+  if (!Number.isInteger(assessmentDays) || assessmentDays < 1 || assessmentDays > 90) {
+    refuse('invalid_input', 'assessment_days_invalid', ['assessmentDays'], 'assessmentDays must be 1..90.');
+  }
+  const date = resolveDateInput(input.date, nowMs, 'today');
+
+  // Local <10ms fast path via native sql_student_cache_brief when studentKey is known & cached!
+  if (!rt.fresh && input.studentKey && KEY_DIGITS.test(input.studentKey) && !input.bookLabel) {
+    const sqlBrief = rt.cache.sqlStudentCacheBrief(input.studentKey);
+    const totalCached =
+      sqlBrief.books_count +
+      sqlBrief.sections_count +
+      sqlBrief.lesson_records_count +
+      sqlBrief.assessments_count +
+      sqlBrief.alimtalk_count +
+      sqlBrief.prestudy_count;
+    if (totalCached > 0 || rt.cacheOnly) {
+      if (totalCached === 0 && rt.cacheOnly) {
+        refuse('invalid_input', 'cache_miss', ['sql_student_cache_brief'], 'No cached records for student.');
+      }
+      const wrongBank = rt.cache.sqlStudentWrongBank(input.studentKey, addDays(date, -(assessmentDays - 1)));
+      return {
+        data: {
+          student: { studentKey: input.studentKey },
+          date,
+          assessmentDays,
+          cacheBrief: sqlBrief,
+          wrongBank,
+        },
+        cache: {
+          tier: 'tier1_watermark',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          watermark: sqlBrief.latest_assessment_date || sqlBrief.latest_lesson_date || null,
+        },
+      };
+    }
+  }
+
+  if (rt.cacheOnly) {
+    refuse('invalid_input', 'cache_miss', ['sql_student_cache_brief'], 'Pass numeric studentKey for --cache-only brief.');
+  }
+
+  let totalLmsCalls = 0;
+  const studentRes = await readStudent(rt, { studentKey: input.studentKey, studentName: input.studentName });
+  totalLmsCalls += studentRes.cache.lmsCalls;
+  const resolved = rec(studentRes.data.student);
+  const sk = String(resolved.studentKey ?? input.studentKey ?? '');
+
+  const startDate = addDays(date, -(assessmentDays - 1));
+  const assessRes = await readAssessments(rt, {
+    studentKey: sk,
+    startDate,
+    endDate: date,
+    testType: 'all',
+  });
+  totalLmsCalls += assessRes.cache.lmsCalls;
+
+  const drRes = await readDailyRecord(rt, { studentKey: sk, date });
+  totalLmsCalls += drRes.cache.lmsCalls;
+
+  const psRes = await readPrestudy(rt, { studentKey: sk, status: 'all' });
+  totalLmsCalls += psRes.cache.lmsCalls;
+
+  const sqlBrief = KEY_DIGITS.test(sk) ? rt.cache.sqlStudentCacheBrief(sk) : null;
+  const wrongBank = KEY_DIGITS.test(sk) ? rt.cache.sqlStudentWrongBank(sk, startDate) : [];
+
+  return {
+    data: {
+      student: resolved,
+      date,
+      assessmentDays,
+      cacheBrief: sqlBrief,
+      wrongBank,
+      courses: studentRes.data.courses ?? [],
+      dailyRecord: drRes.data,
+      prestudy: psRes.data,
+      assessments: assessRes.data,
+      observedAt: new Date(nowMs).toISOString(),
+    },
+    cache: {
+      tier: 'tier2_live',
+      hit: false,
+      source: totalLmsCalls > 0 ? 'lms_live' : 'local_cache',
+      lmsCalls: totalLmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      watermark: date,
+    },
+  };
+}
+
+// ---- 13. report book & report official (JSON reads, R3) ----------------------------------------------
+
+export async function readBookReport(
+  rt: ReaderRuntime,
+  input: { studentKey: string; studentName?: string; courseKey: string; bookNo: string },
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  if (!KEY_DIGITS.test(input.studentKey) || !KEY_DIGITS.test(input.courseKey) || !KEY_DIGITS.test(input.bookNo)) {
+    refuse('invalid_input', 'report_keys_invalid', ['studentKey', 'courseKey', 'bookNo'], 'Pass numeric student, course-key, and book-no.');
+  }
+  if (rt.cacheOnly) {
+    refuse('invalid_input', 'cache_miss', ['report_book'], 'Book report requires live LMS read.');
+  }
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, (client) =>
+    client.readCourseBookReport({
+      teacherLabel: rt.principal.teacherLabel,
+      studentKey: input.studentKey,
+      studentName: input.studentName ?? input.studentKey,
+      courseKey: input.courseKey,
+      bookNo: input.bookNo,
+    }),
+  );
+  return {
+    data: {
+      summary: compactBookReportSummary(value as unknown as Record<string, unknown>),
+      raw: redactSensitive(value),
+    },
+    cache: {
+      tier: 'tier2_live',
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+    },
+  };
+}
+
+export async function readOfficialReport(
+  rt: ReaderRuntime,
+  input: { view: string; params: Record<string, string> },
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  if (!input.view.trim()) {
+    refuse('invalid_input', 'report_view_required', ['view'], 'Pass --view <report_view_name>.');
+  }
+  if (rt.cacheOnly) {
+    refuse('invalid_input', 'cache_miss', ['report_official'], 'Official report requires live LMS read.');
+  }
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, (client) =>
+    client.readReportView(input.view, input.params),
+  );
+  return {
+    data: {
+      view: input.view,
+      report: redactSensitive(value),
+    },
+    cache: {
+      tier: 'tier2_live',
+      hit: false,
+      source: 'lms_live',
+      lmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+    },
+  };
+}
+
+// ---- 14. sync (--tier 0|1|2|all) ---------------------------------------------------------------------
+
+export interface SyncInput {
+  tiers: Array<0 | 1 | 2>;
+  studentKey?: string;
+  since?: string;
+  date?: string;
+  schoolLevel?: TextbookSchoolLevel;
+  cl1?: number;
+  cl2?: number;
+  cl3?: number;
+  patNo?: string;
+}
+
+export async function runSync(
+  rt: ReaderRuntime,
+  input: SyncInput,
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  if (rt.cacheOnly) {
+    refuse('invalid_input', 'cache_only_sync_conflict', ['sync'], 'Cannot run edu-ops sync with --cache-only.');
+  }
+  let totalLmsCalls = 0;
+  const synced: string[] = [];
+
+  if (input.tiers.includes(0)) {
+    const cat = await readCatalog(rt, { schoolLevel: input.schoolLevel ?? 'middle' });
+    totalLmsCalls += cat.cache.lmsCalls;
+    synced.push(`tier0:catalog:${input.schoolLevel ?? 'middle'}`);
+    if (input.cl1 !== undefined) {
+      const ibDeps = {
+        cache: rt.cache,
+        withLmsClient: <T>(fn: (c: AcademyHttpClient) => Promise<T>) => withReadOnlyLmsClient(rt, fn),
+        fresh: rt.fresh,
+        cacheOnly: false,
+      };
+      const cats = await readItemBankCategories(ibDeps, {
+        cl1: input.cl1,
+        cl2: input.cl2,
+        cl3: input.cl3,
+      });
+      totalLmsCalls += cats.cache.lmsCalls;
+      synced.push(`tier0:item_bank_categories:${input.cl1}`);
+      if (input.cl2 && input.cl3 && input.patNo) {
+        const list = await readItemBankList(ibDeps, {
+          cl1: input.cl1,
+          cl2: input.cl2,
+          cl3: input.cl3,
+          patNo: input.patNo,
+        });
+        totalLmsCalls += list.cache.lmsCalls;
+        synced.push(`tier0:item_bank_list:${input.patNo}`);
+      }
+    }
+  }
+
+  if (input.tiers.includes(1) && input.studentKey) {
+    const assess = await readAssessments(rt, {
+      studentKey: input.studentKey,
+      startDate: input.since,
+      endDate: input.date,
+    });
+    totalLmsCalls += assess.cache.lmsCalls;
+    synced.push(`tier1:assessment_result:${input.studentKey}`);
+
+    const alim = await readAlimtalkList(rt, {
+      studentKey: input.studentKey,
+      startDate: input.since,
+      endDate: input.date,
+    });
+    totalLmsCalls += alim.cache.lmsCalls;
+    synced.push(`tier1:alimtalk_dispatch:${input.studentKey}`);
+  }
+
+  if (input.tiers.includes(2)) {
+    if (input.studentKey) {
+      const ps = await readPrestudy({ ...rt, fresh: true }, { studentKey: input.studentKey });
+      totalLmsCalls += ps.cache.lmsCalls;
+      synced.push(`tier2:prestudy_snapshot:${input.studentKey}`);
+    }
+    const att = await readAttendance({ ...rt, fresh: true }, { date: input.date });
+    totalLmsCalls += att.cache.lmsCalls;
+    synced.push('tier2:attendance_snapshot');
+  }
+
+  const watermarks = rt.cache.sqlCacheTierHealth();
+  return {
+    data: {
+      tiers: input.tiers,
+      synced,
+      watermarks,
+      totalWatermarks: watermarks.length,
+    },
+    cache: {
+      tier: 'tier1_watermark',
+      hit: false,
+      source: totalLmsCalls > 0 ? 'hybrid_incremental' : 'local_cache',
+      lmsCalls: totalLmsCalls,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+    },
+  };
+}

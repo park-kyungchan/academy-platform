@@ -1,0 +1,17 @@
+{
+  "name": "@palantirkc/edu-ops",
+  "version": "4.0.0-wave1",
+  "private": true,
+  "type": "module",
+  "description": "CLI-agnostic Academy operations core and 3-Tier academy_read@3 incremental cache",
+  "bin": {
+    "edu-ops": "./bin/edu-ops"
+  },
+  "scripts": {
+    "test": "bun test tests",
+    "check": "tsc --noEmit"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  }
+}

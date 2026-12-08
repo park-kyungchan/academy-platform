@@ -1,0 +1,67 @@
+import type { CliResult, OutputFormat } from './types.ts';
+
+function cellString(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value.replace(/[\r\n|]+/g, ' ').slice(0, 120);
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return JSON.stringify(value).replace(/[\r\n|]+/g, ' ').slice(0, 120);
+}
+
+function renderMarkdownTable(rows: readonly Record<string, unknown>[]): string {
+  if (rows.length === 0) return '(no rows)\n';
+  const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))].slice(0, 10);
+  if (cols.length === 0) return '(empty)\n';
+  const header = `| ${cols.join(' | ')} |`;
+  const sep = `| ${cols.map(() => '---').join(' | ')} |`;
+  const body = rows.map((r) => `| ${cols.map((c) => cellString(r[c])).join(' | ')} |`);
+  return [header, sep, ...body].join('\n') + '\n';
+}
+
+function findPrimaryRows(data: Record<string, unknown>): Record<string, unknown>[] | null {
+  const candidates = [
+    'items',
+    'questions',
+    'categories',
+    'types',
+    'labels',
+    'students',
+    'results',
+    'rows',
+    'records',
+    'entries',
+    'sections',
+    'examList',
+    'answers',
+    'watermarks',
+    'studentPrestudy',
+  ];
+  for (const key of candidates) {
+    const val = data[key];
+    if (Array.isArray(val) && val.every((x) => x !== null && typeof x === 'object' && !Array.isArray(x))) {
+      return val as Record<string, unknown>[];
+    }
+  }
+  return null;
+}
+
+export function formatCliOutput(result: CliResult, format: OutputFormat): string {
+  if (format === 'json' || !result.ok) {
+    return JSON.stringify(result, null, 2) + '\n';
+  }
+  const lines: string[] = [];
+  const cacheTag = result.cache
+    ? ` [tier=${result.cache.tier} source=${result.cache.source} lmsCalls=${result.cache.lmsCalls} ${result.cache.latencyMs}ms]`
+    : '';
+  lines.push(`# edu-ops ${result.command}${cacheTag}\n`);
+  const rows = findPrimaryRows(result.data);
+  if (rows) {
+    lines.push(renderMarkdownTable(rows));
+  } else {
+    const kvRows = Object.entries(result.data).map(([key, value]) => ({
+      field: key,
+      value: cellString(value),
+    }));
+    lines.push(renderMarkdownTable(kvRows));
+  }
+  return lines.join('\n');
+}
