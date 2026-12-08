@@ -1,7 +1,7 @@
 {
   "format": "ontology-schema/v1",
   "domain": "academy",
-  "version": 1,
+  "version": 2,
   "namespace": {
     "instance": "academy://owner",
     "account": "teacher"
@@ -37,6 +37,50 @@
     "iso_date": {
       "base": "string",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "key_digits": {
+      "base": "string",
+      "pattern": "^[0-9]{1,32}$"
+    },
+    "dispatch_state": {
+      "base": "string",
+      "enum": [
+        "dispatch_outcome_unknown",
+        "reconciliation_required",
+        "sent_confirmed",
+        "scheduled_confirmed",
+        "cancelled_confirmed",
+        "reconciled_sent",
+        "reconciled_not_sent",
+        "reconciled_conflict"
+      ]
+    },
+    "exam_family": {
+      "base": "string",
+      "enum": [
+        "fa",
+        "da"
+      ]
+    },
+    "exam_phase": {
+      "base": "string",
+      "enum": [
+        "save_ab",
+        "assign_c"
+      ]
+    },
+    "exam_attempt_state": {
+      "base": "string",
+      "enum": [
+        "allocating_or_staging",
+        "saved_unassigned",
+        "assigned_confirmed",
+        "dispatch_outcome_unknown",
+        "reconciled_saved_unassigned",
+        "reconciled_assigned",
+        "reconciled_absent",
+        "reconciled_conflict"
+      ]
     }
   },
   "sources": {},
@@ -189,6 +233,190 @@
           "description": "The original execution key is stored for enumeration, never matched."
         }
       }
+    },
+    "alimtalk_dispatch_attempt": {
+      "description": "A StudyReport and Parent KakaoTalk/Alimtalk dispatch attempt; stores numeric keys, state, and payload digests only, never student names or message text.",
+      "owner": "ontology",
+      "primary_key": {
+        "from": "/native_key"
+      },
+      "title": "report_date",
+      "properties": {
+        "student": {
+          "type": {
+            "ref": "student"
+          },
+          "required": true,
+          "description": "Student group owning this dispatch attempt."
+        },
+        "open_in": {
+          "type": {
+            "ref": "student"
+          },
+          "required": false,
+          "description": "Present exactly while this dispatch attempt fences duplicate sends for the same student, report date, and report_seq."
+        },
+        "student_id": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "max_bytes": 32
+        },
+        "report_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": true,
+          "max_bytes": 10
+        },
+        "report_seq": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "max_bytes": 32
+        },
+        "reserve_datetime": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "description": "Optional scheduled dispatch time yyyy-MM-dd HH:mm; absent for immediate send."
+        },
+        "sent_alim_key": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "description": "Server-assigned Alimtalk key returned after send or reconciliation."
+        },
+        "state": {
+          "type": {
+            "value_type": "dispatch_state"
+          },
+          "required": true
+        },
+        "begun_at": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 40
+        },
+        "request_ref": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 1024
+        },
+        "payload_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": true,
+          "max_bytes": 64
+        },
+        "outcome_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": false,
+          "max_bytes": 64
+        },
+        "reconciliation_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": false,
+          "max_bytes": 64
+        },
+        "execution_key": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 8192
+        }
+      }
+    },
+    "exam_paper_attempt": {
+      "description": "Decoupled monthly/unit exam creation (save_ab) and student assignment (assign_c) write ledger; keys and digests only, never student names.",
+      "owner": "ontology",
+      "primary_key": {
+        "from": "/native_key"
+      },
+      "title": "phase",
+      "properties": {
+        "family": {
+          "type": {
+            "value_type": "exam_family"
+          },
+          "required": true
+        },
+        "test_gubun": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "max_bytes": 32,
+          "description": "Numeric LMS testgubun id such as 1161 (monthly exam) or 1260 (advanced monthly exam)."
+        },
+        "phase": {
+          "type": {
+            "value_type": "exam_phase"
+          },
+          "required": true
+        },
+        "test_no": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "description": "LMS-allocated paper testno returned by TestPageRegServlet?p_process=Auto."
+        },
+        "state": {
+          "type": {
+            "value_type": "exam_attempt_state"
+          },
+          "required": true
+        },
+        "begun_at": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 40
+        },
+        "request_ref": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 1024
+        },
+        "items_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": true,
+          "max_bytes": 64
+        },
+        "targets_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": false,
+          "max_bytes": 64
+        },
+        "outcome_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": false,
+          "max_bytes": 64
+        },
+        "reconciliation_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": false,
+          "max_bytes": 64
+        },
+        "execution_key": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 8192
+        }
+      }
     }
   },
   "link_types": {
@@ -210,6 +438,26 @@
       "names": {
         "forward": "attempt_open_in",
         "reverse": "open_attempts"
+      }
+    },
+    "dispatch_student": {
+      "from": "alimtalk_dispatch_attempt",
+      "via": "student",
+      "to": "student",
+      "cardinality": "many_to_one",
+      "names": {
+        "forward": "dispatch_student",
+        "reverse": "dispatches"
+      }
+    },
+    "dispatch_open_in": {
+      "from": "alimtalk_dispatch_attempt",
+      "via": "open_in",
+      "to": "student",
+      "cardinality": "many_to_one",
+      "names": {
+        "forward": "dispatch_open_in",
+        "reverse": "open_dispatches"
       }
     }
   },
@@ -632,27 +880,485 @@
           }
         }
       ]
+    },
+    "begin_alimtalk_dispatch": {
+      "description": "Record and fence a parent KakaoTalk/Alimtalk dispatch attempt before sendMultiStudyReport is sent.",
+      "parameters": {
+        "attempt": {
+          "type": {
+            "ref": "alimtalk_dispatch_attempt"
+          },
+          "required": true
+        },
+        "student": {
+          "type": {
+            "ref": "student"
+          },
+          "required": true
+        },
+        "student_id": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "max_bytes": 32
+        },
+        "report_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": true,
+          "max_bytes": 10
+        },
+        "report_seq": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "max_bytes": 32
+        },
+        "reserve_datetime": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32
+        },
+        "request_ref": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 1024
+        },
+        "payload_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": true,
+          "max_bytes": 64
+        },
+        "execution_key": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 8192
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "scope_missing",
+          "message": "Apply register_student for this student first.",
+          "all": [
+            {
+              "exists": "$student"
+            }
+          ]
+        },
+        {
+          "code": "dispatch_attempt_exists",
+          "message": "This dispatch execution key already has an attempt.",
+          "none": [
+            {
+              "exists": "$attempt"
+            }
+          ]
+        },
+        {
+          "code": "dispatch_fenced",
+          "message": "An Alimtalk dispatch attempt for this student, report date, and report_seq is already open.",
+          "none": [
+            {
+              "linked": {
+                "from": "$student",
+                "link": "open_dispatches",
+                "where": {
+                  "all": [
+                    {
+                      "eq": [
+                        "report_date",
+                        "$report_date"
+                      ]
+                    },
+                    {
+                      "eq": [
+                        "report_seq",
+                        "$report_seq"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "create_or_modify_object": "alimtalk_dispatch_attempt",
+          "set": {
+            "student": "$student",
+            "open_in": "$student",
+            "student_id": "$student_id",
+            "report_date": "$report_date",
+            "report_seq": "$report_seq",
+            "reserve_datetime": "$reserve_datetime",
+            "state": "dispatch_outcome_unknown",
+            "begun_at": "$now",
+            "request_ref": "$request_ref",
+            "payload_sha256": "$payload_sha256",
+            "execution_key": "$execution_key"
+          }
+        }
+      ]
+    },
+    "settle_alimtalk_dispatch": {
+      "description": "Settle an open Alimtalk dispatch attempt after verified send, schedule, or cancel readback.",
+      "parameters": {
+        "attempt": {
+          "type": {
+            "ref": "alimtalk_dispatch_attempt"
+          },
+          "required": true
+        },
+        "state": {
+          "type": {
+            "value_type": "dispatch_state"
+          },
+          "required": true
+        },
+        "sent_alim_key": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32
+        },
+        "outcome_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": true,
+          "max_bytes": 64
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "dispatch_not_open",
+          "message": "The dispatch attempt is missing or closed.",
+          "all": [
+            {
+              "present": "$attempt.open_in"
+            }
+          ]
+        },
+        {
+          "code": "state_not_confirmed",
+          "message": "Settle requires sent_confirmed, scheduled_confirmed, or cancelled_confirmed.",
+          "any": [
+            {
+              "eq": [
+                "$state",
+                "sent_confirmed"
+              ]
+            },
+            {
+              "eq": [
+                "$state",
+                "scheduled_confirmed"
+              ]
+            },
+            {
+              "eq": [
+                "$state",
+                "cancelled_confirmed"
+              ]
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "modify_object": "alimtalk_dispatch_attempt",
+          "set": {
+            "state": "$state",
+            "sent_alim_key": "$sent_alim_key",
+            "outcome_sha256": "$outcome_sha256"
+          }
+        },
+        {
+          "clear_reference": {
+            "object_type": "alimtalk_dispatch_attempt",
+            "property": "open_in"
+          }
+        }
+      ]
+    },
+    "reconcile_alimtalk_dispatch": {
+      "description": "Close an open Alimtalk dispatch attempt after live AlimtalkList reconciliation.",
+      "parameters": {
+        "attempt": {
+          "type": {
+            "ref": "alimtalk_dispatch_attempt"
+          },
+          "required": true
+        },
+        "state": {
+          "type": {
+            "value_type": "dispatch_state"
+          },
+          "required": true
+        },
+        "sent_alim_key": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32
+        },
+        "reconciliation_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": true,
+          "max_bytes": 64
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "dispatch_not_open",
+          "message": "The dispatch attempt is missing or closed.",
+          "all": [
+            {
+              "present": "$attempt.open_in"
+            }
+          ]
+        },
+        {
+          "code": "state_not_reconciled",
+          "message": "Reconciliation requires reconciled_sent, reconciled_not_sent, or reconciled_conflict.",
+          "any": [
+            {
+              "eq": [
+                "$state",
+                "reconciled_sent"
+              ]
+            },
+            {
+              "eq": [
+                "$state",
+                "reconciled_not_sent"
+              ]
+            },
+            {
+              "eq": [
+                "$state",
+                "reconciled_conflict"
+              ]
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "modify_object": "alimtalk_dispatch_attempt",
+          "set": {
+            "state": "$state",
+            "sent_alim_key": "$sent_alim_key",
+            "reconciliation_sha256": "$reconciliation_sha256"
+          }
+        },
+        {
+          "clear_reference": {
+            "object_type": "alimtalk_dispatch_attempt",
+            "property": "open_in"
+          }
+        }
+      ]
+    },
+    "begin_exam_attempt": {
+      "description": "Record a decoupled exam paper save (save_ab) or assignment (assign_c) attempt before LMS writes.",
+      "parameters": {
+        "attempt": {
+          "type": {
+            "ref": "exam_paper_attempt"
+          },
+          "required": true
+        },
+        "family": {
+          "type": {
+            "value_type": "exam_family"
+          },
+          "required": true
+        },
+        "test_gubun": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "max_bytes": 32
+        },
+        "phase": {
+          "type": {
+            "value_type": "exam_phase"
+          },
+          "required": true
+        },
+        "test_no": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32
+        },
+        "request_ref": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 1024
+        },
+        "items_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": true,
+          "max_bytes": 64
+        },
+        "targets_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": false,
+          "max_bytes": 64
+        },
+        "execution_key": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 8192
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "exam_attempt_exists",
+          "message": "This exam execution key already has an attempt.",
+          "none": [
+            {
+              "exists": "$attempt"
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "create_or_modify_object": "exam_paper_attempt",
+          "set": {
+            "family": "$family",
+            "test_gubun": "$test_gubun",
+            "phase": "$phase",
+            "test_no": "$test_no",
+            "state": "allocating_or_staging",
+            "begun_at": "$now",
+            "request_ref": "$request_ref",
+            "items_sha256": "$items_sha256",
+            "targets_sha256": "$targets_sha256",
+            "execution_key": "$execution_key"
+          }
+        }
+      ]
+    },
+    "settle_exam_attempt": {
+      "description": "Update an exam paper attempt with its allocated test_no, outcome/reconciliation digest, and settled state.",
+      "parameters": {
+        "attempt": {
+          "type": {
+            "ref": "exam_paper_attempt"
+          },
+          "required": true
+        },
+        "state": {
+          "type": {
+            "value_type": "exam_attempt_state"
+          },
+          "required": true
+        },
+        "test_no": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32
+        },
+        "outcome_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": false,
+          "max_bytes": 64
+        },
+        "reconciliation_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": false,
+          "max_bytes": 64
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "exam_attempt_missing",
+          "message": "The exam paper attempt does not exist.",
+          "all": [
+            {
+              "exists": "$attempt"
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "modify_object": "exam_paper_attempt",
+          "set": {
+            "state": "$state",
+            "test_no": "$test_no",
+            "outcome_sha256": "$outcome_sha256",
+            "reconciliation_sha256": "$reconciliation_sha256"
+          }
+        }
+      ]
     }
   },
-  "functions": {},
+  "functions": {
+    "sql_pending_writes_summary": {
+      "kind": "sql",
+      "description": "Return counts of unresolved DailyRecord saves, pending Alimtalk dispatches, and open exam paper attempts.",
+      "parameters": {},
+      "returns": {
+        "struct": {
+          "pending_dailyrecord_saves": "integer",
+          "pending_alimtalk_dispatches": "integer",
+          "open_exam_attempts": "integer"
+        }
+      },
+      "sql": "SELECT (SELECT count(*) FROM object_save_attempt WHERE state IN ('dispatch_outcome_unknown', 'reconciliation_required')) AS pending_dailyrecord_saves, (SELECT count(*) FROM object_alimtalk_dispatch_attempt WHERE state IN ('dispatch_outcome_unknown', 'reconciliation_required')) AS pending_alimtalk_dispatches, (SELECT count(*) FROM object_exam_paper_attempt WHERE state IN ('allocating_or_staging', 'saved_unassigned', 'dispatch_outcome_unknown')) AS open_exam_attempts",
+      "answer_bytes": 4096
+    }
+  },
   "grants": [
     {
       "principal": "agent",
       "scope": {},
       "read": [
-        "student",
-        "save_attempt"
+        "alimtalk_dispatch_attempt",
+        "exam_paper_attempt",
+        "save_attempt",
+        "student"
       ],
       "derive": [
-        "student",
-        "save_attempt"
+        "alimtalk_dispatch_attempt",
+        "exam_paper_attempt",
+        "save_attempt",
+        "student"
       ],
       "actions": [
+        "begin_alimtalk_dispatch",
         "begin_attempt",
-        "register_student",
+        "begin_exam_attempt",
+        "reconcile_alimtalk_dispatch",
         "record_outcome",
         "record_reconciliation",
+        "register_student",
+        "settle_alimtalk_dispatch",
+        "settle_exam_attempt",
         "settle_outcome"
+      ],
+      "functions": [
+        "sql_pending_writes_summary"
       ]
     }
   ],
@@ -695,6 +1401,93 @@
         {
           "header": "Field",
           "property": "field"
+        },
+        {
+          "header": "State",
+          "property": "state"
+        },
+        {
+          "header": "Begun",
+          "property": "begun_at"
+        }
+      ]
+    },
+    "pending_alimtalk_dispatches": {
+      "object_type": "alimtalk_dispatch_attempt",
+      "args": [],
+      "filter": {
+        "in": [
+          "state",
+          [
+            "dispatch_outcome_unknown",
+            "reconciliation_required"
+          ]
+        ]
+      },
+      "order": [
+        {
+          "property": "begun_at",
+          "direction": "asc"
+        }
+      ],
+      "columns": [
+        {
+          "header": "Student",
+          "property": "student_id"
+        },
+        {
+          "header": "Report date",
+          "property": "report_date"
+        },
+        {
+          "header": "Report seq",
+          "property": "report_seq"
+        },
+        {
+          "header": "State",
+          "property": "state"
+        },
+        {
+          "header": "Begun",
+          "property": "begun_at"
+        }
+      ]
+    },
+    "open_exam_attempts": {
+      "object_type": "exam_paper_attempt",
+      "args": [],
+      "filter": {
+        "in": [
+          "state",
+          [
+            "allocating_or_staging",
+            "saved_unassigned",
+            "dispatch_outcome_unknown"
+          ]
+        ]
+      },
+      "order": [
+        {
+          "property": "begun_at",
+          "direction": "asc"
+        }
+      ],
+      "columns": [
+        {
+          "header": "Family",
+          "property": "family"
+        },
+        {
+          "header": "Test gubun",
+          "property": "test_gubun"
+        },
+        {
+          "header": "Phase",
+          "property": "phase"
+        },
+        {
+          "header": "Test no",
+          "property": "test_no"
         },
         {
           "header": "State",

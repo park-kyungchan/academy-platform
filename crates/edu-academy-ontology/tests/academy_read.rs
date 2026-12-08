@@ -290,22 +290,22 @@ const EXPECTED: &[(&str, &str, &str)] = &[
     (
         "registered_books",
         "77001",
-        "<!-- ont:render registered_books student_id=77001 schema=academy_read@2 -->\n| Binding ordinal | Book number | Book label | Hint | Observed at |\n| --- | --- | --- | --- | --- |\n| 1 | 2517 | Gauss fraction book | Fictional section 01 | 1970-01-01T00:16:40Z |\n| 2 | 812 | Euler sets book | (missing) | 1970-01-01T00:16:40Z |\n<!-- /ont:render -->",
+        "<!-- ont:render registered_books student_id=77001 schema=academy_read@3 -->\n| Binding ordinal | Book number | Book label | Hint | Observed at |\n| --- | --- | --- | --- | --- |\n| 1 | 2517 | Gauss fraction book | Fictional section 01 | 1970-01-01T00:16:40Z |\n| 2 | 812 | Euler sets book | (missing) | 1970-01-01T00:16:40Z |\n<!-- /ont:render -->",
     ),
     (
         "section_results",
         "77001",
-        "<!-- ont:render section_results student_id=77001 schema=academy_read@2 -->\n| Book number | Book label | Index ordinal | Title | Date literal | Date precision | Correct count | Item count | Wrong ordinals | Observed at |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 812 | Euler sets book | 1 | Invented set 01 | 11-05 | month_day | 3 | 3 |  | 1970-01-01T00:16:40Z |\n| 812 | Euler sets book | 2 | Invented set 02 | 11-06 | month_day | 2 | 4 | 1, 3 | 1970-01-01T00:16:40Z |\n| 812 | Euler sets book | 3 | Invented set 03 | 11-07 | month_day | 4 | 4 |  | 1970-01-01T00:16:40Z |\n| 2517 | Gauss fraction book | 1 | Fictional section 01 | 11-03 | month_day | 1 | 2 | 2 | 1970-01-01T00:16:40Z |\n| 2517 | Gauss fraction book | 2 | Fictional section 02 | 11-04 | month_day | (missing) | (missing) | (missing) | 1970-01-01T00:16:40Z |\n<!-- /ont:render -->",
+        "<!-- ont:render section_results student_id=77001 schema=academy_read@3 -->\n| Book number | Book label | Index ordinal | Title | Date literal | Date precision | Correct count | Item count | Wrong ordinals | Observed at |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 812 | Euler sets book | 1 | Invented set 01 | 11-05 | month_day | 3 | 3 |  | 1970-01-01T00:16:40Z |\n| 812 | Euler sets book | 2 | Invented set 02 | 11-06 | month_day | 2 | 4 | 1, 3 | 1970-01-01T00:16:40Z |\n| 812 | Euler sets book | 3 | Invented set 03 | 11-07 | month_day | 4 | 4 |  | 1970-01-01T00:16:40Z |\n| 2517 | Gauss fraction book | 1 | Fictional section 01 | 11-03 | month_day | 1 | 2 | 2 | 1970-01-01T00:16:40Z |\n| 2517 | Gauss fraction book | 2 | Fictional section 02 | 11-04 | month_day | (missing) | (missing) | (missing) | 1970-01-01T00:16:40Z |\n<!-- /ont:render -->",
     ),
     (
         "registered_books",
         "77002",
-        "<!-- ont:render registered_books student_id=77002 schema=academy_read@2 -->\n| Binding ordinal | Book number | Book label | Hint | Observed at |\n| --- | --- | --- | --- | --- |\n| 1 | 300 | Invented logic book | Invented chapter | 1970-01-01T00:16:40Z |\n<!-- /ont:render -->",
+        "<!-- ont:render registered_books student_id=77002 schema=academy_read@3 -->\n| Binding ordinal | Book number | Book label | Hint | Observed at |\n| --- | --- | --- | --- | --- |\n| 1 | 300 | Invented logic book | Invented chapter | 1970-01-01T00:16:40Z |\n<!-- /ont:render -->",
     ),
     (
         "section_results",
         "77002",
-        "<!-- ont:render section_results student_id=77002 schema=academy_read@2 -->\n| Book number | Book label | Index ordinal | Title | Date literal | Date precision | Correct count | Item count | Wrong ordinals | Observed at |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n<!-- /ont:render -->",
+        "<!-- ont:render section_results student_id=77002 schema=academy_read@3 -->\n| Book number | Book label | Index ordinal | Title | Date literal | Date precision | Correct count | Item count | Wrong ordinals | Observed at |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n<!-- /ont:render -->",
     ),
 ];
 
@@ -622,7 +622,7 @@ fn b1_the_four_views_of_the_lesson_record() {
     assert_eq!(
         day,
         format!(
-            "<!-- ont:render daily_records lesson_date=2031-03-03 schema=academy_read@2 -->\n{DAY_HEAD}\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n{DAY_ADA}\n{DAY_UNSAVED}\n<!-- /ont:render -->"
+            "<!-- ont:render daily_records lesson_date=2031-03-03 schema=academy_read@3 -->\n{DAY_HEAD}\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n{DAY_ADA}\n{DAY_UNSAVED}\n<!-- /ont:render -->"
         )
     );
     assert_eq!(rows, 2);

@@ -1,7 +1,7 @@
 {
   "format": "ontology-schema/v1",
   "domain": "academy_read",
-  "version": 2,
+  "version": 3,
   "namespace": {
     "instance": "academy://read",
     "account": "teacher"
@@ -15,6 +15,22 @@
     "key_digits": {
       "base": "string",
       "pattern": "^[0-9]{1,32}$"
+    },
+    "cache_tier": {
+      "base": "string",
+      "enum": [
+        "tier0_immutable",
+        "tier1_watermark",
+        "tier2_live"
+      ]
+    },
+    "iso_timestamp": {
+      "base": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}(:[0-9]{2}Z?)?$"
+    },
+    "sha256": {
+      "base": "string",
+      "pattern": "^[a-f0-9]{64}$"
     }
   },
   "sources": {
@@ -49,6 +65,62 @@
       "type_member": "type",
       "complete_listing": true,
       "fresh_for_s": 129600
+    },
+    "textbook_unit_catalog": {
+      "kind": "records",
+      "glob": "/var/lib/academy-read/spool/textbook_unit_catalog/*.jsonl",
+      "time_member": "observed_at",
+      "type_member": "type",
+      "complete_listing": false,
+      "fresh_for_s": 31536000
+    },
+    "item_bank_entry": {
+      "kind": "records",
+      "glob": "/var/lib/academy-read/spool/item_bank_entry/*.jsonl",
+      "time_member": "observed_at",
+      "type_member": "type",
+      "complete_listing": false,
+      "fresh_for_s": 31536000
+    },
+    "assessment_result": {
+      "kind": "records",
+      "glob": "/var/lib/academy-read/spool/assessment_result/*.jsonl",
+      "time_member": "observed_at",
+      "type_member": "type",
+      "complete_listing": false,
+      "fresh_for_s": 2592000
+    },
+    "alimtalk_dispatch": {
+      "kind": "records",
+      "glob": "/var/lib/academy-read/spool/alimtalk_dispatch/*.jsonl",
+      "time_member": "observed_at",
+      "type_member": "type",
+      "complete_listing": false,
+      "fresh_for_s": 2592000
+    },
+    "cism_weekly_record": {
+      "kind": "records",
+      "glob": "/var/lib/academy-read/spool/cism_weekly_record/*.jsonl",
+      "time_member": "observed_at",
+      "type_member": "type",
+      "complete_listing": false,
+      "fresh_for_s": 2592000
+    },
+    "prestudy_snapshot": {
+      "kind": "records",
+      "glob": "/var/lib/academy-read/spool/prestudy_snapshot/*.jsonl",
+      "time_member": "observed_at",
+      "type_member": "type",
+      "complete_listing": false,
+      "fresh_for_s": 600
+    },
+    "attendance_snapshot": {
+      "kind": "records",
+      "glob": "/var/lib/academy-read/spool/attendance_snapshot/*.jsonl",
+      "time_member": "observed_at",
+      "type_member": "type",
+      "complete_listing": false,
+      "fresh_for_s": 600
     }
   },
   "object_types": {
@@ -414,6 +486,524 @@
           "type": "integer",
           "required": true,
           "from": "/cut_fields"
+        }
+      }
+    },
+    "textbook_unit_catalog": {
+      "description": "Tier 0 immutable textbook curriculum and section catalog entry cached locally from textbook-structure and CategoryList.",
+      "owner": {
+        "source": "textbook_unit_catalog"
+      },
+      "primary_key": {
+        "template": "{book_no}|{unit_code}"
+      },
+      "properties": {
+        "book_no": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/book_no"
+        },
+        "book_label": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 600,
+          "from": "/book_label"
+        },
+        "school_level": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 32,
+          "from": "/school_level"
+        },
+        "unit_code": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 128,
+          "from": "/unit_code"
+        },
+        "unit_title": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 600,
+          "from": "/unit_title"
+        },
+        "section_ordinal": {
+          "type": "integer",
+          "required": true,
+          "from": "/section_ordinal"
+        },
+        "section_kind": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 64,
+          "from": "/section_kind"
+        },
+        "cl1": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/cl1"
+        },
+        "cl2": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/cl2"
+        },
+        "cl3": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/cl3"
+        },
+        "cl4": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/cl4"
+        }
+      }
+    },
+    "item_bank_entry": {
+      "description": "Tier 0 immutable Academy item-bank problem metadata cached from GetExamList and GetLectureList for interactive monthly exam curation.",
+      "owner": {
+        "source": "item_bank_entry"
+      },
+      "primary_key": {
+        "template": "{exam_no}"
+      },
+      "properties": {
+        "exam_no": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/exam_no"
+        },
+        "cl1": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 32,
+          "from": "/cl1"
+        },
+        "cl2": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 32,
+          "from": "/cl2"
+        },
+        "cl3": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/cl3"
+        },
+        "cl4": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/cl4"
+        },
+        "type_code": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 64,
+          "from": "/type_code"
+        },
+        "type_name": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 300,
+          "from": "/type_name"
+        },
+        "difficulty": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/difficulty"
+        },
+        "lecture_key": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 64,
+          "from": "/lecture_key"
+        },
+        "card_url": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 1024,
+          "from": "/card_url"
+        },
+        "usage_count": {
+          "type": "integer",
+          "required": false,
+          "from": "/usage_count"
+        }
+      }
+    },
+    "assessment_result": {
+      "description": "Tier 1 watermark-synced historical assessment result across ass_no 1000, 1001, 1002, and 1005.",
+      "owner": {
+        "source": "assessment_result"
+      },
+      "primary_key": {
+        "template": "{student_id}|{ass_no}|{testing_no}"
+      },
+      "properties": {
+        "student_id": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/student_id"
+        },
+        "ass_no": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/ass_no"
+        },
+        "test_gubun": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/test_gubun"
+        },
+        "testing_no": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/testing_no"
+        },
+        "paper_no": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/paper_no"
+        },
+        "paper_title": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 600,
+          "from": "/paper_title"
+        },
+        "taken_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": true,
+          "from": "/taken_date"
+        },
+        "score": {
+          "type": "integer",
+          "required": false,
+          "from": "/score"
+        },
+        "correct_count": {
+          "type": "integer",
+          "required": false,
+          "from": "/correct_count"
+        },
+        "item_count": {
+          "type": "integer",
+          "required": false,
+          "from": "/item_count"
+        },
+        "wrong_ordinals": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 4096,
+          "from": "/wrong_ordinals"
+        },
+        "teacher_id": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/teacher_id"
+        }
+      }
+    },
+    "alimtalk_dispatch": {
+      "description": "Tier 1 watermark-synced parent KakaoTalk/Alimtalk dispatch record observed from AlimtalkList or send_studyreport_alimtalk.jsp; keys and status only, never message body.",
+      "owner": {
+        "source": "alimtalk_dispatch"
+      },
+      "primary_key": {
+        "template": "{alim_key}"
+      },
+      "properties": {
+        "alim_key": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/alim_key"
+        },
+        "student_id": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/student_id"
+        },
+        "report_seq": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/report_seq"
+        },
+        "report_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": true,
+          "from": "/report_date"
+        },
+        "is_reserve": {
+          "type": "boolean",
+          "required": true,
+          "from": "/is_reserve"
+        },
+        "sent_datetime": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/sent_datetime"
+        },
+        "status": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 64,
+          "from": "/status"
+        },
+        "template_kind": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 64,
+          "from": "/template_kind"
+        },
+        "teacher_id": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/teacher_id"
+        }
+      }
+    },
+    "cism_weekly_record": {
+      "description": "Tier 1 watermark-synced weekly CISM snapshot metadata by teacher, month, and week index.",
+      "owner": {
+        "source": "cism_weekly_record"
+      },
+      "primary_key": {
+        "template": "{teacher_id}|{month}|{week_index}"
+      },
+      "properties": {
+        "teacher_id": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/teacher_id"
+        },
+        "month": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 16,
+          "from": "/month"
+        },
+        "week_index": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 16,
+          "from": "/week_index"
+        },
+        "lesson_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "from": "/lesson_date"
+        },
+        "entry_count": {
+          "type": "integer",
+          "required": true,
+          "from": "/entry_count"
+        },
+        "summary_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": true,
+          "from": "/summary_sha256"
+        }
+      }
+    },
+    "prestudy_snapshot": {
+      "description": "Tier 2 short-TTL (10 minute) pre-study video and AI report snapshot per student.",
+      "owner": {
+        "source": "prestudy_snapshot"
+      },
+      "primary_key": {
+        "template": "{student_id}|{prestudy_key}"
+      },
+      "properties": {
+        "student_id": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/student_id"
+        },
+        "prestudy_key": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/prestudy_key"
+        },
+        "analysis_key": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/analysis_key"
+        },
+        "status": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 64,
+          "from": "/status"
+        },
+        "video_expired": {
+          "type": "boolean",
+          "required": true,
+          "from": "/video_expired"
+        },
+        "has_ai_report": {
+          "type": "boolean",
+          "required": true,
+          "from": "/has_ai_report"
+        },
+        "score": {
+          "type": "integer",
+          "required": false,
+          "from": "/score"
+        },
+        "lesson_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "from": "/lesson_date"
+        },
+        "teacher_id": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/teacher_id"
+        }
+      }
+    },
+    "attendance_snapshot": {
+      "description": "Tier 2 short-TTL (10 minute) attendance status snapshot per student and lesson date.",
+      "owner": {
+        "source": "attendance_snapshot"
+      },
+      "primary_key": {
+        "template": "{student_id}|{lesson_date}"
+      },
+      "properties": {
+        "student_id": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "from": "/student_id"
+        },
+        "lesson_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": true,
+          "from": "/lesson_date"
+        },
+        "attendance_code": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 32,
+          "from": "/attendance_code"
+        },
+        "attendance_label": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 64,
+          "from": "/attendance_label"
+        },
+        "group_label": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 200,
+          "from": "/group_label"
+        },
+        "teacher_id": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 32,
+          "from": "/teacher_id"
+        }
+      }
+    },
+    "cache_watermark": {
+      "description": "Ontology-owned incremental sync watermark per cache tier, entity kind, and scope key.",
+      "owner": "ontology",
+      "primary_key": {
+        "from": "/native_key"
+      },
+      "title": "entity_kind",
+      "properties": {
+        "tier": {
+          "type": {
+            "value_type": "cache_tier"
+          },
+          "required": true,
+          "max_bytes": 32
+        },
+        "entity_kind": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 64
+        },
+        "scope_key": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 128
+        },
+        "watermark_value": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 128
+        },
+        "last_synced_at": {
+          "type": {
+            "value_type": "iso_timestamp"
+          },
+          "required": true,
+          "max_bytes": 32
+        },
+        "record_count": {
+          "type": "integer",
+          "required": true
+        },
+        "source_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": false,
+          "max_bytes": 64
         }
       }
     }
@@ -826,23 +1416,519 @@
         }
       ],
       "description": "The coverage line of one captured date."
+    },
+    "student_assessments": {
+      "object_type": "assessment_result",
+      "args": [
+        "student_id",
+        "since"
+      ],
+      "filter": {
+        "all": [
+          {
+            "eq": [
+              "student_id",
+              "$student_id"
+            ]
+          },
+          {
+            "ge": [
+              "taken_date",
+              "$since"
+            ]
+          }
+        ]
+      },
+      "order": [
+        {
+          "property": "taken_date",
+          "direction": "desc"
+        },
+        {
+          "property": "testing_no",
+          "direction": "desc"
+        }
+      ],
+      "limit": 100,
+      "columns": [
+        {
+          "header": "Date",
+          "property": "taken_date"
+        },
+        {
+          "header": "Ass no",
+          "property": "ass_no"
+        },
+        {
+          "header": "Testing no",
+          "property": "testing_no"
+        },
+        {
+          "header": "Paper title",
+          "property": "paper_title"
+        },
+        {
+          "header": "Score",
+          "property": "score"
+        },
+        {
+          "header": "Correct",
+          "property": "correct_count"
+        },
+        {
+          "header": "Items",
+          "property": "item_count"
+        },
+        {
+          "header": "Wrong ordinals",
+          "property": "wrong_ordinals"
+        },
+        {
+          "header": "Observed at",
+          "property": "$observed_at"
+        }
+      ],
+      "description": "Cached historical assessment results for one student since a date, newest first."
+    },
+    "student_alimtalk_history": {
+      "object_type": "alimtalk_dispatch",
+      "args": [
+        "student_id",
+        "since"
+      ],
+      "filter": {
+        "all": [
+          {
+            "eq": [
+              "student_id",
+              "$student_id"
+            ]
+          },
+          {
+            "ge": [
+              "report_date",
+              "$since"
+            ]
+          }
+        ]
+      },
+      "order": [
+        {
+          "property": "report_date",
+          "direction": "desc"
+        },
+        {
+          "property": "alim_key",
+          "direction": "desc"
+        }
+      ],
+      "limit": 100,
+      "columns": [
+        {
+          "header": "Report date",
+          "property": "report_date"
+        },
+        {
+          "header": "Alim key",
+          "property": "alim_key"
+        },
+        {
+          "header": "Report seq",
+          "property": "report_seq"
+        },
+        {
+          "header": "Reserve",
+          "property": "is_reserve"
+        },
+        {
+          "header": "Sent datetime",
+          "property": "sent_datetime"
+        },
+        {
+          "header": "Status",
+          "property": "status"
+        },
+        {
+          "header": "Observed at",
+          "property": "$observed_at"
+        }
+      ],
+      "description": "Cached parent Alimtalk dispatch records for one student since a date, newest first."
+    },
+    "student_prestudy_live": {
+      "object_type": "prestudy_snapshot",
+      "args": [
+        "student_id"
+      ],
+      "filter": {
+        "eq": [
+          "student_id",
+          "$student_id"
+        ]
+      },
+      "order": [
+        {
+          "property": "prestudy_key",
+          "direction": "desc"
+        }
+      ],
+      "limit": 50,
+      "columns": [
+        {
+          "header": "Prestudy key",
+          "property": "prestudy_key"
+        },
+        {
+          "header": "Status",
+          "property": "status"
+        },
+        {
+          "header": "Expired",
+          "property": "video_expired"
+        },
+        {
+          "header": "AI report",
+          "property": "has_ai_report"
+        },
+        {
+          "header": "Score",
+          "property": "score"
+        },
+        {
+          "header": "Observed at",
+          "property": "$observed_at"
+        }
+      ],
+      "description": "Short-TTL Tier 2 pre-study snapshot rows for one student."
+    },
+    "item_bank_by_unit": {
+      "object_type": "item_bank_entry",
+      "args": [
+        "cl1",
+        "cl2"
+      ],
+      "filter": {
+        "all": [
+          {
+            "eq": [
+              "cl1",
+              "$cl1"
+            ]
+          },
+          {
+            "eq": [
+              "cl2",
+              "$cl2"
+            ]
+          }
+        ]
+      },
+      "order": [
+        {
+          "property": "exam_no",
+          "direction": "asc"
+        }
+      ],
+      "limit": 200,
+      "columns": [
+        {
+          "header": "Exam no",
+          "property": "exam_no"
+        },
+        {
+          "header": "CL3",
+          "property": "cl3"
+        },
+        {
+          "header": "Type",
+          "property": "type_name"
+        },
+        {
+          "header": "Difficulty",
+          "property": "difficulty"
+        },
+        {
+          "header": "Usage count",
+          "property": "usage_count"
+        }
+      ],
+      "description": "Tier 0 cached item-bank candidates filtered by curriculum cl1 and cl2."
+    },
+    "cache_watermarks": {
+      "object_type": "cache_watermark",
+      "args": [],
+      "order": [
+        {
+          "property": "tier",
+          "direction": "asc"
+        },
+        {
+          "property": "entity_kind",
+          "direction": "asc"
+        }
+      ],
+      "limit": 200,
+      "columns": [
+        {
+          "header": "Tier",
+          "property": "tier"
+        },
+        {
+          "header": "Entity kind",
+          "property": "entity_kind"
+        },
+        {
+          "header": "Scope key",
+          "property": "scope_key"
+        },
+        {
+          "header": "Watermark",
+          "property": "watermark_value"
+        },
+        {
+          "header": "Last synced",
+          "property": "last_synced_at"
+        },
+        {
+          "header": "Records",
+          "property": "record_count"
+        }
+      ],
+      "description": "Incremental cache sync watermarks across all three tiers."
     }
   },
   "link_types": {},
-  "action_types": {},
-  "functions": {},
+  "action_types": {
+    "record_cache_watermark": {
+      "description": "Record or advance an incremental cache watermark after a verified sync pass.",
+      "parameters": {
+        "watermark": {
+          "type": {
+            "ref": "cache_watermark"
+          },
+          "required": true,
+          "description": "Reference identifying the watermark object (<tier>|<entity_kind>|<scope_key>)."
+        },
+        "tier": {
+          "type": {
+            "value_type": "cache_tier"
+          },
+          "required": true
+        },
+        "entity_kind": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 64
+        },
+        "scope_key": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 128
+        },
+        "watermark_value": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 128
+        },
+        "last_synced_at": {
+          "type": {
+            "value_type": "iso_timestamp"
+          },
+          "required": true,
+          "max_bytes": 32
+        },
+        "record_count": {
+          "type": "integer",
+          "required": true
+        },
+        "source_sha256": {
+          "type": {
+            "value_type": "sha256"
+          },
+          "required": false,
+          "max_bytes": 64
+        }
+      },
+      "submission_criteria": [],
+      "rules": [
+        {
+          "create_or_modify_object": "cache_watermark",
+          "set": {
+            "tier": "$tier",
+            "entity_kind": "$entity_kind",
+            "scope_key": "$scope_key",
+            "watermark_value": "$watermark_value",
+            "last_synced_at": "$last_synced_at",
+            "record_count": "$record_count",
+            "source_sha256": "$source_sha256"
+          }
+        }
+      ]
+    }
+  },
+  "functions": {
+    "sql_student_cache_brief": {
+      "kind": "sql",
+      "description": "One-shot local 2ms brief counts and latest dates across cached academy_read tiers for one student_id.",
+      "parameters": {
+        "student_id": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "description": "Numeric Academy student id."
+        }
+      },
+      "returns": {
+        "struct": {
+          "student_id": "string",
+          "books_count": "integer",
+          "sections_count": "integer",
+          "lesson_records_count": "integer",
+          "latest_lesson_date": "string",
+          "assessments_count": "integer",
+          "latest_assessment_date": "string",
+          "alimtalk_count": "integer",
+          "latest_alimtalk_date": "string",
+          "prestudy_count": "integer"
+        }
+      },
+      "sql": "SELECT :student_id AS student_id, (SELECT count(*) FROM object_registered_book WHERE student_id = :student_id) AS books_count, (SELECT count(*) FROM object_section_attempt WHERE student_id = :student_id) AS sections_count, (SELECT count(*) FROM object_lesson_record WHERE student_id = :student_id) AS lesson_records_count, coalesce((SELECT max(lesson_date) FROM object_lesson_record WHERE student_id = :student_id), '') AS latest_lesson_date, (SELECT count(*) FROM object_assessment_result WHERE student_id = :student_id) AS assessments_count, coalesce((SELECT max(taken_date) FROM object_assessment_result WHERE student_id = :student_id), '') AS latest_assessment_date, (SELECT count(*) FROM object_alimtalk_dispatch WHERE student_id = :student_id) AS alimtalk_count, coalesce((SELECT max(report_date) FROM object_alimtalk_dispatch WHERE student_id = :student_id), '') AS latest_alimtalk_date, (SELECT count(*) FROM object_prestudy_snapshot WHERE student_id = :student_id) AS prestudy_count",
+      "answer_bytes": 16384
+    },
+    "sql_student_wrong_bank": {
+      "kind": "sql",
+      "description": "Recent wrong-item rows from cached assessments for one student since a date, ordered newest first, to seed monthly exam curation.",
+      "parameters": {
+        "student_id": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "description": "Numeric Academy student id."
+        },
+        "since": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "description": "Inclusive YYYY-MM-DD lower bound."
+        }
+      },
+      "returns": {
+        "array": {
+          "struct": {
+            "taken_date": "string",
+            "ass_no": "string",
+            "testing_no": "string",
+            "paper_no": "string",
+            "paper_title": "string",
+            "wrong_ordinals": "string"
+          }
+        }
+      },
+      "sql": "SELECT taken_date AS taken_date, ass_no AS ass_no, testing_no AS testing_no, coalesce(paper_no, '') AS paper_no, paper_title AS paper_title, wrong_ordinals AS wrong_ordinals FROM object_assessment_result WHERE student_id = :student_id AND coalesce(wrong_ordinals, '') != '' AND (:since IS NULL OR taken_date >= :since) ORDER BY taken_date DESC, testing_no DESC LIMIT 100",
+      "answer_bytes": 65536
+    },
+    "sql_alimtalk_dedup_check": {
+      "kind": "sql",
+      "description": "Local pre-flight Alimtalk dedup lookup for one student and report date before live send_studyreport_alimtalk.jsp verification.",
+      "parameters": {
+        "student_id": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "description": "Numeric Academy student id."
+        },
+        "report_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": true,
+          "description": "Report date YYYY-MM-DD."
+        },
+        "report_seq": {
+          "type": "string",
+          "required": false,
+          "description": "Optional StudyReport sequence id."
+        }
+      },
+      "returns": {
+        "array": {
+          "struct": {
+            "alim_key": "string",
+            "report_seq": "string",
+            "is_reserve": "boolean",
+            "sent_datetime": "string",
+            "status": "string"
+          }
+        }
+      },
+      "sql": "SELECT alim_key AS alim_key, coalesce(report_seq, '') AS report_seq, is_reserve AS is_reserve, coalesce(sent_datetime, '') AS sent_datetime, status AS status FROM object_alimtalk_dispatch WHERE student_id = :student_id AND report_date = :report_date AND (:report_seq IS NULL OR report_seq = :report_seq) ORDER BY alim_key DESC LIMIT 20",
+      "answer_bytes": 16384
+    },
+    "sql_cache_tier_health": {
+      "kind": "sql",
+      "description": "List all recorded cache sync watermarks across Tier 0, Tier 1, and Tier 2 for edu-ops status.",
+      "parameters": {},
+      "returns": {
+        "array": {
+          "struct": {
+            "tier": "string",
+            "entity_kind": "string",
+            "scope_key": "string",
+            "watermark_value": "string",
+            "last_synced_at": "string",
+            "record_count": "integer"
+          }
+        }
+      },
+      "sql": "SELECT tier AS tier, entity_kind AS entity_kind, scope_key AS scope_key, watermark_value AS watermark_value, last_synced_at AS last_synced_at, record_count AS record_count FROM object_cache_watermark ORDER BY tier ASC, entity_kind ASC, scope_key ASC LIMIT 200",
+      "answer_bytes": 32768
+    }
+  },
   "grants": [
     {
       "principal": "agent",
       "scope": {},
       "read": [
+        "alimtalk_dispatch",
+        "assessment_result",
+        "attendance_snapshot",
+        "cache_watermark",
+        "cism_weekly_record",
+        "item_bank_entry",
         "lesson_day",
         "lesson_record",
+        "prestudy_snapshot",
         "registered_book",
-        "section_attempt"
+        "section_attempt",
+        "textbook_unit_catalog"
       ],
-      "derive": [],
-      "actions": []
+      "derive": [
+        "alimtalk_dispatch",
+        "assessment_result",
+        "attendance_snapshot",
+        "cache_watermark",
+        "cism_weekly_record",
+        "item_bank_entry",
+        "lesson_day",
+        "lesson_record",
+        "prestudy_snapshot",
+        "registered_book",
+        "section_attempt",
+        "textbook_unit_catalog"
+      ],
+      "actions": [
+        "record_cache_watermark"
+      ],
+      "functions": [
+        "sql_alimtalk_dedup_check",
+        "sql_cache_tier_health",
+        "sql_student_cache_brief",
+        "sql_student_wrong_bank"
+      ]
     }
   ]
 }
