@@ -4,10 +4,35 @@ import {
   type AcademyPrincipal,
   type SourceTransport,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
+import type { ExpectedExamWireHashes } from '../../../../../apps/academy/dc-gang-a/src/lms/examPaperWrite.ts';
+import type {
+  AlimtalkLedgerFence,
+  DailyReportAlimtalkTransport,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/dailyReportAlimtalkProtocol.ts';
+import type {
+  MonthlyExamAssignLedgerFence,
+  MonthlyExamAssignTransport,
+  MonthlyExamSaveLedgerFence,
+  MonthlyExamSaveTransport,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/monthlyExamCuration.ts';
 import type { PaperPrintCase } from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead.ts';
 import type { TextbookSchoolLevel } from '../../../../../apps/academy/dc-gang-a/src/lms/textbookCatalogRead.ts';
+import {
+  runAlimtalkCancel,
+  runAlimtalkPlan,
+  runAlimtalkSend,
+  type AlimtalkCommandRuntime,
+} from './alimtalk.ts';
 import { AcademyReadCache, type OntIndexRunner } from './cache.ts';
+import {
+  runExamAssign,
+  runExamCurate,
+  runExamDraft,
+  runExamSave,
+  type ExamCommandRuntime,
+} from './exam.ts';
 import { formatCliOutput } from './format.ts';
+import { PDF_FLAG_SPEC, runPdfSubcommand, type PdfCliDeps } from './pdf.ts';
 import {
   readItemBankCategories,
   readItemBankLectures,
@@ -71,6 +96,14 @@ export interface CliRuntimeOverrides {
   tier2TtlMs?: number;
   ontRunner?: OntIndexRunner | null;
   env?: Record<string, string | undefined>;
+  alimtalkTransport?: DailyReportAlimtalkTransport;
+  alimtalkLedgerFence?: AlimtalkLedgerFence;
+  examSaveTransport?: MonthlyExamSaveTransport;
+  examAssignTransport?: MonthlyExamAssignTransport;
+  examSaveLedgerFence?: MonthlyExamSaveLedgerFence;
+  examAssignLedgerFence?: MonthlyExamAssignLedgerFence;
+  expectedExamWireHashes?: ExpectedExamWireHashes;
+  pdfDeps?: PdfCliDeps;
 }
 
 export interface CliOutput {
@@ -216,6 +249,23 @@ Direct-API Read Commands (strictly read-only, 0 writes):
   report book <student>                 Direct JSON course book report (block1..12)
   report official --view <v>            Direct JSON ReportViewServlet read
 
+Parent StudyReport & Alimtalk Dispatch Commands (single-gate --dry-run -> --approve):
+  alimtalk plan --date <d> --target <s> Dry-run plan + dedup check -> emits planSha256 (0 writes)
+  alimtalk send --plan <f> --approve <> SetDailyReportData (opt.) + sendMultiStudyReport (immediate/scheduled/batch)
+  alimtalk cancel --alim-key <k>        Cancel scheduled (reserved) Alimtalk via cancelAlimtalk (--dry-run | --approve)
+
+Interactive Monthly Exam Commands (fa testgubun=1161|1260, decoupled Save/Assign):
+  exam draft --test-name --test-gubun   Create local JSON blueprint with preview URLs & balance (0 writes)
+  exam curate --draft <f> [--ops <f>]   Deterministic add/remove/swap/reorder/set_points curation (0 writes)
+  exam save --draft <f> [--dry-run]     Decoupled Steps A+B ONLY -> returns paperNo (0 TestHangServlet calls)
+  exam assign --paper-no <n> [targets]  Decoupled Step C ONLY -> student-only iden=1 (0 TestPageRegServlet calls)
+
+2-Tier Exact Vendor .exe PDF Router Commands (local PC primary -> GCP Seoul Windows VM fallback):
+  pdf status [--check-gcp]              Probe Tier 1 local PC and optional Tier 2 GCP VM readiness
+  pdf report --report-type <t> --output Render StudyQReport.exe PDF (auto|pc|gcp, Haru PDF verified)
+  pdf paper --output <pdf>              Render StudyQPdfManager.exe / ETestMaker.exe PDF (auto|pc|gcp)
+  pdf vm-start | vm-stop                Explicitly start or stop Tier 2 GCP Seoul Windows VM
+
 Direct-DB Item Bank Commands (Tier 0 cached, 0 writes):
   item-bank categories [--cl1..--cl4]   CategoryList curriculum tree
   item-bank types --cl1 --cl2 --cl3     GetTypeTotal pattern counts (alias: item-bank totals)
@@ -282,18 +332,25 @@ export async function runCli(
       env.EDU_OPS_SESSION_CACHE ??
       DEFAULT_SESSION_CACHE_PATH;
 
-    // Validate command & parse command-specific flags strictly BEFORE opening cache or touching LMS.
-    const cache = new AcademyReadCache({
-      storeDir: preStoreDir,
-      spoolDir: overrides.spoolDir,
-      sqlitePath: overrides.sqlitePath,
-      now: overrides.now,
-      tier2TtlMs: overrides.tier2TtlMs,
-      ontRunner: overrides.ontRunner ?? null,
-    });
+    // Lazily open SQLite academy_read@3 cache ONLY for commands that actually read/write the cache.
+    // Commands like `pdf`, `exam draft|curate`, or fail-closed argument errors stay completely decoupled from SQLite.
+    const cacheHolder: { instance: AcademyReadCache | null } = { instance: null };
+    const getCache = (): AcademyReadCache => {
+      if (!cacheHolder.instance) {
+        cacheHolder.instance = new AcademyReadCache({
+          storeDir: preStoreDir,
+          spoolDir: overrides.spoolDir,
+          sqlitePath: overrides.sqlitePath,
+          now: overrides.now,
+          tier2TtlMs: overrides.tier2TtlMs,
+          ontRunner: overrides.ontRunner ?? null,
+        });
+      }
+      return cacheHolder.instance;
+    };
 
     try {
-      const buildRuntime = (flags: ParsedArgs['flags']): ReaderRuntime => {
+      const resolvePrincipalAndCredential = () => {
         const principal = overrides.principal ?? loadPrincipalFromEnv(env);
         const credentialProvider =
           overrides.credential ??
@@ -310,6 +367,14 @@ export async function runCli(
             }
             return cred;
           });
+        return {
+          principal: principal ?? { teacherKey: '0', teacherLabel: 'unconfigured', collegeKey: '0' },
+          credential: credentialProvider,
+        };
+      };
+
+      const buildRuntime = (flags: ParsedArgs['flags']): ReaderRuntime => {
+        const { principal, credential } = resolvePrincipalAndCredential();
         const noSessionCache = boolFlag(flags, 'no-session-cache');
         const sessionCache =
           noSessionCache || overrides.transport
@@ -319,14 +384,51 @@ export async function runCli(
                 now: overrides.now,
               });
         return {
-          cache,
-          principal: principal ?? { teacherKey: '0', teacherLabel: 'unconfigured', collegeKey: '0' },
-          credential: credentialProvider,
+          cache: getCache(),
+          principal,
+          credential,
           transport: overrides.transport,
           sessionCache,
           noSessionCache,
           fresh: boolFlag(flags, 'fresh'),
           cacheOnly: boolFlag(flags, 'cache-only'),
+        };
+      };
+
+      const buildAlimtalkRuntime = (flags: ParsedArgs['flags']): AlimtalkCommandRuntime => {
+        const { principal, credential } = resolvePrincipalAndCredential();
+        const noSessionCache = boolFlag(flags, 'no-session-cache');
+        const sessionCache =
+          noSessionCache || overrides.transport || overrides.alimtalkTransport
+            ? null
+            : new OwnerSessionCache({
+                sessionPath: preSessionPath,
+                now: overrides.now,
+              });
+        return {
+          principal,
+          credential,
+          transport: overrides.transport,
+          sessionCache,
+          noSessionCache,
+          alimtalkTransport: overrides.alimtalkTransport,
+          ledgerFence: overrides.alimtalkLedgerFence,
+          now: overrides.now,
+        };
+      };
+
+      const buildExamRuntime = (): ExamCommandRuntime => {
+        const { principal, credential } = resolvePrincipalAndCredential();
+        return {
+          principal,
+          credential,
+          transport: overrides.transport,
+          examSaveTransport: overrides.examSaveTransport,
+          examAssignTransport: overrides.examAssignTransport,
+          saveLedgerFence: overrides.examSaveLedgerFence,
+          assignLedgerFence: overrides.examAssignLedgerFence,
+          expectedWireHashes: overrides.expectedExamWireHashes,
+          now: overrides.now,
         };
       };
 
@@ -352,6 +454,7 @@ export async function runCli(
         format = resolveOutputFormat(parsed.flags);
         assertMaxPositionals(parsed.positionals, 0, cmd);
         const started = performance.now();
+        const cache = getCache();
         const health = inspectRuntimeHealth({
           storeDir: cache.storeDir,
           sqlitePath: cache.sqlitePath,
@@ -685,26 +788,273 @@ export async function runCli(
         return finish('attendance', res.data, res.cache);
       }
 
-      // ---- alimtalk list [<student>] ----
+      // ---- alimtalk list|plan|send|cancel ----
       if (cmd === 'alimtalk') {
-        if (rest[0] !== 'list') {
-          refuse('invalid_input', 'unknown_subcommand', ['alimtalk'], 'Use "edu-ops alimtalk list [<student>]".');
+        const sub = rest[0];
+        const subRest = rest.slice(1);
+
+        if (sub === 'list') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(),
+            values: new Set(['since', 'start-date', 'end-date', 'student-key', 'student-name']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 1, 'alimtalk list');
+          const sel = parseStudentSelectorArg(parsed.positionals[0]);
+          if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+          if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+          const res = await readAlimtalkList(buildRuntime(parsed.flags), {
+            ...sel,
+            startDate: strFlag(parsed.flags, 'start-date') ?? strFlag(parsed.flags, 'since'),
+            endDate: strFlag(parsed.flags, 'end-date'),
+          });
+          return finish('alimtalk list', res.data, res.cache);
         }
-        const parsed = parseFlagsStrict(rest.slice(1), {
-          booleans: new Set(),
-          values: new Set(['since', 'start-date', 'end-date', 'student-key', 'student-name']),
-        });
+
+        if (sub === 'plan') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(['dry-run', 'allow-resend']),
+            values: new Set(['date', 'target', 'targets', 'all-seq', 'all-seqs', 'reserve', 'report-input', 'out']),
+            repeatable: new Set(['target', 'targets', 'all-seq', 'all-seqs']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'alimtalk plan');
+          const targets = [
+            ...(Array.isArray(parsed.flags.target) ? (parsed.flags.target as string[]) : []),
+            ...(Array.isArray(parsed.flags.targets) ? (parsed.flags.targets as string[]) : []),
+          ];
+          const allSeqs = [
+            ...(Array.isArray(parsed.flags['all-seq']) ? (parsed.flags['all-seq'] as string[]) : []),
+            ...(Array.isArray(parsed.flags['all-seqs']) ? (parsed.flags['all-seqs'] as string[]) : []),
+          ];
+          const data = await runAlimtalkPlan(buildAlimtalkRuntime(parsed.flags), {
+            reportDate: strFlag(parsed.flags, 'date') ?? '',
+            targetReportSeqs: targets,
+            allReportSeqs: allSeqs.length > 0 ? allSeqs : undefined,
+            reserveDateTime: strFlag(parsed.flags, 'reserve'),
+            allowResend: boolFlag(parsed.flags, 'allow-resend'),
+            reportInputPath: strFlag(parsed.flags, 'report-input'),
+            outPath: strFlag(parsed.flags, 'out'),
+          });
+          return finish('alimtalk plan', data as unknown as Record<string, unknown>);
+        }
+
+        if (sub === 'send') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(['dry-run', 'allow-resend']),
+            values: new Set([
+              'plan',
+              'approve',
+              'date',
+              'target',
+              'targets',
+              'all-seq',
+              'all-seqs',
+              'reserve',
+              'report-input',
+              'out',
+            ]),
+            repeatable: new Set(['target', 'targets', 'all-seq', 'all-seqs']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'alimtalk send');
+          const targets = [
+            ...(Array.isArray(parsed.flags.target) ? (parsed.flags.target as string[]) : []),
+            ...(Array.isArray(parsed.flags.targets) ? (parsed.flags.targets as string[]) : []),
+          ];
+          const allSeqs = [
+            ...(Array.isArray(parsed.flags['all-seq']) ? (parsed.flags['all-seq'] as string[]) : []),
+            ...(Array.isArray(parsed.flags['all-seqs']) ? (parsed.flags['all-seqs'] as string[]) : []),
+          ];
+          const data = await runAlimtalkSend(buildAlimtalkRuntime(parsed.flags), {
+            planPath: strFlag(parsed.flags, 'plan'),
+            reportDate: strFlag(parsed.flags, 'date'),
+            targetReportSeqs: targets.length > 0 ? targets : undefined,
+            allReportSeqs: allSeqs.length > 0 ? allSeqs : undefined,
+            reserveDateTime: strFlag(parsed.flags, 'reserve'),
+            allowResend: boolFlag(parsed.flags, 'allow-resend'),
+            reportInputPath: strFlag(parsed.flags, 'report-input'),
+            dryRun: boolFlag(parsed.flags, 'dry-run'),
+            approve: strFlag(parsed.flags, 'approve'),
+            outPath: strFlag(parsed.flags, 'out'),
+          });
+          return finish('alimtalk send', data as unknown as Record<string, unknown>);
+        }
+
+        if (sub === 'cancel') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(['dry-run']),
+            values: new Set(['alim-key', 'approve', 'date', 'target', 'targets', 'all-seq', 'all-seqs']),
+            repeatable: new Set(['target', 'targets', 'all-seq', 'all-seqs']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 1, 'alimtalk cancel');
+          const alimKey = strFlag(parsed.flags, 'alim-key') ?? parsed.positionals[0] ?? '';
+          const targets = [
+            ...(Array.isArray(parsed.flags.target) ? (parsed.flags.target as string[]) : []),
+            ...(Array.isArray(parsed.flags.targets) ? (parsed.flags.targets as string[]) : []),
+          ];
+          const allSeqs = [
+            ...(Array.isArray(parsed.flags['all-seq']) ? (parsed.flags['all-seq'] as string[]) : []),
+            ...(Array.isArray(parsed.flags['all-seqs']) ? (parsed.flags['all-seqs'] as string[]) : []),
+          ];
+          const data = await runAlimtalkCancel(buildAlimtalkRuntime(parsed.flags), {
+            alimKey,
+            reportDate: strFlag(parsed.flags, 'date'),
+            targetReportSeqs: targets.length > 0 ? targets : undefined,
+            allReportSeqs: allSeqs.length > 0 ? allSeqs : undefined,
+            dryRun: boolFlag(parsed.flags, 'dry-run'),
+            approve: strFlag(parsed.flags, 'approve'),
+          });
+          return finish('alimtalk cancel', data as unknown as Record<string, unknown>);
+        }
+
+        refuse(
+          'invalid_input',
+          'unknown_subcommand',
+          ['alimtalk'],
+          'Use "edu-ops alimtalk list|plan|send|cancel".',
+        );
+      }
+
+      // ---- exam draft|curate|save|assign ----
+      if (cmd === 'exam') {
+        const sub = rest[0];
+        const subRest = rest.slice(1);
+
+        if (sub === 'draft') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(['no-boost-wrong', 'preserve-order']),
+            values: new Set([
+              'test-name',
+              'test-gubun',
+              'candidates',
+              'wrong-history',
+              'target-count',
+              'max-items',
+              'private-chk',
+              'out',
+            ]),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'exam draft');
+          const data = runExamDraft({
+            testName: strFlag(parsed.flags, 'test-name') ?? '',
+            testgubunNo: strFlag(parsed.flags, 'test-gubun') ?? '',
+            candidatesPath: strFlag(parsed.flags, 'candidates') ?? '',
+            wrongHistoryPath: strFlag(parsed.flags, 'wrong-history'),
+            targetCount: intFlag(parsed.flags, 'target-count'),
+            maxItems: intFlag(parsed.flags, 'max-items'),
+            boostWrongHistory: !boolFlag(parsed.flags, 'no-boost-wrong'),
+            preserveInputOrder: boolFlag(parsed.flags, 'preserve-order'),
+            privateChk: strFlag(parsed.flags, 'private-chk'),
+            outPath: strFlag(parsed.flags, 'out'),
+          });
+          return finish('exam draft', data as unknown as Record<string, unknown>);
+        }
+
+        if (sub === 'curate') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(['reorder-omr', 'in-place']),
+            values: new Set(['draft', 'blueprint', 'ops', 'op-json', 'remove', 'set-points', 'out']),
+            repeatable: new Set(['op-json', 'remove', 'set-points']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'exam curate');
+          const data = runExamCurate({
+            draftPath: strFlag(parsed.flags, 'draft') ?? strFlag(parsed.flags, 'blueprint') ?? '',
+            opsPath: strFlag(parsed.flags, 'ops'),
+            opJsonStrings: Array.isArray(parsed.flags['op-json']) ? (parsed.flags['op-json'] as string[]) : undefined,
+            removeKeys: Array.isArray(parsed.flags.remove) ? (parsed.flags.remove as string[]) : undefined,
+            setPointsPairs: Array.isArray(parsed.flags['set-points']) ? (parsed.flags['set-points'] as string[]) : undefined,
+            reorderOmr: boolFlag(parsed.flags, 'reorder-omr'),
+            outPath: strFlag(parsed.flags, 'out'),
+            inPlace: boolFlag(parsed.flags, 'in-place'),
+          });
+          return finish('exam curate', data as unknown as Record<string, unknown>);
+        }
+
+        if (sub === 'save') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(['dry-run', 'allow-non-100-points']),
+            values: new Set(['draft', 'blueprint', 'plan', 'plan-out', 'approve']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'exam save');
+          const data = await runExamSave(buildExamRuntime(), {
+            draftPath: strFlag(parsed.flags, 'draft') ?? strFlag(parsed.flags, 'blueprint') ?? '',
+            planPath: strFlag(parsed.flags, 'plan'),
+            planOutPath: strFlag(parsed.flags, 'plan-out'),
+            allowNon100Points: boolFlag(parsed.flags, 'allow-non-100-points'),
+            dryRun: boolFlag(parsed.flags, 'dry-run'),
+            approve: strFlag(parsed.flags, 'approve'),
+          });
+          return finish('exam save', data as unknown as Record<string, unknown>);
+        }
+
+        if (sub === 'assign') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(['dry-run']),
+            values: new Set([
+              'plan',
+              'plan-out',
+              'draft',
+              'blueprint',
+              'paper-no',
+              'test-no',
+              'test-name',
+              'munhang-count',
+              'targets',
+              'target-json',
+              'start',
+              'end',
+              'minutes',
+              'testing-minutes',
+              'approve',
+            ]),
+            repeatable: new Set(['target-json']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'exam assign');
+          const data = await runExamAssign(buildExamRuntime(), {
+            planPath: strFlag(parsed.flags, 'plan'),
+            planOutPath: strFlag(parsed.flags, 'plan-out'),
+            draftPath: strFlag(parsed.flags, 'draft') ?? strFlag(parsed.flags, 'blueprint'),
+            paperNo: strFlag(parsed.flags, 'paper-no') ?? strFlag(parsed.flags, 'test-no'),
+            testName: strFlag(parsed.flags, 'test-name'),
+            munhangCount: intFlag(parsed.flags, 'munhang-count'),
+            targetsPath: strFlag(parsed.flags, 'targets'),
+            targetJsonStrings: Array.isArray(parsed.flags['target-json'])
+              ? (parsed.flags['target-json'] as string[])
+              : undefined,
+            start: strFlag(parsed.flags, 'start'),
+            end: strFlag(parsed.flags, 'end'),
+            testingMinutes: intFlag(parsed.flags, 'minutes') ?? intFlag(parsed.flags, 'testing-minutes'),
+            dryRun: boolFlag(parsed.flags, 'dry-run'),
+            approve: strFlag(parsed.flags, 'approve'),
+          });
+          return finish('exam assign', data as unknown as Record<string, unknown>);
+        }
+
+        refuse(
+          'invalid_input',
+          'unknown_subcommand',
+          ['exam'],
+          'Use "edu-ops exam draft|curate|save|assign".',
+        );
+      }
+
+      // ---- pdf status|report|paper|vm-start|vm-stop ----
+      if (cmd === 'pdf') {
+        const sub = rest[0];
+        const parsed = parseFlagsStrict(rest.slice(1), PDF_FLAG_SPEC);
         format = resolveOutputFormat(parsed.flags);
-        assertMaxPositionals(parsed.positionals, 1, 'alimtalk list');
-        const sel = parseStudentSelectorArg(parsed.positionals[0]);
-        if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
-        if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
-        const res = await readAlimtalkList(buildRuntime(parsed.flags), {
-          ...sel,
-          startDate: strFlag(parsed.flags, 'start-date') ?? strFlag(parsed.flags, 'since'),
-          endDate: strFlag(parsed.flags, 'end-date'),
+        assertMaxPositionals(parsed.positionals, 0, `pdf ${sub ?? ''}`.trim());
+        const data = await runPdfSubcommand(sub, parsed.flags, {
+          env,
+          ...overrides.pdfDeps,
         });
-        return finish('alimtalk list', res.data, res.cache);
+        return finish(`pdf ${sub}`, data);
       }
 
       // ---- report book|official ----
@@ -757,7 +1107,7 @@ export async function runCli(
         const makeDeps = (flags: ParsedArgs['flags']) => {
           const rt = buildRuntime(flags);
           return {
-            cache,
+            cache: rt.cache,
             withLmsClient: <T>(fn: (c: Parameters<Parameters<typeof withReadOnlyLmsClient<T>>[1]>[0]) => Promise<T>) =>
               withReadOnlyLmsClient(rt, fn),
             fresh: rt.fresh,
@@ -849,9 +1199,9 @@ export async function runCli(
         );
       }
 
-      refuse('invalid_input', 'unknown_command', [cmd], `Unknown command "${cmd}". Run "edu-ops --help".`);
+      return refuse('invalid_input', 'unknown_command', [cmd], `Unknown command "${cmd}". Run "edu-ops --help".`);
     } finally {
-      cache.close();
+      cacheHolder.instance?.close();
     }
   } catch (error) {
     const refusal = toRefusal(error);
