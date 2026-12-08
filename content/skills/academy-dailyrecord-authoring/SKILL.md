@@ -5,9 +5,11 @@ description: "Use when writing, aligning or saving an Academy DailyRecord (수�
 
 # Academy DailyRecord authoring
 
-A DailyRecord (`수업일지`, `일지`) is the record of one student's lesson that the parent reads. This skill says what to write in each field and what the author does between the tool calls. The tool descriptions of `academy_dailyrecord_get`, `academy_dailyrecord_review` and `academy_dailyrecord_save` give the arguments and the call order: follow them, do not copy them here.
+A DailyRecord (`수업일지`, `일지`) is the record of one student's lesson that the parent reads. This skill says what to write in each field and what the author does between commands.
 
-This skill calls `academy_dailyrecord_get` directly, as `academy-lesson-day` does for a lesson's DailyRecord read: its read before `academy_dailyrecord_review` (for the `observationHandle`) and its readback after a save stay on `academy_dailyrecord_get`; the answer's `openAttempts[]` and the `reconcile` call of `academy_dailyrecord_review` settle an uncertain save.
+**Primary workflow (v4 CLI-first):** Use `edu-ops dailyrecord get <student> --date <d> --for-write` (bypasses Tier 2 cache) together with unified `edu-ops alimtalk plan` (`--dry-run` -> `planSha256`) -> single teacher approval -> `edu-ops alimtalk send --plan <file> --report-input <form.json> --approve <planSha256>` (`SetDailyReportData` + `sendMultiStudyReport` immediate/scheduled `--reserve`/batch, `sent_alim_key`/`AlimtalkList` dedup, fresh auth, 0 auto-retries, post-send readback; `edu-ops alimtalk cancel --alim-key <k> --approve <planSha256>` cancels scheduled dispatches). This replaces manual KakaoTalk client confirmation and split `*_review` ping-pong.
+
+**Legacy MCP soak (deprecated, 1–2 day parallel soak window before removal):** `academy_dailyrecord_get`, `academy_dailyrecord_review`, and `academy_dailyrecord_save` remain callable during soak (their schemas give arguments and call order; do not copy them here). In legacy mode, `academy_dailyrecord_get` supplies `observationHandle` before `academy_dailyrecord_review` and post-save readback, while `openAttempts[]` and `reconcile` settle an uncertain save.
 
 Two kinds of work use the same rules:
 - **Writing** a new record from the teacher's statements for one lesson.
@@ -54,6 +56,16 @@ When writing a new record, the facts are the teacher's words for that lesson and
 If a rule cannot be met without changing a fact, do not save that record: list it for the teacher with the reason.
 
 ## 4. Order of the work
+
+### Primary `edu-ops` v4 single-gate flow (DailyRecord + StudyReport + Parent Alimtalk)
+
+1. **Fresh read.** Run `edu-ops dailyrecord get <student> --date <YYYY-MM-DD> --for-write` (always bypasses Tier 2 cache). Keep the original text of every field.
+2. **Draft & check facts.** Draft the changed fields by sections 1–3 and prepare the `#dailyForm` StudyReport JSON if sending to parent.
+3. **Dry-run plan & teacher approval.** Run `edu-ops alimtalk plan --date <d> --target <report_seq> [--reserve "YYYY-MM-DD HH:mm"] [--report-input <form.json>] --out <plan.json>` (`--dry-run`, 0 writes, checks `sent_alim_key` + `AlimtalkList` dedup, emits `planSha256`). Show the teacher the field diff, target list, schedule mode, and `planSha256`.
+4. **Single-gate execute.** Only after explicit teacher approval in this session and no hold in `STATE.md`, run `edu-ops alimtalk send --plan <plan.json> [--report-input <form.json>] --approve <planSha256>` (fresh auth, `SetDailyReportData` + `DailyReportView` check + `sendMultiStudyReport`, 0 auto-retries, mandatory post-send readback). To cancel a scheduled dispatch, run `edu-ops alimtalk cancel --alim-key <k> --dry-run` -> teacher approval -> `--approve <planSha256>`.
+5. **Write memory & handle errors.** After readback confirms, write `edu-academy-memory observed` and report per field. On `uncertain`/`unverified` or any refusal (`causeClass`, `reasonCode`, `checked`, `nextAction`), never auto-retry unchanged: inspect live `edu-ops alimtalk list` / `edu-ops dailyrecord get --for-write` first.
+
+### Legacy MCP soak flow (deprecated — 1–2 day parallel soak window)
 
 1. **Read.** `academy_dailyrecord_get` for the student and lesson `date`. Keep the old text of every field: it is the original that must be restorable. The old text comes from this read, never from the memory's brief, which may be older.
 2. **Draft.** Write the new text of the fields that change, by the rules. Check the facts of section 3 yourself.

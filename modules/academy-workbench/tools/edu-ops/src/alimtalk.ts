@@ -1,0 +1,562 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import {
+  ACADEMY_ORIGIN,
+  AcademyHttpClient,
+  executeWithOwnerSession,
+  runInRequestMode,
+  type AcademyCredential,
+  type AcademyPrincipal,
+  type OwnerSessionCache,
+  type SourceTransport,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
+import {
+  DailyReportAlimtalkRefusal,
+  buildDailyReportForm,
+  cancelScheduledAlimtalk,
+  executeAlimtalkDispatch,
+  planAlimtalkDispatch,
+  planCancelAlimtalk,
+  saveDailyReport,
+  type AlimtalkDispatchPlan,
+  type AlimtalkLedgerFence,
+  type CancelAlimtalkPlan,
+  type CancelScheduledAlimtalkResult,
+  type DailyReportAlimtalkTransport,
+  type DailyReportFormInput,
+  type ExecuteAlimtalkDispatchResult,
+  type HttpResponseLike,
+  type SaveDailyReportResult,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/dailyReportAlimtalkProtocol.ts';
+import {
+  EXIT_REFUSED,
+  EXIT_UNAVAILABLE,
+  EduOpsError,
+  executeInStrictReadMode,
+  guardReadOnlyRequest,
+  redactSensitive,
+  refuse,
+  type CauseClass,
+} from './types.ts';
+
+export interface AlimtalkCommandRuntime {
+  principal: AcademyPrincipal;
+  credential: () => AcademyCredential;
+  transport?: SourceTransport;
+  sessionCache?: OwnerSessionCache | null;
+  noSessionCache?: boolean;
+  alimtalkTransport?: DailyReportAlimtalkTransport;
+  ledgerFence?: AlimtalkLedgerFence;
+  now?: () => number;
+}
+
+const INVALID_INPUT_CODES = new Set([
+  'daily_report_form_invalid',
+  'alimtalk_reserve_datetime_invalid',
+  'alimtalk_plan_invalid',
+]);
+
+const PERMISSION_BLOCK_CODES = new Set([
+  'user_approval_required',
+  'approval_plan_mismatch',
+  'approval_expired',
+  'alimtalk_already_sent',
+  'alimtalk_not_cancellable',
+  'dispatch_fenced',
+  'reconcile_blocks_retry',
+]);
+
+const PARSER_DRIFT_CODES = new Set([
+  'alimtalk_target_page_unreadable',
+  'alimtalk_list_unreadable',
+  'daily_report_response_unreadable',
+]);
+
+export function mapAlimtalkRefusal(error: unknown, checked: readonly string[]): never {
+  if (error instanceof EduOpsError) throw error;
+  if (error instanceof DailyReportAlimtalkRefusal) {
+    let causeClass: CauseClass = 'system_error';
+    let exitCode: typeof EXIT_REFUSED | typeof EXIT_UNAVAILABLE = EXIT_UNAVAILABLE;
+    if (INVALID_INPUT_CODES.has(error.code)) {
+      causeClass = 'invalid_input';
+      exitCode = EXIT_REFUSED;
+    } else if (PERMISSION_BLOCK_CODES.has(error.code)) {
+      causeClass = 'permission_block';
+      exitCode = EXIT_REFUSED;
+    } else if (PARSER_DRIFT_CODES.has(error.code)) {
+      causeClass = 'parser_drift';
+      exitCode = EXIT_UNAVAILABLE;
+    }
+    const nextAction =
+      error.code === 'user_approval_required'
+        ? 'Run with --dry-run to inspect the planSha256, then pass --approve <planSha256> after teacher approval.'
+        : error.code === 'approval_plan_mismatch'
+          ? 'Re-run --dry-run and pass the exact matching --approve <planSha256>.'
+          : error.code === 'approval_expired'
+            ? 'Plan approval expired (>15m); generate a fresh --dry-run plan and obtain approval again.'
+            : error.code === 'alimtalk_already_sent'
+              ? 'Target report was already sent or scheduled; inspect alimtalk list or pass --allow-resend with explicit teacher approval.'
+              : error.code === 'alimtalk_not_cancellable'
+                ? 'Only scheduled (reserved) Alimtalk dispatches can be cancelled; already-delivered messages cannot be cancelled.'
+                : `Alimtalk protocol refused with ${error.code}; inspect target state before retrying.`;
+    throw new EduOpsError(exitCode, causeClass, error.code, checked, nextAction);
+  }
+  throw error;
+}
+
+function readJsonObjectFile(filePath: string, checked: readonly string[]): Record<string, unknown> {
+  let raw: string;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch {
+    refuse('invalid_input', 'input_file_unreadable', checked, `Could not read JSON file: ${filePath}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    refuse('invalid_input', 'input_json_invalid', checked, `File is not valid JSON: ${filePath}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    refuse('invalid_input', 'input_json_invalid', checked, `Expected a JSON object in ${filePath}`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function parseCsvList(values: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const val of values) {
+    for (const piece of val.split(',')) {
+      const trimmed = piece.trim();
+      if (trimmed) out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+/**
+ * Wraps an authenticated `AcademyHttpClient` + `SourceTransport` as a pinned
+ * `DailyReportAlimtalkTransport` bound strictly to `ACADEMY_ORIGIN` (`https://dc.gang-a.kr`).
+ */
+function buildClientBackedAlimtalkTransport(
+  client: AcademyHttpClient,
+  baseTransport: SourceTransport,
+  readOnly: boolean,
+): DailyReportAlimtalkTransport {
+  const send = async (
+    path: string,
+    init: RequestInit,
+  ): Promise<HttpResponseLike> => {
+    const url = new URL(path, ACADEMY_ORIGIN);
+    if (url.origin !== ACADEMY_ORIGIN || url.username || url.password || url.hash) {
+      throw new DailyReportAlimtalkRefusal('alimtalk_plan_invalid');
+    }
+    if (readOnly) {
+      guardReadOnlyRequest(url.href, init);
+    }
+    const session = client.exportSessionCookie();
+    if (!session) {
+      throw new DailyReportAlimtalkRefusal('authentication_required');
+    }
+    const headers = new Headers(init.headers);
+    headers.set('Cookie', `JSESSIONID=${session.jsessionId}`);
+    headers.set('Origin', ACADEMY_ORIGIN);
+    headers.set('Referer', `${ACADEMY_ORIGIN}/c_login.jsp`);
+    const resp = await baseTransport(url.href, {
+      ...init,
+      headers,
+      redirect: 'manual',
+      cache: 'no-store',
+      signal: init.signal ?? AbortSignal.timeout(20000),
+    });
+    const body = await resp.text();
+    return { status: resp.status, body };
+  };
+
+  return {
+    async requireFreshAuth(): Promise<void> {
+      if (!client.exportSessionCookie()) {
+        throw new DailyReportAlimtalkRefusal('authentication_required');
+      }
+    },
+    async get(path: string): Promise<HttpResponseLike> {
+      return send(path, { method: 'GET' });
+    },
+    async postForm(
+      path: string,
+      body: string,
+      headers: Readonly<Record<string, string>>,
+    ): Promise<HttpResponseLike> {
+      if (readOnly) {
+        refuse('permission_block', 'write_forbidden', [path], 'Write POST forbidden in dry-run/plan mode.');
+      }
+      return send(path, { method: 'POST', body, headers: { ...headers } });
+    },
+    async postJson(
+      path: string,
+      body: string,
+      headers: Readonly<Record<string, string>>,
+    ): Promise<HttpResponseLike> {
+      if (readOnly) {
+        refuse('permission_block', 'write_forbidden', [path], 'Write POST forbidden in dry-run/plan mode.');
+      }
+      return send(path, { method: 'POST', body, headers: { ...headers } });
+    },
+  };
+}
+
+async function withAlimtalkTransport<T>(
+  rt: AlimtalkCommandRuntime,
+  mode: 'read' | 'write',
+  fn: (transport: DailyReportAlimtalkTransport) => Promise<T>,
+): Promise<T> {
+  if (rt.alimtalkTransport) {
+    if (mode === 'read') {
+      const readGuarded: DailyReportAlimtalkTransport = {
+        requireFreshAuth: () => rt.alimtalkTransport!.requireFreshAuth(),
+        get: (path) => rt.alimtalkTransport!.get(path),
+        postForm: async () => {
+          refuse('permission_block', 'write_forbidden', ['alimtalk plan'], 'Dry-run plan forbids write POSTs.');
+        },
+        postJson: async () => {
+          refuse('permission_block', 'write_forbidden', ['alimtalk plan'], 'Dry-run plan forbids write POSTs.');
+        },
+      };
+      return fn(readGuarded);
+    }
+    return fn(rt.alimtalkTransport);
+  }
+
+  const baseTransport = rt.transport ?? fetch;
+  if (mode === 'read') {
+    return executeInStrictReadMode(() =>
+      executeWithOwnerSession({
+        mode: 'read',
+        principal: rt.principal,
+        credential: rt.credential,
+        transport: baseTransport,
+        sessionCache: rt.sessionCache ?? null,
+        noSessionCache: rt.noSessionCache ?? !rt.sessionCache,
+        run: (client) => fn(buildClientBackedAlimtalkTransport(client, baseTransport, true)),
+      }),
+    );
+  }
+
+  return runInRequestMode('write', () =>
+    executeWithOwnerSession({
+      mode: 'write',
+      principal: rt.principal,
+      credential: rt.credential,
+      transport: baseTransport,
+      sessionCache: null,
+      noSessionCache: true,
+      run: (client) => fn(buildClientBackedAlimtalkTransport(client, baseTransport, false)),
+    }),
+  );
+}
+
+export interface AlimtalkPlanCommandInput {
+  reportDate: string;
+  targetReportSeqs: readonly string[];
+  allReportSeqs?: readonly string[];
+  reserveDateTime?: string;
+  allowResend?: boolean;
+  reportInputPath?: string;
+  outPath?: string;
+}
+
+export interface AlimtalkPlanCommandOutput {
+  plan: AlimtalkDispatchPlan;
+  planSha256: string;
+  mode: 'immediate' | 'scheduled';
+  targetCount: number;
+  writesAttempted: 0;
+  savedToPath?: string;
+  studyReportValidated?: {
+    reportSeq: string;
+    theDate: string;
+    stuPriNo: string;
+  };
+}
+
+/** `edu-ops alimtalk plan` (--dry-run): 0 write requests, emits deterministic `planSha256`. */
+export async function runAlimtalkPlan(
+  rt: AlimtalkCommandRuntime,
+  input: AlimtalkPlanCommandInput,
+): Promise<AlimtalkPlanCommandOutput> {
+  const checked = ['alimtalk plan'];
+  try {
+    const targets = parseCsvList(input.targetReportSeqs);
+    const allSeqs =
+      input.allReportSeqs && input.allReportSeqs.length > 0
+        ? parseCsvList(input.allReportSeqs)
+        : targets;
+    if (targets.length === 0) {
+      refuse(
+        'invalid_input',
+        'alimtalk_plan_invalid',
+        checked,
+        'Pass --target <report_seq> (or comma-separated --targets <s1,s2>) and --date YYYY-MM-DD.',
+      );
+    }
+
+    let studyReportValidated: AlimtalkPlanCommandOutput['studyReportValidated'];
+    if (input.reportInputPath) {
+      const formObj = readJsonObjectFile(input.reportInputPath, checked);
+      const validated = buildDailyReportForm(formObj as unknown as DailyReportFormInput);
+      studyReportValidated = {
+        reportSeq: validated.report_seq,
+        theDate: validated.the_date,
+        stuPriNo: validated.stu_pri_no,
+      };
+    }
+
+    const plan = await withAlimtalkTransport(rt, 'read', (transport) =>
+      planAlimtalkDispatch(transport, {
+        allReportSeqList: allSeqs,
+        targetReportSeqList: targets,
+        reportDate: input.reportDate,
+        reserveDateTime: input.reserveDateTime ?? '',
+        allowResend: input.allowResend === true,
+        now: rt.now?.(),
+      }),
+    );
+
+    if (input.outPath) {
+      writeFileSync(input.outPath, JSON.stringify(plan, null, 2) + '\n', { mode: 0o600 });
+    }
+
+    return redactSensitive({
+      plan,
+      planSha256: plan.planSha256,
+      mode: plan.mode,
+      targetCount: plan.targetReportSeqList.length,
+      writesAttempted: 0,
+      ...(input.outPath ? { savedToPath: input.outPath } : {}),
+      ...(studyReportValidated ? { studyReportValidated } : {}),
+    });
+  } catch (error) {
+    mapAlimtalkRefusal(error, checked);
+  }
+}
+
+export interface AlimtalkSendCommandInput {
+  planPath?: string;
+  reportDate?: string;
+  targetReportSeqs?: readonly string[];
+  allReportSeqs?: readonly string[];
+  reserveDateTime?: string;
+  allowResend?: boolean;
+  reportInputPath?: string;
+  dryRun?: boolean;
+  approve?: string;
+  outPath?: string;
+}
+
+export interface AlimtalkSendCommandOutput {
+  dryRun: boolean;
+  plan?: AlimtalkDispatchPlan;
+  planSha256: string;
+  studyReport?: SaveDailyReportResult;
+  dispatch?: ExecuteAlimtalkDispatchResult;
+}
+
+/**
+ * `edu-ops alimtalk send`:
+ * - With `--dry-run`: runs `planAlimtalkDispatch` with 0 writes and returns `planSha256`.
+ * - Without `--dry-run`: requires `--approve <planSha256>` (single gate, 0 HTTP calls if missing),
+ *   optionally saves StudyReport (`SetDailyReportData` + `DailyReportView` readback),
+ *   and executes `sendMultiStudyReport` with live dedup + 0 auto-retries + readback.
+ */
+export async function runAlimtalkSend(
+  rt: AlimtalkCommandRuntime,
+  input: AlimtalkSendCommandInput,
+): Promise<AlimtalkSendCommandOutput> {
+  const checked = ['alimtalk send'];
+  try {
+    if (input.dryRun) {
+      if (input.planPath) {
+        const loaded = readJsonObjectFile(input.planPath, checked) as unknown as AlimtalkDispatchPlan;
+        if (!loaded || typeof loaded.planSha256 !== 'string' || !Array.isArray(loaded.targetReportSeqList)) {
+          refuse('invalid_input', 'alimtalk_plan_invalid', checked, 'Invalid plan JSON file.');
+        }
+        return redactSensitive({
+          dryRun: true,
+          plan: loaded,
+          planSha256: loaded.planSha256,
+        });
+      }
+      const planned = await runAlimtalkPlan(rt, {
+        reportDate: input.reportDate ?? '',
+        targetReportSeqs: input.targetReportSeqs ?? [],
+        allReportSeqs: input.allReportSeqs,
+        reserveDateTime: input.reserveDateTime,
+        allowResend: input.allowResend,
+        reportInputPath: input.reportInputPath,
+        outPath: input.outPath,
+      });
+      return redactSensitive({
+        dryRun: true,
+        plan: planned.plan,
+        planSha256: planned.planSha256,
+      });
+    }
+
+    // Fail-closed BEFORE any HTTP call when --approve is omitted or malformed
+    if (!input.approve || !/^[a-f0-9]{64}$/.test(input.approve)) {
+      throw new DailyReportAlimtalkRefusal('user_approval_required');
+    }
+
+    let plan: AlimtalkDispatchPlan;
+    if (input.planPath) {
+      const loaded = readJsonObjectFile(input.planPath, checked);
+      if (loaded.protocol !== 'studyreport_alimtalk_v4' || typeof loaded.planSha256 !== 'string') {
+        throw new DailyReportAlimtalkRefusal('alimtalk_plan_invalid');
+      }
+      plan = loaded as unknown as AlimtalkDispatchPlan;
+    } else {
+      const targets = parseCsvList(input.targetReportSeqs ?? []);
+      const allSeqs =
+        input.allReportSeqs && input.allReportSeqs.length > 0
+          ? parseCsvList(input.allReportSeqs)
+          : targets;
+      if (!input.reportDate || targets.length === 0) {
+        refuse(
+          'invalid_input',
+          'alimtalk_plan_invalid',
+          checked,
+          'Pass --plan <plan.json> OR (--date YYYY-MM-DD and --target <report_seq>).',
+        );
+      }
+      plan = await withAlimtalkTransport(rt, 'read', (transport) =>
+        planAlimtalkDispatch(transport, {
+          allReportSeqList: allSeqs,
+          targetReportSeqList: targets,
+          reportDate: input.reportDate!,
+          reserveDateTime: input.reserveDateTime ?? '',
+          allowResend: input.allowResend === true,
+          now: rt.now?.(),
+        }),
+      );
+    }
+
+    let reportForm: DailyReportFormInput | undefined;
+    if (input.reportInputPath) {
+      reportForm = readJsonObjectFile(input.reportInputPath, checked) as unknown as DailyReportFormInput;
+      // Validate form strictly before opening write session
+      buildDailyReportForm(reportForm);
+    }
+
+    // Validate approval digest + expiry before opening fresh write session when plan is already loaded
+    const nowMs = rt.now?.() ?? Date.now();
+    const expiresMs = Date.parse(plan.expiresAt);
+    if (input.approve !== plan.planSha256) {
+      throw new DailyReportAlimtalkRefusal('approval_plan_mismatch');
+    }
+    if (!Number.isFinite(expiresMs) || nowMs > expiresMs) {
+      throw new DailyReportAlimtalkRefusal('approval_expired');
+    }
+
+    return await withAlimtalkTransport(rt, 'write', async (transport) => {
+      let studyReport: SaveDailyReportResult | undefined;
+      if (reportForm) {
+        studyReport = await saveDailyReport(transport, reportForm);
+        if (studyReport.status !== 'saved') {
+          return redactSensitive({
+            dryRun: false,
+            planSha256: plan.planSha256,
+            studyReport,
+          });
+        }
+      }
+
+      const dispatch = await executeAlimtalkDispatch(transport, {
+        plan,
+        approvedPlanSha256: input.approve,
+        now: nowMs,
+        ledgerFence: rt.ledgerFence,
+      });
+
+      return redactSensitive({
+        dryRun: false,
+        planSha256: plan.planSha256,
+        ...(studyReport ? { studyReport } : {}),
+        dispatch,
+      });
+    });
+  } catch (error) {
+    mapAlimtalkRefusal(error, checked);
+  }
+}
+
+export interface AlimtalkCancelCommandInput {
+  alimKey: string;
+  reportDate?: string;
+  targetReportSeqs?: readonly string[];
+  allReportSeqs?: readonly string[];
+  dryRun?: boolean;
+  approve?: string;
+}
+
+export interface AlimtalkCancelCommandOutput {
+  dryRun: boolean;
+  plan?: CancelAlimtalkPlan;
+  planSha256: string;
+  cancel?: CancelScheduledAlimtalkResult;
+}
+
+/**
+ * `edu-ops alimtalk cancel`:
+ * - With `--dry-run`: computes deterministic `planSha256` with 0 HTTP requests.
+ * - Without `--dry-run`: requires `--approve <planSha256>`, verifies `sent_is_reserve`,
+ *   executes `cancelAlimtalk` with 0 auto-retries, and confirms via readback.
+ */
+export async function runAlimtalkCancel(
+  rt: AlimtalkCommandRuntime,
+  input: AlimtalkCancelCommandInput,
+): Promise<AlimtalkCancelCommandOutput> {
+  const checked = ['alimtalk cancel'];
+  try {
+    const targets = input.targetReportSeqs ? parseCsvList(input.targetReportSeqs) : undefined;
+    const allSeqs = input.allReportSeqs ? parseCsvList(input.allReportSeqs) : undefined;
+
+    const plan = planCancelAlimtalk({
+      alimKey: input.alimKey,
+      ...(input.reportDate ? { reportDate: input.reportDate } : {}),
+      ...(allSeqs && allSeqs.length > 0 ? { allReportSeqList: allSeqs } : {}),
+      ...(targets && targets.length > 0 ? { targetReportSeqList: targets } : {}),
+    });
+
+    if (input.dryRun) {
+      return redactSensitive({
+        dryRun: true,
+        plan,
+        planSha256: plan.planSha256,
+      });
+    }
+
+    if (!input.approve || !/^[a-f0-9]{64}$/.test(input.approve)) {
+      throw new DailyReportAlimtalkRefusal('user_approval_required');
+    }
+    if (input.approve !== plan.planSha256) {
+      throw new DailyReportAlimtalkRefusal('approval_plan_mismatch');
+    }
+
+    const cancel = await withAlimtalkTransport(rt, 'write', (transport) =>
+      cancelScheduledAlimtalk(transport, {
+        alimKey: plan.alimKey,
+        approvedPlanSha256: input.approve,
+        ...(plan.reportDate ? { reportDate: plan.reportDate } : {}),
+        ...(plan.allReportSeqList ? { allReportSeqList: plan.allReportSeqList } : {}),
+        ...(plan.targetReportSeqList ? { targetReportSeqList: plan.targetReportSeqList } : {}),
+      }),
+    );
+
+    return redactSensitive({
+      dryRun: false,
+      planSha256: plan.planSha256,
+      cancel,
+    });
+  } catch (error) {
+    mapAlimtalkRefusal(error, checked);
+  }
+}

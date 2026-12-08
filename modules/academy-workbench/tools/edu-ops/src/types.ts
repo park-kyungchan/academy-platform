@@ -4,7 +4,7 @@ import {
   runInRequestMode,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/readModeGuard.ts';
 
-export const EDU_OPS_VERSION = '4.0.0-wave1' as const;
+export const EDU_OPS_VERSION = '4.0.0' as const;
 export const SCHEMA_VERSION = 'academy.edu-ops/4' as const;
 export const ACADEMY_READ_SCHEMA_VERSION = 3 as const;
 

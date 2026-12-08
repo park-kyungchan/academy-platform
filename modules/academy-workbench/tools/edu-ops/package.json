@@ -1,6 +1,6 @@
 {
   "name": "@palantirkc/edu-ops",
-  "version": "4.0.0-wave1",
+  "version": "4.0.0",
   "private": true,
   "type": "module",
   "description": "CLI-agnostic Academy operations core and 3-Tier academy_read@3 incremental cache",
