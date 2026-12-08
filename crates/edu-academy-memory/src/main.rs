@@ -166,6 +166,10 @@ fn run() -> Result<i32, Refusal> {
                 .map_err(|_| Refusal::usage("", "an argument is not UTF-8"))?,
         );
     }
+    if args.as_slice() == ["--version"] {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
     let mut store = None;
     if args.first().map(String::as_str) == Some("--store") {
         if args.len() < 2 {

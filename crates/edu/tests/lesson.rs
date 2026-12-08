@@ -91,3 +91,12 @@ fn edu_non_lesson_invocations_return_usage_invalid_status() {
         assert_single_line_json(&stdout, "lesson_usage_invalid");
     }
 }
+
+#[test]
+fn edu_version_prints_package_and_exits_zero() {
+    let out = run_bin(&["--version"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty(), "stderr must be empty for --version");
+    let stdout = String::from_utf8(out.stdout).expect("stdout must be UTF-8");
+    assert_eq!(stdout, format!("edu {}\n", env!("CARGO_PKG_VERSION")));
+}

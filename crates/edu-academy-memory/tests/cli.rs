@@ -124,6 +124,10 @@ fn main() {
             "every_engine_call_claims_the_academy_role",
             every_engine_call_claims_the_academy_role,
         ),
+        (
+            "version_flag_prints_package_and_exits_zero",
+            version_flag_prints_package_and_exits_zero,
+        ),
     ];
     let filters: Vec<String> = std::env::args()
         .skip(1)
@@ -1821,5 +1825,19 @@ fn import_writes_only_the_close_for_a_reminder_closed_later() {
     assert_eq!(
         stage.applied_actions()[before + 1..],
         ["open_reminder", "close_reminder"]
+    );
+}
+
+fn version_flag_prints_package_and_exits_zero() {
+    let out = Command::new(BIN)
+        .arg("--version")
+        .env("EDU_ONT_BIN", "/nonexistent/ont")
+        .output()
+        .expect("execute edu-academy-memory");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty(), "stderr must be empty for --version");
+    assert_eq!(
+        String::from_utf8(out.stdout).expect("UTF-8 stdout"),
+        format!("edu-academy-memory {}\n", env!("CARGO_PKG_VERSION"))
     );
 }
