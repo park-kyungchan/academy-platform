@@ -1,41 +1,44 @@
 # Working in academy-platform
 
-Shared rules of this host: `/root/.agents/AGENTS.md`. This page adds only what is particular to this repository. What the repository is: `README.md`. For Academy classroom practice use the [Hindsight knowledge entry](docs/academy-practical-entry.md); it holds locators only.
+Shared host rules: `/root/.agents/AGENTS.md`. Repo overview: `README.md`. Classroom practice locators: `docs/academy-practical-entry.md`.
 
-## What this is and who uses it
+## What this is
 
-Tooling for a teacher's Academy work. The route in use is the installed TypeScript Academy server (source `modules/academy-workbench/tools/academy-mcp`, registered as `academy_operations`). The Rust Cargo workspace is the replacement under construction: its crates are not installed and are not qualified for native activation. Users: the teacher, through the TypeScript server, and every agent that changes this repository.
+Tooling for Academy lesson operations. Live route: installed TypeScript MCP server (`modules/academy-workbench/tools/academy-mcp`, registered as `academy_operations`) + `edu-academy-memory` (`ontology/academy-memory.schema.json`, v2). The Rust workspace is the active migration; host delivery runs via `scripts/deliver-host.sh` (Apollo Plan/HealthGate/Rollback).
 
-## The check
+## The check & parallel CI
 
-`./check` at the root, until it prints `check: ok`; it is the file the CI job `rust` runs. It covers the default members, which equal the workspace members: `./check all` does what `./check` does. On the host it takes the build lock and makes its fixture directory by itself (do not wrap it in `flock`; do not point `CHECK_FIXTURE_BASE` under `/tmp` or inside a work tree). Builds go to `target/` in your worktree. Do not push before it passes.
+Run targeted checks locally before pushing (`./check` takes the build lock and fixture dir automatically; do not wrap in `flock` or point `CHECK_FIXTURE_BASE` under `/tmp`):
+- `./check python` — fast Python checks (~15s, no Rust lock).
+- `./check typescript` — Bun/TypeScript checks + `scripts/test-academy-mcp-install.sh`.
+- `./check rust` — Rust format, clippy, unit/ledger tests (`cargo` workspace).
+- `./check` (or `./check all`) — full suite.
+
+GitHub Actions runs `rust`, `typescript`, and `python` in parallel.
 
 ## Contracts you can break
 
 | Contract | Where | Relied on by |
 | --- | --- | --- |
-| Record store, ledger, bounds and refusal codes | `docs/academy-record-cutover.md` | `edu-academy-core` workflow, `edu-academy-teacher` draft store, the live driver |
-| The `academy` schema | `ontology/academy.schema.json`, embedded by `edu-academy-ontology` | Every store file under an owner root |
-| Engine pin (`ont*` `rev` in `Cargo.toml`) | `ontology-platform` | The ledger tests of `edu-academy-ontology` |
-| Account lock: every Rust path that authenticates to the LMS holds the shared account lock | `docs/academy-account-lock.md` | The installed TypeScript server and the lesson sessions |
-| One-field live driver input and output | `crates/edu-academy-sources/README.md` | Callers of `academy-live-driver` |
-| The `edu-academy-memory` subcommands, their output and refusal codes | `crates/edu-academy-memory/README.md` | The lesson-day session and its memory skill |
-| Crate-owned fixtures and their hashes | `docs/fixture-ownership.md` | Tests of every crate |
+| Record store, ledger, bounds, refusal codes | `docs/academy-record-cutover.md` | `edu-academy-core`, `edu-academy-teacher`, live driver |
+| `academy` & `academy_memory` schemas | `ontology/academy.schema.json`, `ontology/academy-memory.schema.json` | Store files & `edu-academy-memory` |
+| Engine pin (`ont*` `rev` in `Cargo.toml`) | `lifecycle-platform` (`engine/`) | `edu-academy-ontology` ledger tests |
+| Shared LMS account lock | `docs/academy-account-lock.md` | Installed `academy_operations` MCP & lesson sessions |
+| Live driver & `edu-academy-memory` CLIs | `crates/edu-academy-sources/README.md`, `crates/edu-academy-memory/README.md` | Lesson sessions & skills |
+| Crate-owned fixtures & hashes | `docs/fixture-ownership.md` | Workspace tests |
 
-A change of one of these says so in the pull request and comes with the test that fails on the old behaviour.
+Any contract change must state so in the PR and include a test that fails on the old behavior.
 
-## Frozen
+## Frozen & Imported boundaries
 
-The Rust MCP port `crates/edu-academy-mcp` was removed in pull request #167. Retained TypeScript/Bun reference source (`modules/`, `apps/`, `migration/`) and every file with a current Rust, live runtime or host consumer stay until their retirement conditions are met. Do not restore the retired Bun integration harness, context gates, custom receipts or automated review workflow. Historical pins and records describe their original observations, not current acceptance.
+- **Frozen**: `crates/edu-academy-mcp` was removed in PR #167. Keep `modules/`, `apps/`, `migration/` until retirement conditions hold; do not restore retired Bun harnesses or custom gates.
+- **Imported**: Never edit, format, or copy files from `imported/` (`imported/README.md`); it is excluded from Cargo and CI. Live entrypoints use `apps/academy/dc-gang-a/`.
 
-## Imported
+## Public repo safety & effects
 
-`imported/` holds two former repositories' trees and histories ([imported/README.md](imported/README.md)). Do not change, format or build a file there: the Cargo workspace excludes it, `./check` and the CI job do not read it, and no test reads it as a fixture. The Academy's entry points use `apps/academy/dc-gang-a/`, not `imported/dc-gang-a/`; the Rust migration decides what of `imported/` survives. It holds the Academy's records as they are: never copy a file from there into a fixture or another path.
-
-## Privacy and effects
-
-Preserve private context and original dated student, book and activity identities. Never read or publish credentials, use private student payloads as synthetic fixtures, contact Academy endpoints or infer operational effects from a repository check. Do not change the installed Academy bundle or host configuration as a side effect of source maintenance. Native profiles, sessions, databases, stores and credential consumers keep their owners. DailyRecord work follows [the policy](apps/academy/dc-gang-a/docs/daily-record-authoring-policy.md); drafts, review, save and transmission stay separate.
+- **Public repository**: Never commit credentials, tokens, student names, or real student payloads into source, tests, fixtures, or commits (synthetic fixtures only).
+- **Host effects**: Do not mutate installed bundles, host configs, or LMS state as a side effect of source edits. DailyRecord authoring separates drafts, review, save, and transmission (`apps/academy/dc-gang-a/docs/daily-record-authoring-policy.md`).
 
 ## Pull request
 
-One pull request per unit of work, able to merge alone; its description is your plan. Never force-push. The required check is `rust`. Review policy: `REVIEW.md`. Current user instructions and the task's `STATE.md` govern effects.
+One mergeable PR per unit of work (description = plan + verification). Never force-push. Review policy: `REVIEW.md`.
