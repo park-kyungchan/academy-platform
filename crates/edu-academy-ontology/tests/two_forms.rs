@@ -1,5 +1,6 @@
-//! The ledger store in either form: a present-core file and the second core's
-//! directory, as `ont store convert` makes it from that file. Every store is
+//! The ledger store as an `ont-sql` directory store: shared cases, copied
+//! store parity, and refusal of symlinks, legacy regular files, mismatched
+//! schema bytes, and externally planted empty directories. Every store is
 //! synthetic, made here in a root of its own; all payloads are invented.
 use edu_academy_core::{
     js::{Fault, Js, Result},
@@ -19,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The engine answers only the real and effective user ids 0 and 0.
+/// The engine CLI answers only the real and effective user ids 0 and 0.
 const IDS: (u32, u32) = (0, 0);
 
 fn hash(value: &str) -> String {
@@ -34,34 +35,6 @@ fn engine(args: &[String], stdin: &[u8]) -> Value {
 }
 fn mkdir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-}
-/// Convert `<sibling>/academy.sqlite` in place when it is a regular file: the
-/// engine's `store convert` beside it, then the directory takes the file's name.
-fn convert(sibling: &Path) {
-    let file = sibling.join("academy.sqlite");
-    if !fs::symlink_metadata(&file).unwrap().file_type().is_file() {
-        return;
-    }
-    let converted = sibling.join("academy.sqlite.converted");
-    let answer = engine(
-        &[
-            "--store".into(),
-            text(&file),
-            "store".into(),
-            "convert".into(),
-            text(&converted),
-        ],
-        b"",
-    );
-    assert_eq!(answer["status"], "ok", "{answer}");
-    fs::remove_file(&file).unwrap();
-    for name in ["academy.sqlite-wal", "academy.sqlite-shm"] {
-        let side = sibling.join(name);
-        if side.exists() {
-            fs::remove_file(side).unwrap();
-        }
-    }
-    fs::rename(converted, &file).unwrap();
 }
 /// The names below `path`, recursively, sorted.
 fn names(path: &Path) -> Vec<PathBuf> {
@@ -91,9 +64,6 @@ fn copy_tree(from: &Path, to: &Path) {
 fn is_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).unwrap().file_type().is_dir()
 }
-fn is_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).unwrap().file_type().is_file()
-}
 fn target(group: &str, field: &str, record: &str) -> AttemptTarget {
     AttemptTarget {
         group: group.into(),
@@ -112,32 +82,27 @@ fn target(group: &str, field: &str, record: &str) -> AttemptTarget {
         ],
     }
 }
-fn unavailable_without_code(result: Result<Store>) {
+fn refused_unavailable(result: Result<Store>) -> Fault {
     let fault: Fault = result.err().expect("the open must be refused");
     assert_eq!(fault.message, "workflow_ledger_unavailable");
-    assert!(
-        !fault.properties.has("engineCode"),
-        "{:?}",
-        fault.properties
-    );
+    fault
 }
 
 #[test]
-fn shared_cases_on_the_second_form() {
+fn shared_cases_on_the_sql_dir() {
     let factory = |root: &Path, owner: &Path| {
-        drop(open_store_with_ids(root, owner, &Clock, IDS)?);
+        let store = open_store_with_ids(root, owner, &Clock, IDS)?;
         let sibling = ledger_sibling(root).unwrap();
-        convert(&sibling);
         assert!(is_dir(&sibling.join("academy.sqlite")));
-        open_store_with_ids(root, owner, &Clock, IDS)
+        Ok(store)
     };
     ledger_cases::run(&factory);
     ledger_cases::run_ledgered(&factory);
 }
 
 #[test]
-fn both_forms_answer_alike() {
-    let owner = ledger_cases::root("two-forms-alike");
+fn sql_dir_and_copy_answer_alike() {
+    let owner = ledger_cases::root("sql-dir-alike");
     drop(open_store_with_ids(&owner.join("a"), &owner, &Clock, IDS).unwrap());
     let a = EngineLedger::with_ids(owner.join("a.ledger/academy.sqlite"), &Clock, IDS);
     let first = target("S1", "homework", "R1");
@@ -168,8 +133,7 @@ fn both_forms_answer_alike() {
     );
     copy_tree(&owner.join("a"), &owner.join("b"));
     copy_tree(&owner.join("a.ledger"), &owner.join("b.ledger"));
-    convert(&owner.join("b.ledger"));
-    assert!(is_file(&owner.join("a.ledger/academy.sqlite")));
+    assert!(is_dir(&owner.join("a.ledger/academy.sqlite")));
     assert!(is_dir(&owner.join("b.ledger/academy.sqlite")));
     let b = EngineLedger::with_ids(owner.join("b.ledger/academy.sqlite"), &Clock, IDS);
     let reads = |ledger: &EngineLedger| {
@@ -215,105 +179,91 @@ fn both_forms_answer_alike() {
             format!("{:?}", ledger.begin(&long, &third, &digest, &Clock)),
         ]
     };
-    let present = calls(&a);
-    assert_eq!(present[0], "Ok(false)");
-    assert!(present[1].starts_with("Err(") && present[1].contains("workflow_attempt_fenced"));
-    assert_eq!(present[2], "Ok(true)");
-    assert_eq!(present[3], "Ok(true)");
-    assert!(present[4].starts_with("Err("));
+    let first_answers = calls(&a);
+    assert_eq!(first_answers[0], "Ok(false)");
+    assert!(
+        first_answers[1].starts_with("Err(")
+            && first_answers[1].contains("workflow_attempt_fenced")
+    );
+    assert_eq!(first_answers[2], "Ok(true)");
+    assert_eq!(first_answers[3], "Ok(true)");
+    assert!(first_answers[4].starts_with("Err("));
     let refused = a.begin(&long, &third, &digest, &Clock).unwrap_err();
     assert_eq!(refused.message, "workflow_ledger_unavailable");
     assert_eq!(
         refused.properties.get("engineCode"),
         &Js::from("execution_key_too_large")
     );
-    assert_eq!(present, calls(&b));
+    assert_eq!(first_answers, calls(&b));
     let after = reads(&a);
     assert_ne!(before, after);
     assert_eq!(after, reads(&b));
-    assert!(is_file(&owner.join("a.ledger/academy.sqlite")));
+    assert!(is_dir(&owner.join("a.ledger/academy.sqlite")));
     assert!(is_dir(&owner.join("b.ledger/academy.sqlite")));
     fs::remove_dir_all(owner).unwrap();
 }
 
 #[test]
-fn the_open_reads_the_form_from_the_path() {
-    let owner = ledger_cases::root("two-forms-path");
+fn open_refuses_symlinks_and_files_without_mutating() {
+    let owner = ledger_cases::root("sql-dir-path");
     let root = owner.join("store");
     let sibling = owner.join("store.ledger");
     let path = sibling.join("academy.sqlite");
     drop(open_store_with_ids(&root, &owner, &Clock, IDS).unwrap());
-    assert!(is_file(&path));
-    drop(open_store_with_ids(&root, &owner, &Clock, IDS).unwrap());
-    assert!(is_file(&path));
-    let first = target("S1", "homework", "R1");
-    let present = EngineLedger::with_ids(path.clone(), &Clock, IDS);
-    assert!(
-        present
-            .begin("k1", &first, &hash("execution"), &Clock)
-            .unwrap()
-    );
-    let elsewhere = owner.join("elsewhere");
-    let answer = engine(
-        &[
-            "--store".into(),
-            text(&path),
-            "store".into(),
-            "convert".into(),
-            text(&elsewhere),
-        ],
-        b"",
-    );
-    assert_eq!(answer["status"], "ok", "{answer}");
-    convert(&sibling);
     assert!(is_dir(&path));
     let listed = names(&sibling);
     drop(open_store_with_ids(&root, &owner, &Clock, IDS).unwrap());
     assert!(is_dir(&path));
     assert_eq!(listed, names(&sibling));
-    let converted = EngineLedger::with_ids(path.clone(), &Clock, IDS);
-    let other = EngineLedger::with_ids(elsewhere.clone(), &Clock, IDS);
-    let attempt = format!("{:?}", converted.attempt("k1"));
-    assert!(attempt.starts_with("Ok(Some("), "{attempt}");
-    assert_eq!(attempt, format!("{:?}", other.attempt("k1")));
-    assert_eq!(
-        format!("{:?}", AttemptLedger::attempts(&converted, "S1", 10)),
-        format!("{:?}", AttemptLedger::attempts(&other, "S1", 10))
-    );
-    assert_eq!(
-        format!("{:?}", converted.open_on(&first)),
-        format!("{:?}", other.open_on(&first))
-    );
 
-    let linked = ledger_cases::root("two-forms-symlink");
+    let linked = ledger_cases::root("sql-dir-symlink");
     let linked_sibling = linked.join("store.ledger");
     mkdir(&linked_sibling);
-    symlink(&elsewhere, linked_sibling.join("academy.sqlite")).unwrap();
-    let held = names(&elsewhere);
-    let fault = open_store_with_ids(&linked.join("store"), &linked, &Clock, IDS)
-        .err()
-        .expect("a symlink is opened by the present core and refused");
-    assert_eq!(fault.message, "workflow_ledger_unavailable");
+    symlink(&path, linked_sibling.join("academy.sqlite")).unwrap();
+    let held = names(&path);
+    refused_unavailable(open_store_with_ids(
+        &linked.join("store"),
+        &linked,
+        &Clock,
+        IDS,
+    ));
     assert!(
         fs::symlink_metadata(linked_sibling.join("academy.sqlite"))
             .unwrap()
             .file_type()
             .is_symlink()
     );
-    assert_eq!(held, names(&elsewhere));
+    assert_eq!(held, names(&path));
     fs::remove_dir_all(linked).unwrap();
+
+    let legacy_file = ledger_cases::root("sql-dir-legacy-file");
+    let file_sibling = legacy_file.join("store.ledger");
+    mkdir(&file_sibling);
+    fs::write(file_sibling.join("academy.sqlite"), b"legacy").unwrap();
+    refused_unavailable(open_store_with_ids(
+        &legacy_file.join("store"),
+        &legacy_file,
+        &Clock,
+        IDS,
+    ));
+    assert_eq!(
+        fs::read(file_sibling.join("academy.sqlite")).unwrap(),
+        b"legacy"
+    );
+    fs::remove_dir_all(legacy_file).unwrap();
     fs::remove_dir_all(owner).unwrap();
 }
 
 #[test]
-fn a_second_form_store_of_another_schema_is_refused() {
-    let owner = ledger_cases::root("two-forms-other-schema");
+fn store_of_another_schema_or_empty_dir_is_refused() {
+    let owner = ledger_cases::root("sql-dir-other-schema");
     let sibling = owner.join("store.ledger");
     mkdir(&sibling);
     let schema = owner.join("other.schema.json");
     let other = format!("{SCHEMA}\n");
     fs::write(&schema, &other).unwrap();
     let path = sibling.join("academy.sqlite");
+    mkdir(&path);
     let installed = engine(
         &[
             "--store".into(),
@@ -327,17 +277,20 @@ fn a_second_form_store_of_another_schema_is_refused() {
         b"",
     );
     assert_eq!(installed["status"], "ok", "{installed}");
-    convert(&sibling);
     assert!(is_dir(&path));
-    unavailable_without_code(open_store_with_ids(
+    let fault = refused_unavailable(open_store_with_ids(
         &owner.join("store"),
         &owner,
         &Clock,
         IDS,
     ));
+    assert_eq!(
+        fault.properties.get("engineCode"),
+        &Js::from("schema_version_conflict")
+    );
     let described = engine(
         &[
-            "--sql-store".into(),
+            "--store".into(),
             text(&path),
             "--now".into(),
             "5".into(),
@@ -353,16 +306,21 @@ fn a_second_form_store_of_another_schema_is_refused() {
     assert_ne!(hash(&other), hash(SCHEMA));
     fs::remove_dir_all(owner).unwrap();
 
-    let empty = ledger_cases::root("two-forms-empty");
+    let empty = ledger_cases::root("sql-dir-empty");
     let sibling = empty.join("store.ledger");
     mkdir(&sibling);
     mkdir(&sibling.join("academy.sqlite"));
-    unavailable_without_code(open_store_with_ids(
+    let fault = refused_unavailable(open_store_with_ids(
         &empty.join("store"),
         &empty,
         &Clock,
         IDS,
     ));
+    assert!(
+        !fault.properties.has("engineCode"),
+        "{:?}",
+        fault.properties
+    );
     assert!(is_dir(&sibling.join("academy.sqlite")));
     assert!(!sibling.join("academy.sqlite/academy.sqlite").exists());
     assert_eq!(

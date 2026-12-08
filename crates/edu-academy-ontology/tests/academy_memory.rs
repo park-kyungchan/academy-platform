@@ -1,7 +1,8 @@
 //! The schema `academy_memory` checked, installed and applied by the pinned
-//! engine on disposable stores: invented students and texts only. A roles file
-//! beside each store lists `uid:0` and the owner of the store's directory with
-//! the role `academy`, which the schema's one grant needs.
+//! `ont-sql` engine on disposable directory stores: invented students and texts
+//! only. A `roles.json` inside each store directory lists `uid:0` and the owner
+//! of the store directory with the role `academy`, which the schema's one grant
+//! needs.
 use edu_academy_ontology::ACADEMY_MEMORY_SCHEMA;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -43,17 +44,18 @@ impl Env {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
+        let store = root.join("store");
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&root)
+            .create(&store)
             .unwrap();
-        let owner = fs::metadata(&root).unwrap().uid();
+        let owner = fs::metadata(&store).unwrap().uid();
         let mut principals = serde_json::Map::new();
         for uid in [0, owner] {
             principals.insert(format!("uid:{uid}"), json!(["academy", "lead"]));
         }
-        let roles = root.join("roles.json");
+        let roles = store.join("roles.json");
         fs::write(&roles, json!({"principals": principals}).to_string()).unwrap();
         fs::set_permissions(&roles, fs::Permissions::from_mode(0o644)).unwrap();
         let env = Self {
@@ -76,10 +78,18 @@ impl Env {
         );
         env
     }
+    fn store(&self) -> PathBuf {
+        self.root.join("store")
+    }
+    fn context(&self, role: Option<&str>) -> ont::Context {
+        let mut ctx = ont::Context::new(self.store(), NOW);
+        ctx.role = role.map(str::to_string);
+        ctx
+    }
     fn run(&self, args: &[&str], stdin: &[u8]) -> (i32, Value) {
         let mut all: Vec<String> = vec![
             "--store".into(),
-            self.root.join("store.sqlite").display().to_string(),
+            self.store().display().to_string(),
             "--now".into(),
             NOW.to_string(),
         ];
@@ -121,13 +131,16 @@ impl Env {
     }
     /// The rows of a view after its two header lines.
     fn rows(&self, view: &str, args: Value) -> Vec<String> {
-        let req = json!({"op":"render","view":view,"args":args});
-        let (code, ans) = self.run(&["render"], req.to_string().as_bytes());
-        assert_eq!(code, 0, "{ans}");
-        let result = if ans["result"].is_object() {
-            &ans["result"]
-        } else {
-            &ans
+        let req = ont::render::RenderRequest::parse(
+            json!({"op":"render","view":view,"args":args})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let ans = ont::render::render(&self.context(Some("academy")), &req).unwrap();
+        let result = match ans {
+            ont::Answer::Enveloped { result, .. } | ont::Answer::Plain(result) => result,
+            ont::Answer::Failed { result, .. } => panic!("render {view} failed: {result}"),
         };
         let md = result["markdown"].as_str().unwrap();
         let rows: Vec<String> = md
@@ -284,13 +297,25 @@ fn an_action_needs_the_academy_role() {
     assert_eq!(ans["code"], "not_granted", "{ans}");
     let ans = env.apply_as("register_student", parameters, Some("academy"));
     assert_eq!(ans["result"]["outcome"], "applied", "{ans}");
-    // A read on the present core takes no role.
-    let req = json!({"object_type":"student"});
-    let (code, ans) = env.run(&["search"], req.to_string().as_bytes());
-    assert_eq!(code, 0, "{ans}");
-    let objects = ans["result"]["objects"].as_array().unwrap();
-    assert_eq!(objects.len(), 1, "{ans}");
-    assert_eq!(objects[0]["id"]["native_key"], "stu-a", "{ans}");
+    // On ont-sql a read binds its role: without `academy` it answers `unavailable`.
+    let req =
+        ont::search::SearchRequest::parse(json!({"object_type":"student"}).to_string().as_bytes())
+            .unwrap();
+    for denied in [None, Some("lead")] {
+        let err = ont::search::search(&env.context(denied), &req).unwrap_err();
+        match err {
+            ont::Failure::Refused(r) => assert_eq!(r.code, "unavailable", "role={denied:?}: {r:?}"),
+            other => panic!("expected refused unavailable for role={denied:?}, got {other:?}"),
+        }
+    }
+    let ans = ont::search::search(&env.context(Some("academy")), &req).unwrap();
+    let result = match ans {
+        ont::Answer::Enveloped { result, .. } | ont::Answer::Plain(result) => result,
+        ont::Answer::Failed { result, .. } => panic!("search failed: {result}"),
+    };
+    let objects = result["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), 1, "{result}");
+    assert_eq!(objects[0]["id"]["native_key"], "stu-a", "{result}");
 }
 
 #[test]

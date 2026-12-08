@@ -18,12 +18,14 @@ use ont_core::{Id, Namespace};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    fs::{self, DirBuilder},
+    os::unix::fs::DirBuilderExt,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const MAX_EXECUTION_KEY_BYTES: usize = 8192;
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const SCHEMA: &str = include_str!("../../../ontology/academy.schema.json");
 
@@ -48,35 +50,8 @@ pub const ACADEMY_READ_SPOOL_ROOT: &str = "/var/lib/academy-read/spool";
 pub struct EngineLedger {
     store: PathBuf,
     read_time: u64,
-    /// The real and effective user ids given to the second core; `None` runs nothing there.
-    ids: Option<(u32, u32)>,
 }
-/// The form of a ledger store, read from the file type at its path, never its name:
-/// a directory (as `ont store convert` makes it) is the second core's; anything else
-/// (a file, an absent path, a symlink, an unreadable path) is the present core's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
-    Present,
-    Second,
-}
-fn store_form(path: &Path) -> Form {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_dir() => Form::Second,
-        _ => Form::Present,
-    }
-}
-/// The real and effective user ids of this process: the first two numbers of the
-/// `Uid:` line of its status file.
-fn process_ids() -> Option<(u32, u32)> {
-    let status = fs::read_to_string("/proc/self/status").ok()?;
-    let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
-    let mut numbers = line.split_whitespace().map(str::parse::<u32>);
-    match (numbers.next(), numbers.next()) {
-        (Some(Ok(real)), Some(Ok(effective))) => Some((real, effective)),
-        _ => None,
-    }
-}
-/// One engine answer of either core.
+/// One engine answer.
 #[derive(Debug)]
 enum Reply {
     Answered(Value),
@@ -85,7 +60,7 @@ enum Reply {
     Unexpected,
 }
 impl Reply {
-    fn present(result: std::result::Result<Answer, Failure>) -> Self {
+    fn from_result(result: std::result::Result<Answer, Failure>) -> Self {
         match result {
             Ok(Answer::Enveloped { result, .. }) => Reply::Answered(result),
             Ok(_) => Reply::Unexpected,
@@ -95,44 +70,6 @@ impl Reply {
             },
             Err(Failure::Internal(i)) => Reply::Failed(i.code.into()),
         }
-    }
-}
-/// `ont::run` on the second core at `path`: `--sql-store <path> --now <now>`, then
-/// `args`, with `body` as standard input. Only its standard output is read.
-fn run_second(
-    path: &Path,
-    now: u64,
-    ids: Option<(u32, u32)>,
-    args: &[&str],
-    body: &Value,
-) -> Reply {
-    let (Some((real, effective)), Some(path)) = (ids, path.to_str()) else {
-        return Reply::Unexpected;
-    };
-    let mut all = vec![
-        "--sql-store".to_string(),
-        path.to_string(),
-        "--now".to_string(),
-        now.to_string(),
-    ];
-    all.extend(args.iter().map(|a| a.to_string()));
-    let out = ont::run(&all, body.to_string().as_bytes(), real, effective);
-    let Ok(reply) = serde_json::from_str::<Value>(out.stdout.trim()) else {
-        return Reply::Unexpected;
-    };
-    let code = reply.get("code").and_then(Value::as_str);
-    match (reply.get("status").and_then(Value::as_str), code) {
-        (Some("ok"), _) => match reply.get("result") {
-            Some(result) => Reply::Answered(result.clone()),
-            None => Reply::Unexpected,
-        },
-        (Some("refused"), Some(code)) => Reply::Refused {
-            code: code.into(),
-            failed: reply.get("failed").cloned(),
-        },
-        (Some("refused"), None) => Reply::Unexpected,
-        (Some(_), Some(code)) => Reply::Failed(code.into()),
-        _ => Reply::Unexpected,
     }
 }
 fn hash(value: &str) -> String {
@@ -158,13 +95,6 @@ fn request_id(action: char, key: &str, digest: &str) -> String {
 }
 fn unavailable() -> Fault {
     Fault::error("workflow_ledger_unavailable")
-}
-fn engine_failure(failure: Failure) -> Fault {
-    let code = match failure {
-        Failure::Refused(r) => r.code,
-        Failure::Internal(i) => i.code,
-    };
-    engine_code(code.into())
 }
 fn engine_code(code: String) -> Fault {
     Fault::from_parts(
@@ -237,25 +167,17 @@ fn mutation_answer(reply: Reply, kind: Mutation) -> Result<bool> {
     }
 }
 impl EngineLedger {
-    /// The owner must have opened and installed the schema in this store first.
+    /// The owner must have opened and installed the schema in this `ont-sql` directory store first.
     /// Reads use the core Runtime's opening time; mutations use their call's Runtime.
     pub fn new(store: PathBuf, runtime: &dyn Runtime) -> Self {
-        Self::opened(store, runtime, process_ids())
-    }
-    /// As `new`, with the real and effective user ids the second core is run with
-    /// (the caller passes its own, as `edu` does).
-    pub fn with_ids(store: PathBuf, runtime: &dyn Runtime, ids: (u32, u32)) -> Self {
-        Self::opened(store, runtime, Some(ids))
-    }
-    fn opened(store: PathBuf, runtime: &dyn Runtime, ids: Option<(u32, u32)>) -> Self {
         Self {
             store,
             read_time: runtime.epoch_ms() / 1000,
-            ids,
         }
     }
-    fn second(&self, now: u64, args: &[&str], body: &Value) -> Reply {
-        run_second(&self.store, now, self.ids, args, body)
+    /// Compatibility alias for [`EngineLedger::new`]; the `ont-sql` library calls read kernel identity directly.
+    pub fn with_ids(store: PathBuf, runtime: &dyn Runtime, _ids: (u32, u32)) -> Self {
+        Self::new(store, runtime)
     }
     fn context(&self, now: u64) -> Context {
         let mut ctx = Context::new(self.store.clone(), now);
@@ -265,26 +187,19 @@ impl EngineLedger {
     }
     fn apply(&self, action: &str, parameters: Value, rid: String, clock: &dyn Runtime) -> Reply {
         let now = clock.epoch_ms() / 1000;
-        match store_form(&self.store) {
-            Form::Present => Reply::present(apply_action(
-                &self.context(now),
-                &ApplyActionRequest {
-                    op: None,
-                    action_type: action.into(),
-                    domain: None,
-                    parameters,
-                    agent: None,
-                    session: None,
-                    expected: None,
-                    request_id: Some(rid),
-                },
-            )),
-            Form::Second => self.second(
-                now,
-                &["action", "apply", "--client", "edu-academy"],
-                &json!({"action_type":action,"parameters":parameters,"request_id":rid,"agent":"ledger"}),
-            ),
-        }
+        Reply::from_result(apply_action(
+            &self.context(now),
+            &ApplyActionRequest {
+                op: None,
+                action_type: action.into(),
+                domain: None,
+                parameters,
+                agent: None,
+                session: None,
+                expected: None,
+                request_id: Some(rid),
+            },
+        ))
     }
     pub fn begin(
         &self,
@@ -362,20 +277,13 @@ impl EngineLedger {
         }
     }
     pub fn attempt(&self, key: &str) -> Result<Option<Attempt>> {
-        let reply = match store_form(&self.store) {
-            Form::Present => Reply::present(get(
-                &self.context(self.read_time),
-                &GetRequest {
-                    op: None,
-                    id: id("save_attempt", key),
-                },
-            )),
-            Form::Second => self.second(
-                self.read_time,
-                &["get"],
-                &json!({"id":id("save_attempt", key)}),
-            ),
-        };
+        let reply = Reply::from_result(get(
+            &self.context(self.read_time),
+            &GetRequest {
+                op: None,
+                id: id("save_attempt", key),
+            },
+        ));
         let result = match reply {
             Reply::Refused { code, .. } if code == "unavailable" => return Ok(None),
             other => answer(other)?,
@@ -391,25 +299,14 @@ impl EngineLedger {
         let mut continuation = None;
         while attempts.len() < limit {
             let page = (limit - attempts.len()).min(1000) as u64;
-            let reply = match store_form(&self.store) {
-                Form::Present => {
-                    let request = SearchRequest {
-                        op: None,
-                        object_type: "save_attempt".into(),
-                        filter: Some(
-                            serde_json::from_value(filter.clone()).map_err(|_| unavailable())?,
-                        ),
-                        limit: Some(page),
-                        continuation: continuation.clone(),
-                    };
-                    Reply::present(search(&self.context(self.read_time), &request))
-                }
-                Form::Second => self.second(
-                    self.read_time,
-                    &["search"],
-                    &json!({"object_type":"save_attempt","where":filter,"limit":page,"continuation":continuation}),
-                ),
+            let request = SearchRequest {
+                op: None,
+                object_type: "save_attempt".into(),
+                filter: Some(serde_json::from_value(filter.clone()).map_err(|_| unavailable())?),
+                limit: Some(page),
+                continuation: continuation.clone(),
             };
+            let reply = Reply::from_result(search(&self.context(self.read_time), &request));
             let result = answer(reply)?;
             if result["basis"]["qualified"] != true {
                 return Err(unavailable());
@@ -529,28 +426,21 @@ fn decode_attempt(object: &Value) -> Result<Attempt> {
     })
 }
 /// Open the private engine ledger beside the body root. The ledger store
-/// `academy.sqlite` is read in either form, by its path: a file through the present
-/// core (created, and upgraded before reads, as before), a directory (as
-/// `ont store convert` makes it) through the second core; the crate converts nothing.
-/// The second core is run with this process's real and effective user ids.
+/// `academy.sqlite` is an `ont-sql` directory store, created and upgraded
+/// before reads as needed.
 pub fn open_store(root: &Path, owner_root: &Path, runtime: &dyn Runtime) -> Result<Store> {
-    open(root, owner_root, runtime, process_ids())
+    open(root, owner_root, runtime)
 }
-/// As `open_store`, with the real and effective user ids the second core is run with.
+/// Compatibility alias for [`open_store`].
 pub fn open_store_with_ids(
     root: &Path,
     owner_root: &Path,
     runtime: &dyn Runtime,
-    ids: (u32, u32),
+    _ids: (u32, u32),
 ) -> Result<Store> {
-    open(root, owner_root, runtime, Some(ids))
+    open(root, owner_root, runtime)
 }
-fn open(
-    root: &Path,
-    owner_root: &Path,
-    runtime: &dyn Runtime,
-    ids: Option<(u32, u32)>,
-) -> Result<Store> {
+fn open(root: &Path, owner_root: &Path, runtime: &dyn Runtime) -> Result<Store> {
     let sibling =
         ledger_sibling(root).ok_or_else(|| Fault::error("workflow_ledger_root_required"))?;
     let root = root.components().collect::<PathBuf>();
@@ -593,55 +483,26 @@ fn open(
         .create(&sibling)
         .map_err(|_| unavailable())?;
     let path = sibling.join("academy.sqlite");
-    if store_form(&path) == Form::Second {
-        // Read only: a second-form store is never installed or converted here.
-        let described = answer(run_second(
-            &path,
-            runtime.epoch_ms() / 1000,
-            ids,
-            &["describe"],
-            &json!({}),
-        ))?;
-        let schema = hash(SCHEMA);
-        let pinned = described["domains"].as_array().is_some_and(|domains| {
-            domains.iter().any(|d| {
-                d["domain"].as_str() == Some("academy")
-                    && d["sha256"].as_str() == Some(schema.as_str())
-            })
-        });
-        if !pinned {
-            return Err(unavailable());
-        }
-        return Store::open_with_ledger(
-            root,
-            owner_root,
-            Box::new(EngineLedger::opened(path, runtime, ids)),
-        );
+    if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        initialize_engine(&path, runtime, || Ok(()))?;
     }
-    initialize_engine(&path, runtime, || Ok(()))?;
-    let mut engine = ont_store::Store::open_schema_existing_writable(&path)
-        .map_err(|e| engine_failure(Failure::Refused(ont::Refusal::new(e.code))))?;
-    let pins = engine.schema_pins().map_err(|_| unavailable())?;
-    if pins
-        .get("academy")
-        .is_none_or(|pin| pin.sha256 != hash(SCHEMA))
-    {
+    let mut engine = ont_sql::Store::open(&path).map_err(|e| engine_code(e.code.into()))?;
+    let Some(pin) = engine.schema_set().pins().get("academy") else {
+        return Err(unavailable());
+    };
+    if pin.sha256 != hash(SCHEMA) {
         engine
             .install_schema(
                 SCHEMA.as_bytes(),
-                ont_store::schema_mode::InstallArgs {
+                &ont_sql::Install {
                     installed_at: runtime.epoch_ms() / 1000,
                     ..Default::default()
                 },
             )
-            .map_err(|e| engine_failure(Failure::Refused(ont::Refusal::new(e.code))))?;
+            .map_err(|e| engine_code(e.code.into()))?;
     }
     drop(engine);
-    Store::open_with_ledger(
-        root,
-        owner_root,
-        Box::new(EngineLedger::opened(path, runtime, ids)),
-    )
+    Store::open_with_ledger(root, owner_root, Box::new(EngineLedger::new(path, runtime)))
 }
 // The callback lets unit controls stop or interleave exactly before publication.
 fn initialize_engine(
@@ -649,7 +510,7 @@ fn initialize_engine(
     runtime: &dyn Runtime,
     before_publish: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    if path.exists() {
+    if fs::symlink_metadata(path).is_ok() {
         return Ok(());
     }
     let sibling = path.parent().ok_or_else(unavailable)?;
@@ -657,40 +518,41 @@ fn initialize_engine(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| unavailable())?
         .as_nanos();
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let temp = sibling.join(format!(
-        ".academy.sqlite.new-{}-{suffix}",
+        ".academy.sqlite.new-{}-{suffix}-{seq}",
         std::process::id()
     ));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&temp)
         .map_err(|_| unavailable())?;
-    // A killed initializer's temporary file is never read and is left in place.
-    // A kill between link and removal leaves a second hard link of the live store;
-    // nothing opens that name, and cleanup may only unlink it.
-    let mut engine = ont_store::Store::open_schema(&temp)
-        .map_err(|e| engine_failure(Failure::Refused(ont::Refusal::new(e.code))))?;
+    // A killed initializer's temporary directory is never read and is left in place.
+    let mut engine = ont_sql::Store::open(&temp).map_err(|e| engine_code(e.code.into()))?;
     engine
         .install_schema(
             SCHEMA.as_bytes(),
-            ont_store::schema_mode::InstallArgs {
+            &ont_sql::Install {
                 installed_at: runtime.epoch_ms() / 1000,
                 ..Default::default()
             },
         )
-        .map_err(|e| engine_failure(Failure::Refused(ont::Refusal::new(e.code))))?;
+        .map_err(|e| engine_code(e.code.into()))?;
     drop(engine);
-    file.sync_all().map_err(|_| unavailable())?;
-    drop(file);
+    edu_academy_core::workflow::store::sync_dir(&temp)?;
     before_publish()?;
-    match fs::hard_link(&temp, path) {
+    match fs::rename(&temp, path) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            let _ = fs::remove_dir_all(&temp);
+        }
         Err(_) => return Err(unavailable()),
     }
-    fs::remove_file(temp).map_err(|_| unavailable())?;
     edu_academy_core::workflow::store::sync_dir(sibling)
 }
 fn has_entries(path: &Path) -> Result<bool> {
@@ -788,11 +650,8 @@ mod constructor_controls {
             leftovers[0].exists(),
             "interrupted temporaries are left untouched"
         );
-        let mut engine = ont_store::Store::open_schema_existing_writable(&path).unwrap();
-        assert_eq!(
-            engine.schema_pins().unwrap()["academy"].sha256,
-            hash(SCHEMA)
-        );
+        let engine = ont_sql::Store::open(&path).unwrap();
+        assert_eq!(engine.schema_set().pins()["academy"].sha256, hash(SCHEMA));
         drop(engine);
         fs::remove_dir_all(owner).unwrap();
     }

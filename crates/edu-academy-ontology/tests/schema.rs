@@ -7,12 +7,12 @@ use ont::{
     search::{SearchRequest, search},
 };
 use ont_core::{Id, Namespace};
-use ont_store::{Store, schema_mode::InstallArgs};
+use ont_sql::{Edit, Install, Store};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::PathBuf,
     sync::{
         Arc, Barrier,
@@ -106,17 +106,12 @@ impl Scene {
             .create(&root)
             .unwrap();
         let path = root.join("academy.sqlite");
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap();
-        let mut store = Store::open_schema(&path).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let mut store = Store::open(&path).unwrap();
         let pin = store
             .install_schema(
                 SCHEMA.as_bytes(),
-                InstallArgs {
+                &Install {
                     installed_at: Clock.epoch_ms() / 1000,
                     ..Default::default()
                 },
@@ -218,10 +213,17 @@ impl Drop for Scene {
 #[test]
 fn schema_checked_by_engine() {
     let scene = Scene::new();
-    let mut store = Store::open_schema_existing(&scene.ctx.store).unwrap();
-    assert_eq!(store.schema_pins().unwrap()["academy"].sha256, hash(SCHEMA));
+    let store = Store::open(&scene.ctx.store).unwrap();
+    assert_eq!(store.schema_set().pins()["academy"].sha256, hash(SCHEMA));
     assert_eq!(
         fs::metadata(&scene.ctx.store).unwrap().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(scene.ctx.store.join("academy.sqlite"))
+            .unwrap()
+            .mode()
+            & 0o777,
         0o600
     );
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
@@ -517,7 +519,8 @@ fn engine_costs_with_other_students() {
     // Separate store: exactly 300 attempts with three attempt actions each.
     let size = Scene::new();
     size.register("size-student");
-    let baseline = fs::metadata(&size.ctx.store).unwrap().len();
+    let db_file = size.ctx.store.join("academy.sqlite");
+    let baseline = fs::metadata(&db_file).unwrap().len();
     for count in 0..300 {
         let key = format!("size-{count}");
         assert_eq!(applied(size.begin("size-student", &key)), "applied");
@@ -527,14 +530,13 @@ fn engine_costs_with_other_students() {
             "applied"
         );
     }
-    let bytes = fs::metadata(&size.ctx.store).unwrap().len();
+    let bytes = fs::metadata(&db_file).unwrap().len();
     let found = size.search(json!({"eq":["student",id("student","size-student")]}));
     assert_eq!(found["objects"].as_array().unwrap().len(), 300);
     println!(
-        "SIZE attempts=300 three_actions_each=true sqlite_bytes={bytes} bytes_per_attempt={:.3} baseline_bytes={baseline} delta_per_attempt={:.3} edits_bytes={}",
+        "SIZE attempts=300 three_actions_each=true sqlite_bytes={bytes} bytes_per_attempt={:.3} baseline_bytes={baseline} delta_per_attempt={:.3}",
         bytes as f64 / 300.0,
         (bytes - baseline) as f64 / 300.0,
-        fs::metadata(size.root.join("edits.jsonl")).unwrap().len()
     );
 }
 
@@ -871,21 +873,27 @@ fn shared_cases_on_engine() {
 }
 
 fn append_changed(s: &Scene, key: &str, change: impl FnOnce(&mut ont_core::Observation)) {
-    let mut db = Store::open_schema_existing_writable(&s.ctx.store).unwrap();
-    let head = db.head(&id("save_attempt", key)).unwrap().unwrap();
-    let mut observation = head.head.observation;
+    let mut db = Store::open(&s.ctx.store).unwrap();
+    let native_key = hash(key);
+    let head = db
+        .head("academy", "save_attempt", &native_key)
+        .unwrap()
+        .unwrap();
+    let rows = db.history("academy", "save_attempt", &native_key).unwrap();
+    let mut observation = ont_sql::fold(&rows).pop().unwrap();
     observation.supersedes = Some(observation.revision.clone());
     observation.revision = hash("invented correction");
     observation.change = ont_core::Change::Correction;
     change(&mut observation);
-    db.append_schema(
-        &[ont_store::Append {
-            id: head.id,
-            scope: head.scope,
-            observation,
-        }],
-        Clock.epoch_ms() / 1000,
-    )
+    db.write("academy", |tx| {
+        tx.append(&Edit {
+            object_type: "save_attempt".into(),
+            key: native_key.clone(),
+            scope: head.scope.clone(),
+            observation: observation.clone(),
+            ingested_at: Clock.epoch_ms() / 1000,
+        })
+    })
     .unwrap();
 }
 #[test]
@@ -956,25 +964,35 @@ fn attempts_and_open_on_are_paged_without_bodies() {
     ledger
         .begin("seed", &target("S1"), &hash("execution"), &Clock)
         .unwrap();
-    let mut db = Store::open_schema_existing_writable(&s.ctx.store).unwrap();
-    let head = db.head(&id("save_attempt", "seed")).unwrap().unwrap();
-    let rows = (0..1002)
-        .map(|i| {
+    let mut db = Store::open(&s.ctx.store).unwrap();
+    let seed_key = hash("seed");
+    let head = db
+        .head("academy", "save_attempt", &seed_key)
+        .unwrap()
+        .unwrap();
+    let base_obs = ont_sql::fold(&db.history("academy", "save_attempt", &seed_key).unwrap())
+        .pop()
+        .unwrap();
+    db.write("academy", |tx| {
+        for i in 0..1002 {
             let key = format!("invented-page-{i}");
-            let mut observation = head.head.observation.clone();
+            let mut observation = base_obs.clone();
             observation.revision = hash(&key);
             observation.fields.insert(
                 "execution_key".into(),
                 ont_core::Knowledge::Value(json!(key)),
             );
-            ont_store::Append {
-                id: id("save_attempt", &key),
+            tx.append(&Edit {
+                object_type: "save_attempt".into(),
+                key: hash(&key),
                 scope: head.scope.clone(),
                 observation,
-            }
-        })
-        .collect::<Vec<_>>();
-    db.append_schema(&rows, Clock.epoch_ms() / 1000).unwrap();
+                ingested_at: Clock.epoch_ms() / 1000,
+            })?;
+        }
+        Ok(())
+    })
+    .unwrap();
     drop(db);
     assert_eq!(ledger.attempts("S1", 0).unwrap().len(), 0);
     assert_eq!(ledger.attempts("S1", 3).unwrap().len(), 3);
@@ -1133,21 +1151,27 @@ fn reopen_after_restart_and_store_beside_root() {
         0o700
     );
     let path = s.root.join("store.ledger/academy.sqlite");
-    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
+    let db_file = path.join("academy.sqlite");
+    assert_eq!(fs::metadata(&db_file).unwrap().mode() & 0o777, 0o600);
     let ledger = edu_academy_ontology::EngineLedger::new(path.clone(), &Clock);
     assert!(
         ledger
             .begin("original", &target("S1"), &hash("execution"), &Clock)
             .unwrap()
     );
-    let before = fs::read(&path).unwrap();
+    let before = fs::read(&db_file).unwrap();
     drop(core);
     assert!(
         edu_academy_ontology::open_store(&root, &s.root, &Clock)
             .unwrap()
             .ledgered()
     );
-    assert_eq!(fs::read(&path).unwrap(), before, "reopen installs nothing");
+    assert_eq!(
+        fs::read(&db_file).unwrap(),
+        before,
+        "reopen installs nothing"
+    );
     assert_eq!(
         edu_academy_ontology::EngineLedger::new(path, &Clock)
             .attempts("S1", 10)
@@ -1186,25 +1210,42 @@ fn startup_writable_open_upgrades_old_projection() {
     let root = s.root.join("store");
     edu_academy_ontology::open_store(&root, &s.root, &Clock).unwrap();
     let path = s.root.join("store.ledger/academy.sqlite");
+    let db_file = path.join("academy.sqlite");
     let ledger = edu_academy_ontology::EngineLedger::new(path.clone(), &Clock);
     ledger
         .begin("original", &target("S1"), &hash("execution"), &Clock)
         .unwrap();
-    // Only the disposable fixture is changed: reproduce the older projection marker.
-    let output = std::process::Command::new("python3").args(["-c", "import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db:\n db.execute('UPDATE candidate_generation SET semantics_version=0 WHERE singleton=1')"]).arg(&path).output().unwrap();
+    // Only the disposable fixture is changed: reproduce the upgradable v1 format marker (R32).
+    let output = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db:\n db.execute('PRAGMA user_version = 1')",
+        ])
+        .arg(&db_file)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        Store::open_schema_existing(&path).err().unwrap().code,
-        "store_upgrade_required"
-    );
     edu_academy_ontology::open_store(&root, &s.root, &Clock)
-        .expect("startup writable open must upgrade older projection before reads");
+        .expect("startup open must upgrade v1 ont-sql file to current user_version");
+    let version = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db:\n print(db.execute('PRAGMA user_version').fetchone()[0])",
+        ])
+        .arg(&db_file)
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).trim(),
+        ont_sql::USER_VERSION.to_string()
+    );
     assert_eq!(ledger.attempts("S1", 10).unwrap()[0].key, "original");
-    assert!(Store::open_schema_existing(&path).is_ok());
+    assert!(Store::open(&path).is_ok());
 }
 
 #[test]

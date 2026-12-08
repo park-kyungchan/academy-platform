@@ -362,11 +362,7 @@ fn no_text_in_store() {
         paths
     }
     let paths = files(path.parent().unwrap());
-    assert!(
-        paths
-            .iter()
-            .any(|p| p.file_name().unwrap() == "edits.jsonl")
-    );
+    assert!(paths.iter().any(|p| p == &path.join("academy.sqlite")));
     assert!(
         paths
             .iter()
@@ -410,9 +406,8 @@ fn engine_store_appears_complete_under_concurrent_open() {
         .filter(|e| e.as_ref().unwrap().file_name() == "academy.sqlite")
         .count();
     assert_eq!(finals, 1);
-    let mut engine =
-        ont_store::Store::open_schema_existing_writable(&sibling.join("academy.sqlite")).unwrap();
-    assert!(engine.schema_pins().unwrap().contains_key("academy"));
+    let engine = ont_sql::Store::open(&sibling.join("academy.sqlite")).unwrap();
+    assert!(engine.schema_set().pins().contains_key("academy"));
     drop(engine);
     // An empty final file planted externally remains invalid; initialization never produces one.
     let empty = owner.join("empty.ledger");
