@@ -12,6 +12,7 @@ import {
 export const OWNER_UID = 10000 as const;
 export const OWNER_GID = 10000 as const;
 export const OWNER_HOME = '/opt/data/profiles/dc-gang-a-dev' as const;
+export const DEFAULT_OWNER_CONFIG_PATH = `${OWNER_HOME}/academy/owner.json` as const;
 export const CANONICAL_LOCK_PATH = '/var/lib/academy-read/native-academy-account.lock' as const;
 export const DEFAULT_STORE_DIR = '/var/lib/academy-read' as const;
 export const DEFAULT_SESSION_CACHE_PATH =
@@ -260,7 +261,13 @@ export function loadPrincipalFromEnv(
   if (teacherKey && collegeKey) {
     return { teacherKey, collegeKey, teacherLabel };
   }
-  const ownerConfigPath = env.EDU_OPS_OWNER_CONFIG?.trim();
+  const explicitOwnerConfig = env.EDU_OPS_OWNER_CONFIG;
+  const ownerConfigPath =
+    explicitOwnerConfig !== undefined
+      ? explicitOwnerConfig.trim()
+      : env === process.env
+        ? DEFAULT_OWNER_CONFIG_PATH
+        : '';
   if (ownerConfigPath && existsSync(ownerConfigPath)) {
     try {
       const parsed = JSON.parse(readFileSync(ownerConfigPath, 'utf8')) as Record<string, unknown>;

@@ -485,6 +485,7 @@ export interface TextbookResultsInput extends StudentSelector {
   bookNo?: string;
   unitCode?: string;
   sectionKind?: string;
+  teacherKey?: string;
 }
 
 export async function readTextbookResults(
@@ -501,8 +502,11 @@ export async function readTextbookResults(
   if (input.unitCode !== undefined && !UNIT_CODE.test(input.unitCode)) {
     refuse('invalid_input', 'unit_code_invalid', ['unitCode'], 'unitCode must look like "4" or "4-5".');
   }
+  if (input.teacherKey !== undefined && !KEY_DIGITS.test(input.teacherKey)) {
+    refuse('invalid_input', 'teacher_key_invalid', ['teacherKey'], 'teacherKey must be decimal digits.');
+  }
 
-  const scopeKey = `${input.studentKey ?? input.studentName ?? ''}:${input.courseKey ?? ''}:${input.bookNo ?? input.bookLabel ?? ''}:${input.unitCode ?? ''}:${input.sectionKind ?? ''}`;
+  const scopeKey = `${input.studentKey ?? input.studentName ?? ''}:${input.teacherKey ?? ''}:${input.courseKey ?? ''}:${input.bookNo ?? input.bookLabel ?? ''}:${input.unitCode ?? ''}:${input.sectionKind ?? ''}`;
   const cacheKey = `textbook_results:${scopeKey}`;
   const today = seoulDateString(rt.cache.nowMs());
 
@@ -527,7 +531,9 @@ export async function readTextbookResults(
   }
 
   const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
-    const student = await resolveStudentLive(client, rt.principal, input);
+    const student = await resolveStudentLive(client, rt.principal, input, {
+      teacherKey: input.teacherKey,
+    });
     const sk = student.studentKey;
     const clg = rt.principal.collegeKey;
 
@@ -2237,6 +2243,7 @@ export interface BriefReadInput extends StudentSelector {
   date?: string;
   assessmentDays?: number;
   bookLabel?: string;
+  teacherKey?: string;
 }
 
 export async function readBrief(
@@ -2249,10 +2256,14 @@ export async function readBrief(
   if (!Number.isInteger(assessmentDays) || assessmentDays < 1 || assessmentDays > 90) {
     refuse('invalid_input', 'assessment_days_invalid', ['assessmentDays'], 'assessmentDays must be 1..90.');
   }
+  if (input.teacherKey !== undefined && !KEY_DIGITS.test(input.teacherKey)) {
+    refuse('invalid_input', 'teacher_key_invalid', ['teacherKey'], 'teacherKey must be decimal digits.');
+  }
   const date = resolveDateInput(input.date, nowMs, 'today');
 
   // Local <10ms fast path via native sql_student_cache_brief when studentKey is known & cached!
-  if (!rt.fresh && input.studentKey && KEY_DIGITS.test(input.studentKey) && !input.bookLabel) {
+  const crossTeacher = Boolean(input.teacherKey && input.teacherKey !== rt.principal.teacherKey);
+  if (!rt.fresh && !crossTeacher && input.studentKey && KEY_DIGITS.test(input.studentKey) && !input.bookLabel) {
     const sqlBrief = rt.cache.sqlStudentCacheBrief(input.studentKey);
     const totalCached =
       sqlBrief.books_count +
@@ -2291,7 +2302,11 @@ export async function readBrief(
   }
 
   let totalLmsCalls = 0;
-  const studentRes = await readStudent(rt, { studentKey: input.studentKey, studentName: input.studentName });
+  const studentRes = await readStudent(rt, {
+    studentKey: input.studentKey,
+    studentName: input.studentName,
+    teacherKey: input.teacherKey,
+  });
   totalLmsCalls += studentRes.cache.lmsCalls;
   const resolved = rec(studentRes.data.student);
   const sk = String(resolved.studentKey ?? input.studentKey ?? '');
@@ -2302,13 +2317,14 @@ export async function readBrief(
     startDate,
     endDate: date,
     testType: 'all',
+    teacherKey: input.teacherKey,
   });
   totalLmsCalls += assessRes.cache.lmsCalls;
 
-  const drRes = await readDailyRecord(rt, { studentKey: sk, date });
+  const drRes = await readDailyRecord(rt, { studentKey: sk, date, teacherKey: input.teacherKey });
   totalLmsCalls += drRes.cache.lmsCalls;
 
-  const psRes = await readPrestudy(rt, { studentKey: sk, status: 'all' });
+  const psRes = await readPrestudy(rt, { studentKey: sk, status: 'all', teacherKey: input.teacherKey });
   totalLmsCalls += psRes.cache.lmsCalls;
 
   const sqlBrief = KEY_DIGITS.test(sk) ? rt.cache.sqlStudentCacheBrief(sk) : null;

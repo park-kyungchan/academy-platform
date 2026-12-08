@@ -17,6 +17,7 @@ import type {
 } from '../../../../../apps/academy/dc-gang-a/src/lms/monthlyExamCuration.ts';
 import { PdfRouterError, type PdfRouter } from '../../edu-ops-pdf/src/index.ts';
 import { runCli, type CliRuntimeOverrides } from '../src/cli.ts';
+import { loadPrincipalFromEnv } from '../src/runner.ts';
 import { EDU_OPS_VERSION, EXIT_OK, EXIT_REFUSED, EXIT_UNAVAILABLE } from '../src/types.ts';
 
 const BASE_TIME = Date.UTC(2031, 2, 10, 10, 0, 0);
@@ -162,6 +163,16 @@ describe('edu-ops v4.0.0 Unified CLI Dispatch (Waves 1 + 2 + 3 + 4)', () => {
     expect(help.stdout).toContain('pdf report');
     expect(help.stdout).toContain('pdf paper');
     expect(help.stdout).toContain('pdf vm-start | vm-stop');
+    expect(help.stdout).toContain('--teacher <teacherKey>');
+    expect(help.stdout).toContain('1161=현행 월말평가');
+    expect(help.stdout).toContain('1260=선행 월말평가');
+    expect(help.stdout).toContain('--target-count <n>');
+    expect(help.stdout).toContain('--target <auto|pc|gcp>');
+    expect(help.stdout).toContain('--allow-resend');
+    expect(help.stdout).toContain('alimtalk_already_sent');
+    expect(help.stdout).toContain('alimtalk_not_cancellable');
+    expect(help.stdout).toContain('class_target_deferred');
+    expect(help.stdout).toContain('pc_unreachable');
     // Zero split *_review boilerplate in unified v4 CLI help
     expect(help.stdout).not.toContain('_review');
   });
@@ -884,5 +895,28 @@ describe('edu-ops v4.0.0 Unified CLI Dispatch (Waves 1 + 2 + 3 + 4)', () => {
       expect(parsed.ok).toBe(false);
       expect(['unknown_subcommand', 'unknown_flag']).toContain(parsed.reasonCode);
     }
+  });
+
+  test('loadPrincipalFromEnv reads EDU_OPS_OWNER_CONFIG and keeps custom {} env isolated from host defaults', () => {
+    const dir = makeTempDir();
+    const ownerFile = join(dir, 'owner.json');
+    writeFileSync(
+      ownerFile,
+      JSON.stringify({
+        teacherSourceKey: '99123',
+        collegeSourceKey: '88456',
+        teacherLabel: 'synthetic-teacher',
+      }),
+      'utf8',
+    );
+    expect(loadPrincipalFromEnv({ EDU_OPS_OWNER_CONFIG: ownerFile })).toEqual({
+      teacherKey: '99123',
+      collegeKey: '88456',
+      teacherLabel: 'synthetic-teacher',
+    });
+    // Empty custom env object stays isolated in unit tests
+    expect(loadPrincipalFromEnv({})).toBeNull();
+    // Explicit empty EDU_OPS_OWNER_CONFIG disables default fallback
+    expect(loadPrincipalFromEnv({ EDU_OPS_OWNER_CONFIG: '' })).toBeNull();
   });
 });

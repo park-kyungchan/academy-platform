@@ -9,10 +9,10 @@ User = teacher; work dir = `/root/workspace/work/edu-lessons/`. **Primary (v4 CL
 
 ### Primary `edu-ops` v4 CLI workflow (preferred)
 
-- **Cached reads (`<10ms` Tier 0/1, `--fresh` Tier 2):** `edu-ops brief|student|textbook-results|assessments|item-bank`, `edu-ops dailyrecord get [--for-write]`, `edu-ops doctor|sync`.
-- **Unified DailyRecord + Alimtalk (single gate, replaces manual KakaoTalk & split `*_review`):** `edu-ops dailyrecord get` -> `edu-ops alimtalk plan` (`--dry-run`, 0 writes, `planSha256`) -> teacher approval -> `edu-ops alimtalk send --approve <sha256>` (immediate/scheduled `--reserve`/batch, `SetDailyReportData` + `sendMultiStudyReport`, dedup, 0 auto-retries; `edu-ops alimtalk cancel` for scheduled).
-- **Monthly Exam (`fa` `testgubun=1161|1260`):** `edu-ops item-bank` + `edu-ops exam draft|curate` (local JSON, 0 writes) -> `edu-ops exam save` (Steps A+B -> `paperNo`) -> opt. `edu-ops exam assign` (Step C, `iden=1`).
-- **2-Tier `.exe` PDF:** `edu-ops pdf status|report|paper|vm-start|vm-stop` (local PC primary, GCP Seoul Windows VM fallback).
+- **Cached reads (`<10ms` Tier 0/1, `--fresh` Tier 2, `--cache-only` offline fast path):** `edu-ops brief|student|textbook-results|assessments|prestudy|item-bank`, `edu-ops dailyrecord get [--for-write]`, `edu-ops doctor|sync`. Pass `--teacher <teacherKey>` for colleague/transfer student reads (`student`, `brief`, `dailyrecord get`, `textbook-results`, `assessments`, `prestudy`, `cism get`; report `prior_teacher_scope_forbidden` if restricted). Never use `--cache-only` for today's live writes (`dailyrecord get --for-write` must hit live LMS).
+- **Unified DailyRecord + Alimtalk (single gate, replaces manual KakaoTalk & split `*_review`):** `edu-ops dailyrecord get --for-write` -> `edu-ops alimtalk plan` (`--dry-run`, 0 writes, `planSha256`; refuses `alimtalk_already_sent` unless teacher explicitly approves `--allow-resend` with a fresh plan) -> teacher approval -> `edu-ops alimtalk send --approve <sha256>` (immediate/scheduled `--reserve`/batch, `SetDailyReportData` + `sendMultiStudyReport`, dedup, 0 auto-retries; `edu-ops alimtalk cancel` for reserved only — already-delivered refuses `alimtalk_not_cancellable`).
+- **Monthly Exam (`fa` `testgubun`: `1161` = 현행 월말평가, `1260` = 선행 월말평가):** `edu-ops item-bank` + `edu-ops exam draft --test-gubun <1161|1260> --target-count <n>` (max 60 items, local JSON, 0 writes) + `edu-ops exam curate` (enforces <=60 items & 100-point total, 0 writes) -> `edu-ops exam save` (Steps A+B -> `paperNo`) -> opt. `edu-ops exam assign` (Step C, student-only `iden=1`; class target refuses `class_target_deferred`).
+- **2-Tier `.exe` PDF (never Linux HTML approximation):** `edu-ops pdf status [--check-gcp]`, `edu-ops pdf report|paper --target <auto|pc|gcp>` (local PC primary, GCP Seoul Windows VM fallback; `--target pc` offline -> `pc_unreachable`, offer `--target auto|gcp`; `edu-ops pdf vm-start|vm-stop` + 15m idle auto-stop cost guardrail). Only upload final `.pdf` to Google Drive (never raw JSON/PII cache or operational DB reads).
 
 ## 1. Find the day
 
@@ -84,6 +84,7 @@ A lesson's DailyRecord is read with `academy_dailyrecord_get`, the primary path 
 ## 4. Failures and gaps
 
 - On error/refusal: never repeat unchanged; report code + cause; log unsupported/drifted steps via `ap request` (no student data).
+- **PII boundary (strict zero-echo):** When refusing a PII-bearing public repo issue or `ap request` finding, **NEVER echo raw student IDs, names, or phone numbers back in the refusal message**; immediately show the sanitized `code@edu-ops` finding form instead.
 - Refusals/partial results carry `causeClass` (`system_error`, `parser_drift`, `permission_block`, `no_data`, `invalid_input`), `reasonCode`, `checked`, `nextAction`, `coverage`. Answers with `causeClass` are refusals. Details: [references/refusal-contract.md](references/refusal-contract.md).
 
 ## 5. Questions & 6. Effects

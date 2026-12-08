@@ -125,9 +125,10 @@ fi
 
 run_gcloud() {
   # Keep HOME=/root default so account-scoped HOME overrides still resolve host gcloud config.
+  # Always pass --quiet and redirect stdin from /dev/null so gcloud never hangs on y/N prompts.
   # Never print or log credentials/tokens.
   local gcloud_home="${GCP_ADC_HOME:-/root}"
-  HOME="$gcloud_home" gcloud "$@"
+  HOME="$gcloud_home" gcloud --quiet "$@" </dev/null
 }
 
 require_gcloud() {
@@ -186,7 +187,7 @@ cmd_create() {
     "--shielded-vtpm"
     "--shielded-integrity-monitoring"
     "--labels=purpose=edu-ops-pdf-fallback,network=tailscale-only,idle-stop-min=${IDLE_MINUTES}"
-    "--metadata=idle-shutdown-minutes=${IDLE_MINUTES},enable-oslogin=FALSE"
+    "--metadata=idle-shutdown-minutes=${IDLE_MINUTES},enable-oslogin=TRUE"
   )
   if [ -n "$SUBNET" ]; then
     create_args+=("--subnet=$SUBNET")
@@ -277,8 +278,11 @@ Public IP     : NONE (--no-address; Tailscale-only boundary)
 Idle Auto-Stop: ${IDLE_MINUTES} minutes (monthly cost ~\$2-4 from GCP credits)
 
 1. PROVISION PRIVATE VM & CLOUD NAT (OUTBOUND ONLY, ZERO PUBLIC IP)
-   - Ensure a Cloud NAT router exists in asia-northeast3 so the private VM can
-     reach Tailscale coordination servers and Windows Update without a public IP.
+   - Ensure Cloud Router edu-ops-pdf-router and Cloud NAT edu-ops-pdf-nat
+     exist in asia-northeast3 so the private VM can reach Tailscale coordination
+     servers and Windows Update without a public IP:
+       gcloud compute routers create edu-ops-pdf-router --region=asia-northeast3 --network=default --project=${PROJECT}
+       gcloud compute routers nats create edu-ops-pdf-nat --router=edu-ops-pdf-router --region=asia-northeast3 --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges --project=${PROJECT}
    - Run:
        scripts/gcp-windows-pdf-vm.sh create
 
@@ -287,6 +291,9 @@ Idle Auto-Stop: ${IDLE_MINUTES} minutes (monthly cost ~\$2-4 from GCP credits)
      --local-host-port=localhost:13389 --project=${PROJECT} --zone=${ZONE}).
    - Install Tailscale for Windows and join the tailnet (enable unattended mode:
      tailscale up --unattended).
+   - Add a Tailscale ACL grants rule permitting only TCP/22 from the Linux host
+     to the VM's Tailscale IP:
+       "grants": [{ "src": ["<linux-host-ip>"], "dst": ["<ip>"], "ip": ["tcp:22"] }]
    - Enable OpenSSH Server on Windows Server 2022:
        Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
        Start-Service sshd; Set-Service -Name sshd -StartupType Automatic

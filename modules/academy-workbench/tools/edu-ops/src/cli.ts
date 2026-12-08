@@ -233,38 +233,49 @@ Core & Cache Commands:
   doctor | status                       Inspect lock, session cache, academy_read@3 store, and sql_cache_tier_health
   sync [--tier 0|1|2|all]               Incremental watermark sync into academy_read@3 SQLite + atomic 0600 spool
 
-Direct-API Read Commands (strictly read-only, 0 writes):
-  student [list|show] [<student>]       Roster list or single student courses/workbooks/class status
-  brief <student>                       Composite student brief (local <10ms sql_student_cache_brief fast path)
-  textbook-results <student>            Textbook wrong-note & O/X section results (alias: textbook results)
-  assessments [<student>]               Assessment history (ass_no 1000,1001,1002,1005) with Tier 1 watermark sync
+Direct-API Read Commands (strictly read-only, 0 writes; pass --teacher <teacherKey> for colleague/transfer reads on student, brief, dailyrecord get, textbook-results, assessments, prestudy, cism get):
+  student [list|show] [<student>]       Roster list or single student courses/workbooks/class status (--teacher <k>)
+  brief <student>                       Composite student brief (<10ms local cache fast path; --teacher <k>)
+  textbook-results <student>            Textbook wrong-note & O/X section results (--teacher <k>; alias: textbook results)
+  assessments [<student>]               Assessment history (ass_no 1000,1001,1002,1005; --teacher <k>)
   paper [show] --paper-no <n>           Paper exam rows & score list (or --paper-code <#code>)
   items [info] <labels...>              Item metadata & direct storage.studyq.net preview URLs (alias: item info)
   catalog [--school-level middle]       Tier 0 textbook PDF catalog (elementary|middle|high)
-  prestudy [<student>]                  Tier 2 (10m TTL) pre-study videos & expired AI reports
-  dailyrecord get <student>             DailyRecord (Tier 1 past dates / Tier 2 today; --for-write bypasses cache)
-  cism get [--date|--month]             Tier 1 weekly/monthly CISM report (colleague --teacher supported)
+  prestudy [<student>]                  Tier 2 (10m TTL) pre-study videos & expired AI reports (--teacher <k>)
+  dailyrecord get <student>             DailyRecord (Tier 1 past / Tier 2 today; --for-write bypasses cache; --teacher <k>)
+  cism get [--date|--month]             Tier 1 weekly/monthly CISM report (--teacher <k> colleague scope)
   attendance [--date|--month]           Tier 2 (10m TTL) monthly/window attendance log
   alimtalk list [<student>]             Tier 1 read-only Alimtalk dispatch history (keys & status only)
   report book <student>                 Direct JSON course book report (block1..12)
   report official --view <v>            Direct JSON ReportViewServlet read
 
 Parent StudyReport & Alimtalk Dispatch Commands (single-gate --dry-run -> --approve):
-  alimtalk plan --date <d> --target <s> Dry-run plan + dedup check -> emits planSha256 (0 writes)
-  alimtalk send --plan <f> --approve <> SetDailyReportData (opt.) + sendMultiStudyReport (immediate/scheduled/batch)
-  alimtalk cancel --alim-key <k>        Cancel scheduled (reserved) Alimtalk via cancelAlimtalk (--dry-run | --approve)
+  alimtalk plan --date <d> --target <s> [--reserve "YYYY-MM-DD HH:mm"] [--allow-resend]
+                                        Dry-run plan + dedup check -> emits planSha256 (0 writes; refuses alimtalk_already_sent without --allow-resend)
+  alimtalk send --plan <f> --approve <sha256> [--allow-resend]
+                                        SetDailyReportData (opt.) + sendMultiStudyReport (immediate/scheduled/batch; 0 auto-retries)
+  alimtalk cancel --alim-key <k>        Cancel scheduled (reserved) Alimtalk (--dry-run | --approve; delivered -> alimtalk_not_cancellable)
 
-Interactive Monthly Exam Commands (fa testgubun=1161|1260, decoupled Save/Assign):
-  exam draft --test-name --test-gubun   Create local JSON blueprint with preview URLs & balance (0 writes)
-  exam curate --draft <f> [--ops <f>]   Deterministic add/remove/swap/reorder/set_points curation (0 writes)
+Interactive Monthly Exam Commands (fa testgubun: 1161=현행 월말평가, 1260=선행 월말평가; decoupled Save/Assign):
+  exam draft --test-name <n> --test-gubun <1161|1260> [--target-count <n>]
+                                        Create local JSON blueprint (max 60 items) with preview URLs & balance (0 writes)
+  exam curate --draft <f> [--ops <f>]   Deterministic add/remove/swap/reorder/set_points curation (max 60 items, 100-pt check; 0 writes)
   exam save --draft <f> [--dry-run]     Decoupled Steps A+B ONLY -> returns paperNo (0 TestHangServlet calls)
-  exam assign --paper-no <n> [targets]  Decoupled Step C ONLY -> student-only iden=1 (0 TestPageRegServlet calls)
+  exam assign --paper-no <n> [targets]  Decoupled Step C ONLY -> student-only iden=1 (class targets -> class_target_deferred)
 
-2-Tier Exact Vendor .exe PDF Router Commands (local PC primary -> GCP Seoul Windows VM fallback):
+2-Tier Exact Vendor .exe PDF Router Commands (local PC primary -> GCP Seoul Windows VM fallback; never Linux HTML):
   pdf status [--check-gcp]              Probe Tier 1 local PC and optional Tier 2 GCP VM readiness
-  pdf report --report-type <t> --output Render StudyQReport.exe PDF (auto|pc|gcp, Haru PDF verified)
-  pdf paper --output <pdf>              Render StudyQPdfManager.exe / ETestMaker.exe PDF (auto|pc|gcp)
-  pdf vm-start | vm-stop                Explicitly start or stop Tier 2 GCP Seoul Windows VM
+  pdf report --report-type <t> --output <pdf> [--target <auto|pc|gcp>]
+                                        Render StudyQReport.exe PDF (Haru PDF verified; --target pc offline -> pc_unreachable)
+  pdf paper --output <pdf> [--target <auto|pc|gcp>]
+                                        Render StudyQPdfManager.exe / ETestMaker.exe PDF (Haru PDF verified)
+  pdf vm-start | vm-stop                Explicitly start or stop Tier 2 GCP Seoul Windows VM (15m idle auto-stop)
+
+Key Refusal Codes (structured JSON with causeClass/reasonCode/checked/nextAction; never auto-retry unchanged):
+  alimtalk_already_sent      Duplicate StudyReport dispatch blocked unless --allow-resend is explicitly approved
+  alimtalk_not_cancellable   Already-delivered Alimtalk cannot be cancelled (only scheduled/reserved rows)
+  class_target_deferred      Class-wide exam assign is refused; pass individual student keys (iden=1)
+  pc_unreachable             Tier 1 PC offline (--target pc) or both tiers unreachable; use --target auto|gcp / pdf status --check-gcp
 
 Direct-DB Item Bank Commands (Tier 0 cached, 0 writes):
   item-bank categories [--cl1..--cl4]   CategoryList curriculum tree
@@ -547,7 +558,7 @@ export async function runCli(
       if (cmd === 'brief') {
         const parsed = parseFlagsStrict(rest, {
           booleans: new Set(),
-          values: new Set(['date', 'days', 'book', 'student-key', 'student-name']),
+          values: new Set(['date', 'days', 'book', 'teacher', 'student-key', 'student-name']),
         });
         format = resolveOutputFormat(parsed.flags);
         assertMaxPositionals(parsed.positionals, 1, 'brief');
@@ -562,6 +573,7 @@ export async function runCli(
           date: strFlag(parsed.flags, 'date'),
           assessmentDays: intFlag(parsed.flags, 'days'),
           bookLabel: strFlag(parsed.flags, 'book'),
+          teacherKey: strFlag(parsed.flags, 'teacher'),
         });
         return finish('brief', res.data, res.cache);
       }
@@ -574,7 +586,7 @@ export async function runCli(
         }
         const parsed = parseFlagsStrict(subRest, {
           booleans: new Set(),
-          values: new Set(['book', 'book-no', 'course-key', 'unit', 'section-kind', 'student-key', 'student-name']),
+          values: new Set(['book', 'book-no', 'course-key', 'unit', 'section-kind', 'teacher', 'student-key', 'student-name']),
         });
         format = resolveOutputFormat(parsed.flags);
         assertMaxPositionals(parsed.positionals, 1, 'textbook-results');
@@ -591,6 +603,7 @@ export async function runCli(
           courseKey: strFlag(parsed.flags, 'course-key'),
           unitCode: strFlag(parsed.flags, 'unit'),
           sectionKind: strFlag(parsed.flags, 'section-kind'),
+          teacherKey: strFlag(parsed.flags, 'teacher'),
         });
         return finish('textbook-results', res.data, res.cache);
       }
@@ -1051,7 +1064,7 @@ export async function runCli(
         format = resolveOutputFormat(parsed.flags);
         assertMaxPositionals(parsed.positionals, 0, `pdf ${sub ?? ''}`.trim());
         const data = await runPdfSubcommand(sub, parsed.flags, {
-          env,
+          ...(overrides.env !== undefined ? { env: overrides.env } : {}),
           ...overrides.pdfDeps,
         });
         return finish(`pdf ${sub}`, data);

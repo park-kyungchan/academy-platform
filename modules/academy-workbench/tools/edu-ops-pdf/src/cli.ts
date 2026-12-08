@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import {
   DEFAULT_GCP_INSTANCE,
   DEFAULT_GCP_PROJECT,
@@ -32,6 +32,10 @@ import {
  * outputting single-line JSON on stdout (ready to be wired into `edu-ops pdf`).
  */
 
+export const DEFAULT_PDF_ENV_FILE = '/etc/agent-platform/edu-ops-pdf.env' as const;
+export const DEFAULT_PC_IDENTITY_PATH = '/opt/data/academy-pc/id_ed25519' as const;
+export const DEFAULT_PC_KNOWN_HOSTS_PATH = '/opt/data/academy-pc/known_hosts' as const;
+
 export interface CliResult {
   exitCode: number;
   output: Record<string, unknown>;
@@ -42,8 +46,70 @@ export interface CliDeps {
   transport?: PdfTransport;
   gcpVm?: GcpVmController;
   env?: NodeJS.ProcessEnv;
+  envFilePath?: string;
+  fileExists?: (path: string) => boolean;
   readInputFile?: (path: string) => string;
   readStdin?: () => string;
+}
+
+/**
+ * Parses non-secret `EDU_OPS_PDF_*` KEY=VALUE lines from an env file,
+ * ignoring `#` comments, blank lines, and non-matching keys.
+ */
+export function parsePdfEnvFile(raw: string): Record<string, string> {
+  const parsed: Record<string, string> = {};
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    if (!/^EDU_OPS_PDF_[A-Z0-9_]+$/.test(key)) continue;
+    let val = line.slice(eq + 1).trim();
+    if (
+      val.length >= 2 &&
+      ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (val.length > 0) {
+      parsed[key] = val;
+    }
+  }
+  return parsed;
+}
+
+/**
+ * Merges unset `EDU_OPS_PDF_*` defaults from `/etc/agent-platform/edu-ops-pdf.env` (when present)
+ * without overriding explicit env vars. Preserves test isolation when `deps.env` is passed.
+ */
+export function resolvePdfEnv(deps: Pick<CliDeps, 'env' | 'envFilePath' | 'fileExists'> = {}): {
+  env: NodeJS.ProcessEnv;
+  allowDefaultHostKeyPaths: boolean;
+  fileExists: (path: string) => boolean;
+} {
+  const customEnvPassed = deps.env !== undefined;
+  const env: NodeJS.ProcessEnv = { ...(deps.env ?? process.env) };
+  const fileExists = deps.fileExists ?? existsSync;
+  const envFilePath =
+    deps.envFilePath ??
+    (customEnvPassed ? undefined : (env.EDU_OPS_PDF_ENV_FILE?.trim() || DEFAULT_PDF_ENV_FILE));
+
+  if (envFilePath && fileExists(envFilePath)) {
+    try {
+      const defaults = parsePdfEnvFile(readFileSync(envFilePath, 'utf8'));
+      for (const [key, val] of Object.entries(defaults)) {
+        if (!env[key]) {
+          env[key] = val;
+        }
+      }
+    } catch {
+      // Ignore unreadable default env file; explicit flags/env still work.
+    }
+  }
+
+  const allowDefaultHostKeyPaths = !customEnvPassed || deps.fileExists !== undefined;
+  return { env, allowDefaultHostKeyPaths, fileExists };
 }
 
 interface ParsedArgs {
@@ -106,10 +172,23 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 function buildConfigFromFlagsAndEnv(
   flags: Record<string, string | boolean>,
   env: NodeJS.ProcessEnv,
+  options: { allowDefaultHostKeyPaths?: boolean; fileExists?: (path: string) => boolean } = {},
 ): PdfRouterConfig {
+  const checkExists = options.fileExists ?? existsSync;
+  const defaultIdentity =
+    options.allowDefaultHostKeyPaths && checkExists(DEFAULT_PC_IDENTITY_PATH)
+      ? DEFAULT_PC_IDENTITY_PATH
+      : undefined;
+  const defaultKnownHosts =
+    options.allowDefaultHostKeyPaths && checkExists(DEFAULT_PC_KNOWN_HOSTS_PATH)
+      ? DEFAULT_PC_KNOWN_HOSTS_PATH
+      : undefined;
+
   const pcTarget = strFlag(flags, 'pc-target') ?? env.EDU_OPS_PDF_PC_TARGET ?? DEFAULT_PC_TARGET;
-  const pcIdentity = strFlag(flags, 'pc-identity') ?? env.EDU_OPS_PDF_PC_IDENTITY;
-  const pcKnownHosts = strFlag(flags, 'pc-known-hosts') ?? env.EDU_OPS_PDF_PC_KNOWN_HOSTS;
+  const pcIdentity =
+    strFlag(flags, 'pc-identity') ?? env.EDU_OPS_PDF_PC_IDENTITY ?? defaultIdentity;
+  const pcKnownHosts =
+    strFlag(flags, 'pc-known-hosts') ?? env.EDU_OPS_PDF_PC_KNOWN_HOSTS ?? defaultKnownHosts;
   const pcExeDir = strFlag(flags, 'pc-exe-dir') ?? env.EDU_OPS_PDF_PC_EXE_DIR ?? DEFAULT_EXE_DIR;
 
   let pc: PdfEndpointConfig | undefined;
@@ -199,13 +278,19 @@ function readJsonPayload(
 export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promise<CliResult> {
   try {
     const { command, flags } = parseArgv(argv);
-    const env = deps.env ?? process.env;
+    const resolved = resolvePdfEnv(deps);
     const router =
       deps.router ??
-      createPdfRouter(buildConfigFromFlagsAndEnv(flags, env), {
-        transport: deps.transport,
-        gcpVm: deps.gcpVm,
-      });
+      createPdfRouter(
+        buildConfigFromFlagsAndEnv(flags, resolved.env, {
+          allowDefaultHostKeyPaths: resolved.allowDefaultHostKeyPaths,
+          fileExists: resolved.fileExists,
+        }),
+        {
+          transport: deps.transport,
+          gcpVm: deps.gcpVm,
+        },
+      );
 
     if (command === 'status') {
       const checkGcp = boolFlag(flags, 'check-gcp') ? true : undefined;

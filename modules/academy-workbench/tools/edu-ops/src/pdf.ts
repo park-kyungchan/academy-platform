@@ -84,6 +84,8 @@ export function buildPdfForwardArgv(
 /**
  * Delegates `edu-ops pdf status|report|paper|vm-start|vm-stop` directly to the
  * 2-tier exact vendor `.exe` router (`modules/academy-workbench/tools/edu-ops-pdf/`).
+ * When `deps.env` is omitted, `edu-ops-pdf` automatically loads unset `EDU_OPS_PDF_*`
+ * defaults from `/etc/agent-platform/edu-ops-pdf.env` (explicit env/CLI flags win).
  */
 export async function runPdfSubcommand(
   subcommand: string | undefined,
@@ -126,9 +128,9 @@ export async function runPdfSubcommand(
 
   const nextAction =
     reasonCode === 'pc_busy'
-      ? 'Local Windows PC is busy; retry without --no-fallback-on-busy or target --backend gcp.'
+      ? 'Local Windows PC is busy; retry without --no-fallback-on-busy or pass --target gcp.'
       : reasonCode === 'pc_unreachable'
-        ? 'Both Tier 1 local PC and Tier 2 GCP VM are unreachable; check Tailscale or run "edu-ops pdf status --check-gcp".'
+        ? 'Target Windows PDF executor unreachable; check Tailscale or retry with --target auto|gcp after "edu-ops pdf status --check-gcp".'
         : reasonCode === 'pc_host_key_mismatch'
           ? 'SSH host key mismatch detected; verify known_hosts pinning before retrying.'
           : reasonCode === 'output_exists'

@@ -260,7 +260,6 @@ export function buildReportPowerShellScript(
     `  try{while(($n=$fs.Read($buf,0,${STREAM_CHUNK_BYTES})) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);AcaOut ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}`,
     "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();$sha.Dispose();",
     "  AcaOut ('__ACADEMY_END__:'+$psh);",
-    "  $ack=[Console]::In.ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
     '}',
     "if($np){$pf=Join-Path $d $np;if([IO.File]::Exists($pf)){Remove-Item -LiteralPath $pf -Force -ErrorAction SilentlyContinue};if($rNew -and [IO.File]::Exists($r)){Remove-Item -LiteralPath $r -Force -ErrorAction SilentlyContinue};if([IO.File]::Exists($i)){Remove-Item -LiteralPath $i -Force -ErrorAction SilentlyContinue};AcaOut '__ACADEMY_CLEANUP__:done'}else{if([IO.File]::Exists($i)){Remove-Item -LiteralPath $i -Force -ErrorAction SilentlyContinue};AcaOut '__ACADEMY_CLEANUP__:incomplete'}",
     `AcaStampIdle ${idleMinutes};`,
@@ -312,7 +311,6 @@ export function buildPaperPowerShellScript(
     `  try{while(($n=$fs.Read($buf,0,${STREAM_CHUNK_BYTES})) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);AcaOut ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}`,
     "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();$sha.Dispose();",
     "  AcaOut ('__ACADEMY_END__:'+$psh);",
-    "  $ack=[Console]::In.ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
     '}',
     "if($np){$pf=Join-Path $x $np;if([IO.File]::Exists($pf)){Remove-Item -LiteralPath $pf -Force -ErrorAction SilentlyContinue}};if($rNew -and [IO.File]::Exists($r)){Remove-Item -LiteralPath $r -Force -ErrorAction SilentlyContinue};if([IO.File]::Exists($e)){Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue};if([IO.File]::Exists($i)){Remove-Item -LiteralPath $i -Force -ErrorAction SilentlyContinue};AcaOut ('__ACADEMY_CLEANUP__:'+$(if($np){'done'}else{'incomplete'}));",
     `AcaStampIdle ${idleMinutes};`,
@@ -650,12 +648,14 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
     let sshCallCount = 1;
     const inv1TimeoutMs = (params.kind === 'paper' ? 2 * exeWaitMs : exeWaitMs) + stepTimeoutMs;
 
+    // Write stdinFrame immediately and close stdin (writeStdinAfterLine: undefined, keepStdinOpen: false):
+    // OpenSSH_for_Windows_9.5p2 deadlocks indefinitely if stdin is written after __ACADEMY_READY__ or held open.
     const ran = await runSshCommand(sshPath, sshArgs, {
       timeoutMs: inv1TimeoutMs,
       stdin: stdinFrame,
-      writeStdinAfterLine: '__ACADEMY_READY__',
-      keepStdinOpen: true,
-      onLine(line, controls) {
+      writeStdinAfterLine: undefined,
+      keepStdinOpen: false,
+      onLine(line) {
         if (line === 'pc-busy') {
           state.busySeen = true;
           return;
@@ -724,12 +724,6 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
             }
             state.tempFd = null;
           }
-          controls.write(
-            !state.streamOversized && !state.streamBadChunk && state.expectedSha256.length === 64
-              ? '__ACADEMY_ACK_COMMIT__\n'
-              : '__ACADEMY_ACK_CLEANUP__\n',
-          );
-          controls.end();
           return;
         }
         if (line.startsWith('__ACADEMY_CLEANUP__:')) {
