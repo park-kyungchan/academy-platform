@@ -13,11 +13,11 @@ license = "UNLICENSED"
 publish = false
 
 [workspace.dependencies]
-ont = { git = "https://github.com/park-kyungchan/lifecycle-platform", rev = "5dd79e0ecf482629a889142b564d02235a6fa79e" }
-ont-core = { git = "https://github.com/park-kyungchan/lifecycle-platform", rev = "5dd79e0ecf482629a889142b564d02235a6fa79e" }
-ont-store = { git = "https://github.com/park-kyungchan/lifecycle-platform", rev = "5dd79e0ecf482629a889142b564d02235a6fa79e" }
-serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.150"
+ont = { git = "https://github.com/park-kyungchan/lifecycle-platform", rev = "d27281e64d07277fe9f92511ff09e10865135eb7" }
+ont-core = { git = "https://github.com/park-kyungchan/lifecycle-platform", rev = "d27281e64d07277fe9f92511ff09e10865135eb7" }
+ont-sql = { git = "https://github.com/park-kyungchan/lifecycle-platform", rev = "d27281e64d07277fe9f92511ff09e10865135eb7" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
 ryu-js = "=1.0.2"
 sha2 = "=0.10.9"
 regex = "=1.12.2"
@@ -25,7 +25,7 @@ scraper = { version = "=0.29.0", default-features = false }
 chrono-tz = { version = "=0.10.4", default-features = false, features = ["case-insensitive"] }
 
 html5ever = "=0.40.1"
-rustix = { version = "=1.1.2", features = ["fs", "process"] }
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
 swc_ecma_parser = { version = "=47.0.0", default-features = false }
 swc_ecma_ast = "=30.0.0"
 swc_common = { version = "=27.0.0", default-features = false }

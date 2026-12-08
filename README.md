@@ -5,7 +5,7 @@ The maintained implementation is a Rust Cargo workspace:
 - `edu-academy-core`: shared Academy domain semantics and validation.
 - `edu-academy-sources`: bounded source adapters and offline tooling.
 - `edu-academy-teacher`: the teacher-facing surface (record store, tools, offline harness).
-- `edu-academy-ontology`: the `academy` schema and the engine ledger of save attempts. The ledger store `academy.sqlite` is read in either form, by its path: a file through the present core, a directory (as `ont store convert` makes it) through the second core; the crate converts nothing.
+- `edu-academy-ontology`: the `academy` schema and the engine ledger of save attempts, backed by an `ont-sql` directory store at `academy.sqlite`.
 - `edu-academy-memory`: the command `edu-academy-memory`, a student's memory in the domain `academy_memory` read and written through the host's engine run as a process.
 
 The Academy Rust replacement is not yet qualified for native activation. Retained TypeScript source, migration fixtures and private context remain available to their existing consumers until their specific retirement conditions are met. Repository checks do not authorize Academy calls, deployment, record writes or parent transmission.

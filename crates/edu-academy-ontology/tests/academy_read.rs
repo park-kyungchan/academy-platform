@@ -30,6 +30,7 @@ impl Env {
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
         for dir in [
+            "store",
             "spool/registered_book",
             "spool/section_attempt",
             "spool/lesson_record",
@@ -54,7 +55,7 @@ impl Env {
         env
     }
     fn store(&self) -> String {
-        self.root.join("store.sqlite").display().to_string()
+        self.root.join("store").display().to_string()
     }
     fn partition(&self, kind: &str, student: &str) -> PathBuf {
         self.root

@@ -1835,14 +1835,15 @@ fn store_opens_engine_ledger() {
     let store = live_driver::store(&owner, &root, &Clock).unwrap();
     assert!(store.ledgered());
     let sibling = edu_academy_core::workflow::store::ledger_sibling(&root).unwrap();
-    for dir in [&root, &sibling] {
+    let store_dir = sibling.join("academy.sqlite");
+    for dir in [&root, &sibling, &store_dir] {
         assert_eq!(
             std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
             0o700
         );
     }
     assert_eq!(
-        std::fs::metadata(sibling.join("academy.sqlite"))
+        std::fs::metadata(store_dir.join("academy.sqlite"))
             .unwrap()
             .permissions()
             .mode()
