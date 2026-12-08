@@ -1,0 +1,871 @@
+import {
+  OwnerSessionCache,
+  type AcademyCredential,
+  type AcademyPrincipal,
+  type SourceTransport,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
+import type { PaperPrintCase } from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead.ts';
+import type { TextbookSchoolLevel } from '../../../../../apps/academy/dc-gang-a/src/lms/textbookCatalogRead.ts';
+import { AcademyReadCache, type OntIndexRunner } from './cache.ts';
+import { formatCliOutput } from './format.ts';
+import {
+  readItemBankCategories,
+  readItemBankLectures,
+  readItemBankList,
+  readItemBankTypes,
+  readItemBankUsage,
+} from './item-bank.ts';
+import {
+  parseStudentSelectorArg,
+  readAlimtalkList,
+  readAssessments,
+  readAttendance,
+  readBookReport,
+  readBrief,
+  readCatalog,
+  readCism,
+  readDailyRecord,
+  readItems,
+  readOfficialReport,
+  readPaper,
+  readPrestudy,
+  readStudent,
+  readTextbookResults,
+  runSync,
+  withReadOnlyLmsClient,
+  type AssessmentType,
+  type ReaderRuntime,
+} from './readers.ts';
+import {
+  CANONICAL_LOCK_PATH,
+  DEFAULT_SESSION_CACHE_PATH,
+  DEFAULT_STORE_DIR,
+  consumeCredentialFromEnv,
+  inspectRuntimeHealth,
+  loadPrincipalFromEnv,
+} from './runner.ts';
+import {
+  EDU_OPS_VERSION,
+  EXIT_OK,
+  EXIT_REFUSED,
+  EXIT_UNAVAILABLE,
+  EduOpsError,
+  SCHEMA_VERSION,
+  refuse,
+  toRefusal,
+  type CacheMeta,
+  type CliSuccess,
+  type OutputFormat,
+} from './types.ts';
+
+export interface CliRuntimeOverrides {
+  storeDir?: string;
+  spoolDir?: string;
+  sqlitePath?: string;
+  lockPath?: string;
+  sessionCachePath?: string;
+  principal?: AcademyPrincipal;
+  credential?: () => AcademyCredential;
+  transport?: SourceTransport;
+  now?: () => number;
+  tier2TtlMs?: number;
+  ontRunner?: OntIndexRunner | null;
+  env?: Record<string, string | undefined>;
+}
+
+export interface CliOutput {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+interface ParsedFlagSpec {
+  booleans: ReadonlySet<string>;
+  values: ReadonlySet<string>;
+  repeatable?: ReadonlySet<string>;
+}
+
+interface ParsedArgs {
+  positionals: string[];
+  flags: Record<string, string | boolean | string[]>;
+}
+
+const GLOBAL_BOOLEANS = new Set(['json', 'fresh', 'cache-only', 'no-session-cache', 'help', 'h', 'version', 'V']);
+const GLOBAL_VALUES = new Set(['format', 'store-dir', 'session-cache']);
+
+function parseFlagsStrict(argv: readonly string[], spec: ParsedFlagSpec): ParsedArgs {
+  const positionals: string[] = [];
+  const flags: Record<string, string | boolean | string[]> = {};
+  const allBooleans = new Set([...GLOBAL_BOOLEANS, ...spec.booleans]);
+  const allValues = new Set([...GLOBAL_VALUES, ...spec.values]);
+  const repeatable = spec.repeatable ?? new Set<string>();
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (token === '--') {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (token === '-h') {
+      flags.help = true;
+      continue;
+    }
+    if (token === '-V') {
+      flags.version = true;
+      continue;
+    }
+    if (token.startsWith('--')) {
+      const eqIdx = token.indexOf('=');
+      const name = eqIdx >= 0 ? token.slice(2, eqIdx) : token.slice(2);
+      const inlineValue = eqIdx >= 0 ? token.slice(eqIdx + 1) : undefined;
+
+      if (allBooleans.has(name)) {
+        if (inlineValue !== undefined) {
+          refuse('invalid_input', 'boolean_flag_takes_no_value', [`--${name}`], `Flag --${name} does not accept a value.`);
+        }
+        flags[name] = true;
+        continue;
+      }
+      if (allValues.has(name)) {
+        let val = inlineValue;
+        if (val === undefined) {
+          if (i + 1 >= argv.length) {
+            refuse('invalid_input', 'missing_flag_value', [`--${name}`], `Flag --${name} requires a value.`);
+          }
+          val = argv[++i]!;
+        }
+        if (repeatable.has(name)) {
+          const prev = Array.isArray(flags[name]) ? (flags[name] as string[]) : [];
+          flags[name] = [...prev, val];
+        } else {
+          flags[name] = val;
+        }
+        continue;
+      }
+      refuse('invalid_input', 'unknown_flag', [`--${name}`], `Unknown flag "--${name}". Run "edu-ops --help".`);
+    }
+    if (token.startsWith('-') && token.length > 1) {
+      refuse('invalid_input', 'unknown_flag', [token], `Unknown short flag "${token}". Run "edu-ops --help".`);
+    }
+    positionals.push(token);
+  }
+  return { positionals, flags };
+}
+
+function strFlag(flags: ParsedArgs['flags'], name: string): string | undefined {
+  const v = flags[name];
+  return typeof v === 'string' ? v : undefined;
+}
+
+function boolFlag(flags: ParsedArgs['flags'], name: string): boolean {
+  return flags[name] === true;
+}
+
+function intFlag(flags: ParsedArgs['flags'], name: string): number | undefined {
+  const raw = strFlag(flags, name);
+  if (raw === undefined) return undefined;
+  if (!/^[0-9]+$/.test(raw)) {
+    refuse('invalid_input', `${name.replaceAll('-', '_')}_invalid`, [`--${name}`], `Flag --${name} must be an integer.`);
+  }
+  return Number(raw);
+}
+
+function resolveOutputFormat(flags: ParsedArgs['flags']): OutputFormat {
+  const fmt = strFlag(flags, 'format');
+  if (fmt === undefined) return 'json';
+  if (fmt !== 'json' && fmt !== 'table') {
+    refuse('invalid_input', 'format_invalid', ['--format'], 'Use --format json or --format table.');
+  }
+  return fmt;
+}
+
+function assertMaxPositionals(positionals: readonly string[], max: number, cmd: string): void {
+  if (positionals.length > max) {
+    refuse(
+      'invalid_input',
+      'unexpected_positional_arguments',
+      [cmd],
+      `Too many positional arguments for "${cmd}". Run "edu-ops ${cmd} --help".`,
+    );
+  }
+}
+
+export function renderHelp(topic?: string): string {
+  const general = `edu-ops v${EDU_OPS_VERSION} — CLI-agnostic Academy Operations & 3-Tier academy_read@3 Cache
+
+Usage:
+  edu-ops <command> [subcommand] [args] [flags]
+
+Core & Cache Commands:
+  doctor | status                       Inspect lock, session cache, academy_read@3 store, and sql_cache_tier_health
+  sync [--tier 0|1|2|all]               Incremental watermark sync into academy_read@3 SQLite + atomic 0600 spool
+
+Direct-API Read Commands (strictly read-only, 0 writes):
+  student [list|show] [<student>]       Roster list or single student courses/workbooks/class status
+  brief <student>                       Composite student brief (local <10ms sql_student_cache_brief fast path)
+  textbook-results <student>            Textbook wrong-note & O/X section results (alias: textbook results)
+  assessments [<student>]               Assessment history (ass_no 1000,1001,1002,1005) with Tier 1 watermark sync
+  paper [show] --paper-no <n>           Paper exam rows & score list (or --paper-code <#code>)
+  items [info] <labels...>              Item metadata & direct storage.studyq.net preview URLs (alias: item info)
+  catalog [--school-level middle]       Tier 0 textbook PDF catalog (elementary|middle|high)
+  prestudy [<student>]                  Tier 2 (10m TTL) pre-study videos & expired AI reports
+  dailyrecord get <student>             DailyRecord (Tier 1 past dates / Tier 2 today; --for-write bypasses cache)
+  cism get [--date|--month]             Tier 1 weekly/monthly CISM report (colleague --teacher supported)
+  attendance [--date|--month]           Tier 2 (10m TTL) monthly/window attendance log
+  alimtalk list [<student>]             Tier 1 read-only Alimtalk dispatch history (keys & status only)
+  report book <student>                 Direct JSON course book report (block1..12)
+  report official --view <v>            Direct JSON ReportViewServlet read
+
+Direct-DB Item Bank Commands (Tier 0 cached, 0 writes):
+  item-bank categories [--cl1..--cl4]   CategoryList curriculum tree
+  item-bank types --cl1 --cl2 --cl3     GetTypeTotal pattern counts (alias: item-bank totals)
+  item-bank list --cl1 --cl2 [filters]  GetExamList (50/page) + difficulty filter + storage.studyq.net PNG URLs
+  item-bank lectures <keys...>          GetLectureList selected item details
+  item-bank usage --date --memo <keys>  GetLectureListLog usage history
+
+Global Flags:
+  --json                 Structured JSON output (default)
+  --format json|table    Output format (json or compact Markdown table)
+  --fresh                Bypass cache and read live from LMS
+  --cache-only           Forbid LMS HTTP calls; answer from local academy_read@3 cache only
+  --store-dir <dir>      Override academy_read@3 store directory (default: /var/lib/academy-read)
+  --session-cache <path> Override owner session cache file path
+  --no-session-cache     Do not read/write owner session cache
+  -V, --version          Print version JSON
+  -h, --help             Show help
+`;
+  if (!topic) return general;
+  return `Help for "edu-ops ${topic}":\n\n${general}`;
+}
+
+export async function runCli(
+  argv: readonly string[],
+  overrides: CliRuntimeOverrides = {},
+): Promise<CliOutput> {
+  const env = overrides.env ?? process.env;
+  let format: OutputFormat = 'json';
+
+  try {
+    // Handle empty args or top-level --help / --version before opening SQLite store.
+    if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') {
+      return { exitCode: EXIT_OK, stdout: renderHelp(argv[1]), stderr: '' };
+    }
+    if (argv.includes('--version') || argv.includes('-V')) {
+      const payload: CliSuccess = {
+        ok: true,
+        status: 'ok',
+        schemaVersion: SCHEMA_VERSION,
+        command: 'version',
+        data: { version: EDU_OPS_VERSION, academyReadSchemaVersion: 3 },
+      };
+      return { exitCode: EXIT_OK, stdout: formatCliOutput(payload, 'json'), stderr: '' };
+    }
+
+    const cmd = argv[0]!;
+    const rest = argv.slice(1);
+    if (rest.includes('--help') || rest.includes('-h')) {
+      return { exitCode: EXIT_OK, stdout: renderHelp(cmd), stderr: '' };
+    }
+
+    // Extract global store/session paths early (validated strictly per command below).
+    const preStoreDir =
+      rest.find((a) => a.startsWith('--store-dir='))?.slice('--store-dir='.length) ??
+      (rest.indexOf('--store-dir') >= 0 ? rest[rest.indexOf('--store-dir') + 1] : undefined) ??
+      overrides.storeDir ??
+      env.EDU_OPS_STORE_DIR ??
+      DEFAULT_STORE_DIR;
+
+    const preSessionPath =
+      rest.find((a) => a.startsWith('--session-cache='))?.slice('--session-cache='.length) ??
+      (rest.indexOf('--session-cache') >= 0 ? rest[rest.indexOf('--session-cache') + 1] : undefined) ??
+      overrides.sessionCachePath ??
+      env.EDU_OPS_SESSION_CACHE ??
+      DEFAULT_SESSION_CACHE_PATH;
+
+    // Validate command & parse command-specific flags strictly BEFORE opening cache or touching LMS.
+    const cache = new AcademyReadCache({
+      storeDir: preStoreDir,
+      spoolDir: overrides.spoolDir,
+      sqlitePath: overrides.sqlitePath,
+      now: overrides.now,
+      tier2TtlMs: overrides.tier2TtlMs,
+      ontRunner: overrides.ontRunner ?? null,
+    });
+
+    try {
+      const buildRuntime = (flags: ParsedArgs['flags']): ReaderRuntime => {
+        const principal = overrides.principal ?? loadPrincipalFromEnv(env);
+        const credentialProvider =
+          overrides.credential ??
+          (() => {
+            const cred = consumeCredentialFromEnv(env);
+            if (!cred) {
+              throw new EduOpsError(
+                EXIT_UNAVAILABLE,
+                'system_error',
+                'lms_credentials_unavailable',
+                ['env'],
+                'Run through the sanctioned uid 10000 account wrapper or pass --cache-only.',
+              );
+            }
+            return cred;
+          });
+        const noSessionCache = boolFlag(flags, 'no-session-cache');
+        const sessionCache =
+          noSessionCache || overrides.transport
+            ? null
+            : new OwnerSessionCache({
+                sessionPath: preSessionPath,
+                now: overrides.now,
+              });
+        return {
+          cache,
+          principal: principal ?? { teacherKey: '0', teacherLabel: 'unconfigured', collegeKey: '0' },
+          credential: credentialProvider,
+          transport: overrides.transport,
+          sessionCache,
+          noSessionCache,
+          fresh: boolFlag(flags, 'fresh'),
+          cacheOnly: boolFlag(flags, 'cache-only'),
+        };
+      };
+
+      const finish = (
+        commandName: string,
+        data: Record<string, unknown>,
+        cacheMeta?: CacheMeta,
+      ): CliOutput => {
+        const result: CliSuccess = {
+          ok: true,
+          status: 'ok',
+          schemaVersion: SCHEMA_VERSION,
+          command: commandName,
+          ...(cacheMeta ? { cache: cacheMeta } : {}),
+          data,
+        };
+        return { exitCode: EXIT_OK, stdout: formatCliOutput(result, format), stderr: '' };
+      };
+
+      // ---- doctor / status ----
+      if (cmd === 'doctor' || cmd === 'status') {
+        const parsed = parseFlagsStrict(rest, { booleans: new Set(), values: new Set() });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 0, cmd);
+        const started = performance.now();
+        const health = inspectRuntimeHealth({
+          storeDir: cache.storeDir,
+          sqlitePath: cache.sqlitePath,
+          spoolDir: cache.spoolDir,
+          lockPath: overrides.lockPath ?? CANONICAL_LOCK_PATH,
+          sessionCachePath: preSessionPath,
+        });
+        const watermarks = cache.sqlCacheTierHealth();
+        return finish(
+          cmd,
+          {
+            ...health,
+            academyReadSchemaVersion: 3,
+            sqlCacheTierHealth: watermarks,
+            watermarkCount: watermarks.length,
+          },
+          {
+            tier: 'none',
+            hit: true,
+            source: 'local_cache',
+            lmsCalls: 0,
+            latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          },
+        );
+      }
+
+      // ---- sync ----
+      if (cmd === 'sync') {
+        const parsed = parseFlagsStrict(rest, {
+          booleans: new Set(),
+          values: new Set(['tier', 'student', 'since', 'date', 'school-level', 'cl1', 'cl2', 'cl3', 'pat-no']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 0, 'sync');
+        const tierRaw = strFlag(parsed.flags, 'tier') ?? 'all';
+        const tiers: Array<0 | 1 | 2> =
+          tierRaw === 'all'
+            ? [0, 1, 2]
+            : tierRaw.split(',').map((t) => {
+                if (t !== '0' && t !== '1' && t !== '2') {
+                  refuse('invalid_input', 'tier_invalid', ['--tier'], 'Use --tier 0, 1, 2, comma-list, or all.');
+                }
+                return Number(t) as 0 | 1 | 2;
+              });
+        const res = await runSync(buildRuntime(parsed.flags), {
+          tiers,
+          studentKey: strFlag(parsed.flags, 'student'),
+          since: strFlag(parsed.flags, 'since'),
+          date: strFlag(parsed.flags, 'date'),
+          schoolLevel: strFlag(parsed.flags, 'school-level') as TextbookSchoolLevel | undefined,
+          cl1: intFlag(parsed.flags, 'cl1'),
+          cl2: intFlag(parsed.flags, 'cl2'),
+          cl3: intFlag(parsed.flags, 'cl3'),
+          patNo: strFlag(parsed.flags, 'pat-no'),
+        });
+        return finish('sync', res.data, res.cache);
+      }
+
+      // ---- student [list|show] [<student>] ----
+      if (cmd === 'student') {
+        const parsed = parseFlagsStrict(rest, {
+          booleans: new Set(['branch-wide', 'reserved', 'units']),
+          values: new Set(['teacher', 'course-key', 'student-key', 'student-name']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        const pos = [...parsed.positionals];
+        let sub: 'list' | 'show' | undefined;
+        if (pos[0] === 'list' || pos[0] === 'show') {
+          sub = pos.shift() as 'list' | 'show';
+        }
+        assertMaxPositionals(pos, 1, 'student');
+        const sel = parseStudentSelectorArg(pos[0]);
+        if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+        if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+        if (sub === 'show' && !sel.studentKey && !sel.studentName) {
+          refuse('invalid_input', 'student_selector_required', ['student'], 'student show requires <student>.');
+        }
+        const res = await readStudent(buildRuntime(parsed.flags), {
+          ...sel,
+          teacherKey: strFlag(parsed.flags, 'teacher'),
+          branchWide: boolFlag(parsed.flags, 'branch-wide'),
+          includeReserved: boolFlag(parsed.flags, 'reserved'),
+          courseKey: strFlag(parsed.flags, 'course-key'),
+          includeUnits: boolFlag(parsed.flags, 'units'),
+        });
+        return finish('student', res.data, res.cache);
+      }
+
+      // ---- brief <student> ----
+      if (cmd === 'brief') {
+        const parsed = parseFlagsStrict(rest, {
+          booleans: new Set(),
+          values: new Set(['date', 'days', 'book', 'student-key', 'student-name']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 1, 'brief');
+        const sel = parseStudentSelectorArg(parsed.positionals[0]);
+        if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+        if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+        if (!sel.studentKey && !sel.studentName) {
+          refuse('invalid_input', 'student_selector_required', ['brief'], 'Pass <student> key or name.');
+        }
+        const res = await readBrief(buildRuntime(parsed.flags), {
+          ...sel,
+          date: strFlag(parsed.flags, 'date'),
+          assessmentDays: intFlag(parsed.flags, 'days'),
+          bookLabel: strFlag(parsed.flags, 'book'),
+        });
+        return finish('brief', res.data, res.cache);
+      }
+
+      // ---- textbook-results / textbook results ----
+      if (cmd === 'textbook-results' || cmd === 'textbook') {
+        const subRest = cmd === 'textbook' ? (rest[0] === 'results' ? rest.slice(1) : null) : rest;
+        if (subRest === null) {
+          refuse('invalid_input', 'unknown_subcommand', ['textbook'], 'Use "edu-ops textbook results <student>".');
+        }
+        const parsed = parseFlagsStrict(subRest, {
+          booleans: new Set(),
+          values: new Set(['book', 'book-no', 'course-key', 'unit', 'section-kind', 'student-key', 'student-name']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 1, 'textbook-results');
+        const sel = parseStudentSelectorArg(parsed.positionals[0]);
+        if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+        if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+        if (!sel.studentKey && !sel.studentName) {
+          refuse('invalid_input', 'student_selector_required', ['textbook-results'], 'Pass <student> key or name.');
+        }
+        const res = await readTextbookResults(buildRuntime(parsed.flags), {
+          ...sel,
+          bookLabel: strFlag(parsed.flags, 'book'),
+          bookNo: strFlag(parsed.flags, 'book-no'),
+          courseKey: strFlag(parsed.flags, 'course-key'),
+          unitCode: strFlag(parsed.flags, 'unit'),
+          sectionKind: strFlag(parsed.flags, 'section-kind'),
+        });
+        return finish('textbook-results', res.data, res.cache);
+      }
+
+      // ---- assessments [<student>] ----
+      if (cmd === 'assessments') {
+        const parsed = parseFlagsStrict(rest, {
+          booleans: new Set(['answers']),
+          values: new Set([
+            'since',
+            'start-date',
+            'end-date',
+            'type',
+            'testing-no',
+            'paper-no',
+            'unit',
+            'teacher',
+            'student-key',
+            'student-name',
+          ]),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 1, 'assessments');
+        const sel = parseStudentSelectorArg(parsed.positionals[0]);
+        if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+        if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+        const res = await readAssessments(buildRuntime(parsed.flags), {
+          ...sel,
+          startDate: strFlag(parsed.flags, 'start-date') ?? strFlag(parsed.flags, 'since'),
+          endDate: strFlag(parsed.flags, 'end-date'),
+          testType: strFlag(parsed.flags, 'type') as AssessmentType | undefined,
+          testingNo: strFlag(parsed.flags, 'testing-no'),
+          paperNo: strFlag(parsed.flags, 'paper-no'),
+          unitCode: strFlag(parsed.flags, 'unit'),
+          teacherKey: strFlag(parsed.flags, 'teacher'),
+          includeAnswers: boolFlag(parsed.flags, 'answers'),
+        });
+        return finish('assessments', res.data, res.cache);
+      }
+
+      // ---- paper [show] ----
+      if (cmd === 'paper') {
+        const subRest = rest[0] === 'show' ? rest.slice(1) : rest;
+        const parsed = parseFlagsStrict(subRest, {
+          booleans: new Set(),
+          values: new Set(['paper-no', 'paper-code', 'print-case', 'testing-no', 'student']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 1, 'paper');
+        const paperNoArg = strFlag(parsed.flags, 'paper-no') ?? parsed.positionals[0];
+        const sel = parseStudentSelectorArg(strFlag(parsed.flags, 'student'));
+        const res = await readPaper(buildRuntime(parsed.flags), {
+          ...sel,
+          paperNo: paperNoArg?.startsWith('#') ? undefined : paperNoArg,
+          paperCode: strFlag(parsed.flags, 'paper-code') ?? (paperNoArg?.startsWith('#') ? paperNoArg : undefined),
+          printCase: strFlag(parsed.flags, 'print-case') as PaperPrintCase | '1' | '2' | '3' | undefined,
+          testingNo: strFlag(parsed.flags, 'testing-no'),
+        });
+        return finish('paper', res.data, res.cache);
+      }
+
+      // ---- items [info] <labels...> / item info <labels...> ----
+      if (cmd === 'items' || cmd === 'item') {
+        const subRest =
+          cmd === 'item'
+            ? rest[0] === 'info'
+              ? rest.slice(1)
+              : null
+            : rest[0] === 'info'
+              ? rest.slice(1)
+              : rest;
+        if (subRest === null) {
+          refuse('invalid_input', 'unknown_subcommand', ['item'], 'Use "edu-ops item info <labels...>".');
+        }
+        const parsed = parseFlagsStrict(subRest, { booleans: new Set(), values: new Set() });
+        format = resolveOutputFormat(parsed.flags);
+        const res = await readItems(buildRuntime(parsed.flags), parsed.positionals);
+        return finish('items', res.data, res.cache);
+      }
+
+      // ---- catalog ----
+      if (cmd === 'catalog') {
+        const parsed = parseFlagsStrict(rest, {
+          booleans: new Set(),
+          values: new Set(['book', 'unit', 'query', 'school-level', 'kind']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 0, 'catalog');
+        const res = await readCatalog(buildRuntime(parsed.flags), {
+          book: strFlag(parsed.flags, 'book'),
+          unit: strFlag(parsed.flags, 'unit'),
+          query: strFlag(parsed.flags, 'query'),
+          schoolLevel: strFlag(parsed.flags, 'school-level') as TextbookSchoolLevel | undefined,
+          documentKind: strFlag(parsed.flags, 'kind') as
+            | 'sample'
+            | 'answer'
+            | 'repair'
+            | 'daily'
+            | 'other'
+            | 'all'
+            | undefined,
+        });
+        return finish('catalog', res.data, res.cache);
+      }
+
+      // ---- prestudy [<student>] ----
+      if (cmd === 'prestudy') {
+        const parsed = parseFlagsStrict(rest, {
+          booleans: new Set(),
+          values: new Set(['status', 'prestudy-key', 'analysis-key', 'teacher', 'student-key', 'student-name']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 1, 'prestudy');
+        const sel = parseStudentSelectorArg(parsed.positionals[0]);
+        if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+        if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+        const res = await readPrestudy(buildRuntime(parsed.flags), {
+          ...sel,
+          status: strFlag(parsed.flags, 'status') as 'all' | 'waiting' | 'completed' | undefined,
+          prestudyKey: strFlag(parsed.flags, 'prestudy-key'),
+          analysisKey: strFlag(parsed.flags, 'analysis-key'),
+          teacherKey: strFlag(parsed.flags, 'teacher'),
+        });
+        return finish('prestudy', res.data, res.cache);
+      }
+
+      // ---- dailyrecord get <student> ----
+      if (cmd === 'dailyrecord') {
+        const sub = rest[0];
+        if (sub !== 'get') {
+          refuse(
+            'invalid_input',
+            'unknown_subcommand',
+            ['dailyrecord'],
+            'Wave 1 supports "edu-ops dailyrecord get <student>".',
+          );
+        }
+        const parsed = parseFlagsStrict(rest.slice(1), {
+          booleans: new Set(['for-write']),
+          values: new Set(['date', 'dates', 'teacher', 'student-key', 'student-name']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 1, 'dailyrecord get');
+        const sel = parseStudentSelectorArg(parsed.positionals[0]);
+        if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+        if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+        if (!sel.studentKey && !sel.studentName) {
+          refuse('invalid_input', 'student_selector_required', ['dailyrecord get'], 'Pass <student> key or name.');
+        }
+        const datesCsv = strFlag(parsed.flags, 'dates');
+        const res = await readDailyRecord(buildRuntime(parsed.flags), {
+          ...sel,
+          date: strFlag(parsed.flags, 'date'),
+          dates: datesCsv ? datesCsv.split(',').map((d) => d.trim()).filter(Boolean) : undefined,
+          teacherKey: strFlag(parsed.flags, 'teacher'),
+          forWrite: boolFlag(parsed.flags, 'for-write'),
+        });
+        return finish('dailyrecord get', res.data, res.cache);
+      }
+
+      // ---- cism get ----
+      if (cmd === 'cism') {
+        if (rest[0] !== 'get') {
+          refuse('invalid_input', 'unknown_subcommand', ['cism'], 'Wave 1 supports "edu-ops cism get".');
+        }
+        const parsed = parseFlagsStrict(rest.slice(1), {
+          booleans: new Set(),
+          values: new Set(['date', 'month', 'teacher']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 0, 'cism get');
+        const res = await readCism(buildRuntime(parsed.flags), {
+          date: strFlag(parsed.flags, 'date'),
+          month: strFlag(parsed.flags, 'month'),
+          teacherKey: strFlag(parsed.flags, 'teacher'),
+        });
+        return finish('cism get', res.data, res.cache);
+      }
+
+      // ---- attendance ----
+      if (cmd === 'attendance') {
+        const parsed = parseFlagsStrict(rest, {
+          booleans: new Set(),
+          values: new Set(['date', 'month', 'start-date', 'end-date', 'group-key']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 0, 'attendance');
+        const res = await readAttendance(buildRuntime(parsed.flags), {
+          date: strFlag(parsed.flags, 'date'),
+          month: strFlag(parsed.flags, 'month'),
+          startDate: strFlag(parsed.flags, 'start-date'),
+          endDate: strFlag(parsed.flags, 'end-date'),
+          groupKey: strFlag(parsed.flags, 'group-key'),
+        });
+        return finish('attendance', res.data, res.cache);
+      }
+
+      // ---- alimtalk list [<student>] ----
+      if (cmd === 'alimtalk') {
+        if (rest[0] !== 'list') {
+          refuse('invalid_input', 'unknown_subcommand', ['alimtalk'], 'Use "edu-ops alimtalk list [<student>]".');
+        }
+        const parsed = parseFlagsStrict(rest.slice(1), {
+          booleans: new Set(),
+          values: new Set(['since', 'start-date', 'end-date', 'student-key', 'student-name']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 1, 'alimtalk list');
+        const sel = parseStudentSelectorArg(parsed.positionals[0]);
+        if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+        if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+        const res = await readAlimtalkList(buildRuntime(parsed.flags), {
+          ...sel,
+          startDate: strFlag(parsed.flags, 'start-date') ?? strFlag(parsed.flags, 'since'),
+          endDate: strFlag(parsed.flags, 'end-date'),
+        });
+        return finish('alimtalk list', res.data, res.cache);
+      }
+
+      // ---- report book|official ----
+      if (cmd === 'report') {
+        const sub = rest[0];
+        if (sub === 'book') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['course-key', 'book-no', 'student-name']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 1, 'report book');
+          const studentKey = parsed.positionals[0] ?? '';
+          const res = await readBookReport(buildRuntime(parsed.flags), {
+            studentKey,
+            studentName: strFlag(parsed.flags, 'student-name'),
+            courseKey: strFlag(parsed.flags, 'course-key') ?? '',
+            bookNo: strFlag(parsed.flags, 'book-no') ?? '',
+          });
+          return finish('report book', res.data, res.cache);
+        }
+        if (sub === 'official') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['view', 'param']),
+            repeatable: new Set(['param']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'report official');
+          const rawParams = Array.isArray(parsed.flags.param) ? (parsed.flags.param as string[]) : [];
+          const params: Record<string, string> = {};
+          for (const kv of rawParams) {
+            const eq = kv.indexOf('=');
+            if (eq <= 0) refuse('invalid_input', 'param_invalid', ['--param'], 'Use --param key=value.');
+            params[kv.slice(0, eq)] = kv.slice(eq + 1);
+          }
+          const res = await readOfficialReport(buildRuntime(parsed.flags), {
+            view: strFlag(parsed.flags, 'view') ?? '',
+            params,
+          });
+          return finish('report official', res.data, res.cache);
+        }
+        refuse('invalid_input', 'unknown_subcommand', ['report'], 'Use "edu-ops report book" or "edu-ops report official".');
+      }
+
+      // ---- item-bank categories|types|totals|list|lectures|usage ----
+      if (cmd === 'item-bank') {
+        const sub = rest[0];
+        const subRest = rest.slice(1);
+        const makeDeps = (flags: ParsedArgs['flags']) => {
+          const rt = buildRuntime(flags);
+          return {
+            cache,
+            withLmsClient: <T>(fn: (c: Parameters<Parameters<typeof withReadOnlyLmsClient<T>>[1]>[0]) => Promise<T>) =>
+              withReadOnlyLmsClient(rt, fn),
+            fresh: rt.fresh,
+            cacheOnly: rt.cacheOnly,
+          };
+        };
+
+        if (sub === 'categories') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(),
+            values: new Set(['cl1', 'cl2', 'cl3', 'cl4']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'item-bank categories');
+          const res = await readItemBankCategories(makeDeps(parsed.flags), {
+            cl1: intFlag(parsed.flags, 'cl1'),
+            cl2: intFlag(parsed.flags, 'cl2'),
+            cl3: intFlag(parsed.flags, 'cl3'),
+            cl4: intFlag(parsed.flags, 'cl4'),
+          });
+          return finish('item-bank categories', res.data, res.cache);
+        }
+
+        if (sub === 'types' || sub === 'totals') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(),
+            values: new Set(['cl1', 'cl2', 'cl3', 'cl4']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, `item-bank ${sub}`);
+          const res = await readItemBankTypes(makeDeps(parsed.flags), {
+            cl1: intFlag(parsed.flags, 'cl1'),
+            cl2: intFlag(parsed.flags, 'cl2'),
+            cl3: intFlag(parsed.flags, 'cl3'),
+            cl4: intFlag(parsed.flags, 'cl4'),
+          });
+          return finish('item-bank types', res.data, res.cache);
+        }
+
+        if (sub === 'list') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(),
+            values: new Set(['cl1', 'cl2', 'cl3', 'cl4', 'pat-no', 'pattern', 'type', 'difficulty', 'page', 'limit', 'offset']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'item-bank list');
+          const patNo =
+            strFlag(parsed.flags, 'pat-no') ?? strFlag(parsed.flags, 'pattern') ?? strFlag(parsed.flags, 'type');
+          const res = await readItemBankList(makeDeps(parsed.flags), {
+            cl1: intFlag(parsed.flags, 'cl1'),
+            cl2: intFlag(parsed.flags, 'cl2'),
+            cl3: intFlag(parsed.flags, 'cl3'),
+            cl4: intFlag(parsed.flags, 'cl4'),
+            patNo,
+            difficulty: strFlag(parsed.flags, 'difficulty'),
+            page: intFlag(parsed.flags, 'page'),
+            limit: intFlag(parsed.flags, 'limit'),
+            offset: intFlag(parsed.flags, 'offset'),
+          });
+          return finish('item-bank list', res.data, res.cache);
+        }
+
+        if (sub === 'lectures') {
+          const parsed = parseFlagsStrict(subRest, { booleans: new Set(), values: new Set() });
+          format = resolveOutputFormat(parsed.flags);
+          const res = await readItemBankLectures(makeDeps(parsed.flags), parsed.positionals);
+          return finish('item-bank lectures', res.data, res.cache);
+        }
+
+        if (sub === 'usage') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(),
+            values: new Set(['date', 'memo']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          const res = await readItemBankUsage(makeDeps(parsed.flags), {
+            lectureKeys: parsed.positionals,
+            date: strFlag(parsed.flags, 'date') ?? '',
+            memo: strFlag(parsed.flags, 'memo') ?? '',
+          });
+          return finish('item-bank usage', res.data, res.cache);
+        }
+
+        refuse(
+          'invalid_input',
+          'unknown_subcommand',
+          ['item-bank'],
+          'Use item-bank categories|types|totals|list|lectures|usage.',
+        );
+      }
+
+      refuse('invalid_input', 'unknown_command', [cmd], `Unknown command "${cmd}". Run "edu-ops --help".`);
+    } finally {
+      cache.close();
+    }
+  } catch (error) {
+    const refusal = toRefusal(error);
+    return {
+      exitCode: refusal.exitCode,
+      stdout: formatCliOutput(refusal, 'json'),
+      stderr: '',
+    };
+  }
+}
+
+if (import.meta.main) {
+  const result = await runCli(process.argv.slice(2));
+  if (result.stdout) process.stdout.write(result.stdout);
+  if (result.stderr) process.stderr.write(result.stderr);
+  process.exit(result.exitCode);
+}

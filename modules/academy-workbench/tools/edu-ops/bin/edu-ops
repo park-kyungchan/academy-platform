@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve real script directory so `edu-ops` works identically from any working
+# directory or symlink (Claude Code, Codex, AGY, shell scripts).
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+  TARGET="$(readlink "$SOURCE")"
+  if [[ "$TARGET" != /* ]]; then
+    SOURCE="$DIR/$TARGET"
+  else
+    SOURCE="$TARGET"
+  fi
+done
+BIN_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+TOOL_ROOT="$(cd -P "$BIN_DIR/.." >/dev/null 2>&1 && pwd)"
+
+BUN_BIN="${EDU_OPS_BUN_BIN:-/usr/local/bin/bun}"
+if [ ! -x "$BUN_BIN" ]; then
+  BUN_BIN="$(command -v bun || true)"
+fi
+if [ -z "$BUN_BIN" ] || [ ! -x "$BUN_BIN" ]; then
+  printf '{"ok":false,"status":"unavailable","exitCode":3,"causeClass":"system_error","reasonCode":"bun_missing","checked":["bun"],"nextAction":"Install bun >= 1.4.0 on PATH."}\n'
+  exit 3
+fi
+
+exec "$BUN_BIN" --no-env-file "$TOOL_ROOT/src/cli.ts" "$@"
