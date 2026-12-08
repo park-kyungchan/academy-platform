@@ -1,0 +1,19 @@
+version: 2
+# Bun projects (bun.lock): npm_and_yarn cannot update bun.lock, so security
+# updates fail without the bun ecosystem. Version updates stay off (limit 0);
+# security updates still open pull requests for open alerts. imported/ is
+# frozen (imported/README.md) and left out.
+updates:
+  - package-ecosystem: bun
+    directories:
+      - /
+      - /apps/academy/dc-gang-a
+      - /apps/academy/gang-a
+      - /modules/academy-workbench
+      - /modules/academy-workbench/tools/academy-mcp
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:00"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 0
