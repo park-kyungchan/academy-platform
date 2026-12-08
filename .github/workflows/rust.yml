@@ -89,7 +89,7 @@ jobs:
             fi
           fi
           if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mts' '*.cts' '*.mjs' '*.cjs' '**/package.json' 'package.json' '**/bun.lock' 'bun.lock' '**/tsconfig*.json' 'tsconfig*.json' 'apps/**' 'modules/**' 'releases/**' 'check' '.github/workflows/rust.yml' ':!imported/**' ':!docs/**' ':!**/README.md' ':!README.md'; then
+            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mts' '*.cts' '*.mjs' '*.cjs' '**/package.json' 'package.json' '**/bun.lock' 'bun.lock' '**/tsconfig*.json' 'tsconfig*.json' 'apps/**' 'modules/**' 'releases/**' 'scripts/test-academy-mcp-install.sh' 'check' '.github/workflows/rust.yml' ':!imported/**' ':!docs/**' ':!**/README.md' ':!README.md'; then
               run_typescript=false
             fi
           fi
