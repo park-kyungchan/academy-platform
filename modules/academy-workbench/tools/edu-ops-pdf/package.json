@@ -1,0 +1,15 @@
+{
+  "name": "edu-ops-pdf",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "2-Tier Exact Vendor .exe PDF Router (Local Windows PC primary + GCP Seoul Windows Server VM fallback)",
+  "bin": {
+    "edu-ops-pdf": "./src/cli.ts"
+  },
+  "scripts": {
+    "start": "bun src/cli.ts",
+    "test": "bun test tests",
+    "check": "tsc --noEmit"
+  }
+}
