@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type {
@@ -1149,10 +1149,10 @@ describe('edu-ops Wave 1 CLI & 3-Tier academy_read@3 Cache', () => {
 // ---- alimtalk plan --student: report_seq from the DailyRecord row (2026-12-09 fix) ----------------
 // Page shape follows the live send_studyreport_alimtalk.jsp (unquoted numeric keys, single-quoted date,
 // numeric student_key/report_seq, a commented-out sample block); every value here is synthetic.
-function makeLiveShapedAlimtalkPage(reportDate: string, sentAlimKey: number): string {
+function makeLiveShapedAlimtalkPage(reportDate: string, sentAlimKey: number, studentKey: number | null = 77001): string {
   const entry = {
     student_name: 'Student Alpha',
-    student_key: 77001,
+    ...(studentKey === null ? {} : { student_key: studentKey }),
     sent_is_reserve: 0,
     sent_alim_key: sentAlimKey,
     report_seq: 6601,
@@ -1175,14 +1175,14 @@ function makeLiveShapedAlimtalkPage(reportDate: string, sentAlimKey: number): st
   </script></body></html>`;
 }
 
-function makePlanAlimtalkTransport(reportDate: string, sentAlimKey: number) {
+function makePlanAlimtalkTransport(reportDate: string, sentAlimKey: number, studentKey: number | null = 77001) {
   const paths: string[] = [];
   const transport: DailyReportAlimtalkTransport = {
     async requireFreshAuth() {},
     async get(path: string): Promise<HttpResponseLike> {
       paths.push(path);
       if (path.startsWith('/alimtalk/send_studyreport_alimtalk.jsp')) {
-        return { status: 200, body: makeLiveShapedAlimtalkPage(reportDate, sentAlimKey) };
+        return { status: 200, body: makeLiveShapedAlimtalkPage(reportDate, sentAlimKey, studentKey) };
       }
       if (path.includes('p_process=AlimtalkList')) {
         return { status: 200, body: '<html><body><table><tr><th>No</th></tr></table></body></html>' };
@@ -1201,9 +1201,9 @@ function makePlanAlimtalkTransport(reportDate: string, sentAlimKey: number) {
 
 describe('alimtalk plan --student resolves report_seq from the DailyRecord row', () => {
   const date = '2026-10-14';
-  const base = (storeDir: string, reportSeq?: string, sentAlimKey = 0) => {
+  const base = (storeDir: string, reportSeq?: string, sentAlimKey = 0, pageStudentKey: number | null = 77001) => {
     const { transport } = createFakeLmsTransport({ dayRecordReportSeq: reportSeq });
-    const alim = makePlanAlimtalkTransport(date, sentAlimKey);
+    const alim = makePlanAlimtalkTransport(date, sentAlimKey, pageStudentKey);
     const overrides: CliRuntimeOverrides = {
       storeDir,
       principal: PRINCIPAL,
@@ -1262,6 +1262,21 @@ describe('alimtalk plan --student resolves report_seq from the DailyRecord row',
     expect(json.causeClass).toBe('no_data');
     expect(json.reasonCode).toBe('study_report_not_created');
     expect(alim.paths).toHaveLength(0);
+  });
+
+  test('a send page naming another student, or none, refuses before any --out file is written', async () => {
+    for (const pageStudent of [77009, null]) {
+      const storeDir = makeTempStore();
+      const { overrides } = base(storeDir, undefined, 0, pageStudent);
+      const outPath = join(storeDir, 'plan.json');
+      const res = await runCli(
+        ['alimtalk', 'plan', '--date', date, '--student', '77001', '--out', outPath, '--store-dir', storeDir],
+        overrides,
+      );
+      expect(res.exitCode).toBe(EXIT_UNAVAILABLE);
+      expect(JSON.parse(res.stdout).reasonCode).toBe('report_target_student_mismatch');
+      expect(existsSync(outPath)).toBe(false);
+    }
   });
 
   test('an already sent report refuses alimtalk_already_sent', async () => {

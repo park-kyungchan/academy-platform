@@ -75,6 +75,8 @@ describe('selectReportTarget', () => {
     expect(refusal([obs('5501', null, 'drift')])).toBe('report_target_drift');
     expect(refusal([obs('5501', null, 'not_created')])).toBe('study_report_not_created');
     expect(refusal([obs('5501', null, 'no_control')])).toBe('report_control_missing');
+    expect(refusal([obs('5501', null, 'not_created'), obs('5502', null, 'not_created')])).toBe('study_report_not_created');
+    expect(refusal([obs('5501', null, 'no_control'), obs('5502', null, 'no_control')])).toBe('report_control_missing');
     expect(refusal([{ recordStatus: 'no_record_on_date', reasonCode: 'no_record_on_date' }])).toBe('no_record_on_date');
   });
 });

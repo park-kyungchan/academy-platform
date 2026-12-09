@@ -913,17 +913,11 @@ export async function runCli(
             allowResend: boolFlag(parsed.flags, 'allow-resend'),
             reportInputPath: strFlag(parsed.flags, 'report-input'),
             outPath: strFlag(parsed.flags, 'out'),
+            // An unresolved student key ('') can never match the page, so --student always gets the check.
+            ...(targetSource
+              ? { expectedStudentKey: typeof targetSource.studentKey === 'string' ? targetSource.studentKey : '' }
+              : {}),
           });
-          // The send page must name the same student the DailyRecord row did, or the row match was wrong.
-          const pageStudent = data.plan.targetSummary[0]?.studentKey ?? null;
-          if (targetSource && targetSource.studentKey !== null && pageStudent !== null && pageStudent !== targetSource.studentKey) {
-            refuse(
-              'parser_drift',
-              'report_target_student_mismatch',
-              ['alimtalk plan', 'send_studyreport_alimtalk.jsp'],
-              'The send page lists a different student for this report_seq; do not send, check the report in the LMS.',
-            );
-          }
           return finish('alimtalk plan', {
             ...(data as unknown as Record<string, unknown>),
             ...(targetSource ? { targetSource } : {}),

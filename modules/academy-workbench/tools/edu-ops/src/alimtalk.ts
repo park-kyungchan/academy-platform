@@ -288,7 +288,8 @@ export function selectReportTarget(
   if (seqs.length === 1 && seqs[0] !== null && /^[1-9][0-9]{0,15}$/.test(seqs[0])) {
     return { reportSeq: seqs[0], recordKeys };
   }
-  if (observed.length > 1) {
+  const states = new Set(observed.map((r) => r.reportState));
+  if (observed.length > 1 && !(states.size === 1 && (states.has('not_created') || states.has('no_control')))) {
     const keys = observed.map((r) => `recordKey ${String(r.recordKey)} reportSeq ${String(r.reportSeq ?? 'none')}`);
     refuse(
       'invalid_input',
@@ -297,7 +298,7 @@ export function selectReportTarget(
       `The student has ${observed.length} DailyRecord rows on this date with different reports (${keys.join('; ')}); pass --target <reportSeq> for one of them.`,
     );
   }
-  if (observed[0]!.reportState === 'not_created') {
+  if (states.size === 1 && states.has('not_created')) {
     refuse(
       'no_data',
       'study_report_not_created',
@@ -321,6 +322,8 @@ export interface AlimtalkPlanCommandInput {
   allowResend?: boolean;
   reportInputPath?: string;
   outPath?: string;
+  /** Set by `--student`: the send page must name this student for the target, checked before any --out file is written. */
+  expectedStudentKey?: string;
 }
 
 export interface AlimtalkPlanCommandOutput {
@@ -379,6 +382,19 @@ export async function runAlimtalkPlan(
         now: rt.now?.(),
       }),
     );
+
+    if (input.expectedStudentKey !== undefined) {
+      // A wrong row match must never leave an approvable plan behind: refuse before the --out write.
+      const pageStudents = plan.targetSummary.map((t) => t.studentKey);
+      if (pageStudents.length !== 1 || pageStudents[0] !== input.expectedStudentKey) {
+        refuse(
+          'parser_drift',
+          'report_target_student_mismatch',
+          [...checked, 'send_studyreport_alimtalk.jsp'],
+          'The send page does not name the same student for this report_seq; do not send, check the report in the LMS.',
+        );
+      }
+    }
 
     if (input.outPath) {
       writeFileSync(input.outPath, JSON.stringify(plan, null, 2) + '\n', { mode: 0o600 });
