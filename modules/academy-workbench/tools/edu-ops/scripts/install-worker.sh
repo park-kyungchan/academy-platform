@@ -9,6 +9,12 @@ repo=$(git -C "$tool" rev-parse --show-toplevel)
 if [ -n "$(git -C "$repo" status --porcelain -- modules/academy-workbench/tools/edu-ops apps/academy)" ]; then
   echo "install_worker_dirty_tree" >&2; exit 2
 fi
+# installed = merged: only origin/main installs, unless a staging run says so explicitly.
+if [ "${EDU_OPS_WORKER_ALLOW_UNMERGED:-0}" != 1 ]; then
+  git -C "$repo" fetch -q origin main
+  [ "$(git -C "$repo" rev-parse HEAD)" = "$(git -C "$repo" rev-parse origin/main)" ] || {
+    echo "install_worker_not_merged: HEAD is not origin/main (EDU_OPS_WORKER_ALLOW_UNMERGED=1 for a staging run)" >&2; exit 2; }
+fi
 rev=$(git -C "$repo" rev-parse --short=12 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)
 base=${EDU_OPS_WORKER_BASE:-/opt/edu-ops}
 store=${EDU_OPS_WORKER_STORE_DIR:-/var/lib/academy-read/edu-ops}
@@ -39,6 +45,12 @@ chmod -R u+rwX,go+rX,go-w "$partial/node_modules"
 mv -T "$partial" "$base/releases/$rev"
 ln -sfn "releases/$rev" "$base/current.next"
 mv -Tf "$base/current.next" "$base/current"
-install -d -o 10000 -g 10000 -m 0700 "$store"
+install -d -o 10000 -g 10000 -m 0700 "$store" "$store/files"
+# Keep the active release and the two newest others; drop leftovers of failed runs.
+active=$(readlink "$base/current")
+rm -rf "$base"/releases/.*.partial
+ls -1t "$base/releases" | grep -vx "$(basename "$active")" | tail -n +3 | while read -r old; do
+  rm -rf "${base:?}/releases/$old"
+done
 printf '{"installed":"%s","sha256":"%s","storeDir":"%s"}\n' "$base/releases/$rev/edu-ops.mjs" \
   "$(sha256sum "$base/releases/$rev/edu-ops.mjs" | cut -d' ' -f1)" "$store"

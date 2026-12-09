@@ -1,6 +1,6 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { accessSync, constants, existsSync, lstatSync, readFileSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import type { AcademyCredential, AcademyPrincipal } from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
 import {
   EDU_OPS_VERSION,
@@ -49,6 +49,7 @@ export interface IsolatedLaunchPlan {
   lockWaitSeconds: number;
   targetUid: number;
   usesSetpriv: boolean;
+  entryPath: string;
 }
 
 const SECRET_ENV_PATTERN =
@@ -174,13 +175,14 @@ export function buildIsolatedLaunchPlan(options: IsolatedLaunchOptions): Isolate
     lockWaitSeconds,
     targetUid: ownerUid,
     usesSetpriv,
+    entryPath,
   };
 }
 
 export type SpawnSyncLike = (
   command: string,
   args: readonly string[],
-  options: { env: Record<string, string>; encoding: 'utf8'; maxBuffer: number },
+  options: { env: Record<string, string>; encoding: 'utf8'; maxBuffer: number; cwd?: string },
 ) => Pick<SpawnSyncReturns<string>, 'status' | 'stdout' | 'stderr' | 'error'>;
 
 export interface IsolatedRunResult {
@@ -200,7 +202,7 @@ export type WorkerSecretEnv = Partial<Record<(typeof WORKER_SECRET_ENV_KEYS)[num
 export function runIsolatedWorker(
   options: IsolatedLaunchOptions,
   spawner: SpawnSyncLike = (cmd, args, opts) =>
-    spawnSync(cmd, args, { env: opts.env, encoding: opts.encoding, maxBuffer: opts.maxBuffer }),
+    spawnSync(cmd, args, { env: opts.env, encoding: opts.encoding, maxBuffer: opts.maxBuffer, cwd: opts.cwd }),
   secretEnv: WorkerSecretEnv = {},
 ): IsolatedRunResult {
   const plan = buildIsolatedLaunchPlan(options);
@@ -220,8 +222,19 @@ export function runIsolatedWorker(
     env: { ...plan.env, ...secretEnv },
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
+    // Never the caller's directory: bun reads bunfig.toml (preload) from the working directory.
+    cwd: dirname(plan.entryPath),
   });
 
+  if (res.error && (res.error as NodeJS.ErrnoException).code === 'ENOBUFS') {
+    throw new EduOpsError(
+      EXIT_UNAVAILABLE,
+      'system_error',
+      'worker_output_too_large',
+      ['runner'],
+      'The worker output passed 16 MiB and the worker was stopped; for a write command, read back its effect before any retry.',
+    );
+  }
   if (res.error) {
     throw new EduOpsError(
       EXIT_UNAVAILABLE,

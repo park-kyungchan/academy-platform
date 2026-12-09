@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
   OWNER_UID,
   runIsolatedWorker,
@@ -20,34 +20,61 @@ export const DEFAULT_WORKER_ENTRY = '/opt/edu-ops/current/edu-ops.mjs' as const;
 export const DEFAULT_WORKER_STORE_DIR = '/var/lib/academy-read/edu-ops' as const;
 export const WORKER_TMPDIR = '/opt/data/tmp' as const;
 
-/** Commands that may reach the LMS read-only (or report on that path) and run in the worker. */
-const DELEGATED_COMMANDS: ReadonlySet<string> = new Set([
-  'doctor',
-  'status',
-  'sync',
-  'student',
-  'brief',
-  'textbook-results',
-  'textbook',
-  'assessments',
-  'paper',
-  'items',
-  'catalog',
-  'prestudy',
-  'dailyrecord',
-  'cism',
-  'attendance',
-  'report',
-  'item-bank',
-]);
+/** Commands root runs itself; everything else runs in the worker. */
+const ROOT_LOCAL_COMMANDS: ReadonlySet<string> = new Set(['help', 'pdf']);
+/** Non-secret principal overrides forwarded to the worker when the caller sets them. */
+const FORWARDED_ENV = ['EDU_OPS_TEACHER_KEY', 'EDU_OPS_COLLEGE_KEY', 'EDU_OPS_TEACHER_LABEL'] as const;
 
+/**
+ * Delegate by default: as root every command runs in the worker except help/version and `pdf`
+ * (its own credential-free uid 10000 path, R9). Unknown commands and aliases (`item`) are
+ * delegated too, so no alias can reach the LMS as root.
+ */
 export function shouldDelegateToWorker(argv: readonly string[], euid: number | null): boolean {
   if (euid !== 0 || argv.length === 0) return false;
   if (argv.some((a) => a === '--help' || a === '-h' || a === '--version' || a === '-V')) return false;
   const cmd = argv[0]!;
-  if (cmd === 'alimtalk') return true;
-  if (cmd === 'exam') return argv[1] === 'save' || argv[1] === 'assign';
-  return DELEGATED_COMMANDS.has(cmd);
+  return !ROOT_LOCAL_COMMANDS.has(cmd);
+}
+
+/** Flags whose value is a file path the worker (uid 10000, cwd = release dir) reads or writes. */
+const PATH_FLAGS: ReadonlySet<string> = new Set([
+  'plan', 'draft', 'blueprint', 'ops', 'out', 'plan-out', 'report-input', 'output', 'store-dir', 'session-cache',
+]);
+export const WORKER_FILES_DIR = '/var/lib/academy-read/edu-ops/files' as const;
+
+/**
+ * Makes path flag values absolute against the caller's directory (the worker runs in its release
+ * directory) and refuses, before any lock or LMS call, paths under /root that uid 10000 cannot reach.
+ */
+export function prepareWorkerArgs(argv: readonly string[], callerCwd: string): string[] {
+  const out: string[] = [];
+  const fix = (value: string): string => {
+    const abs = isAbsolute(value) ? resolve(value) : resolve(callerCwd, value);
+    if (abs === '/root' || abs.startsWith('/root/')) {
+      throw new EduOpsError(
+        EXIT_REFUSED,
+        'invalid_input',
+        'worker_path_inaccessible',
+        ['worker_args'],
+        `The uid 10000 worker cannot read or write under /root; use ${WORKER_FILES_DIR} (files there must be owned by uid 10000).`,
+      );
+    }
+    return abs;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
+    if (eq > 2 && PATH_FLAGS.has(arg.slice(2, eq))) {
+      out.push(arg.slice(0, eq + 1) + fix(arg.slice(eq + 1)));
+    } else if (arg.startsWith('--') && PATH_FLAGS.has(arg.slice(2)) && i + 1 < argv.length) {
+      out.push(arg, fix(argv[i + 1]!));
+      i++;
+    } else {
+      out.push(arg);
+    }
+  }
+  return out;
 }
 
 export interface OwnerCredentialPaths {
@@ -179,6 +206,7 @@ export interface DelegateOptions {
   entryOwnerUid?: number;
   /** Tests only: stop the ancestor walk here (their temp dirs sit below a sticky world-writable /tmp). */
   trustedRoot?: string;
+  callerCwd?: string;
   spawner?: SpawnSyncLike;
 }
 
@@ -192,22 +220,23 @@ export function delegateToIsolatedWorker(
     options.entryOwnerUid ?? 0,
     options.trustedRoot ?? '/',
   );
-  let secretEnv: WorkerSecretEnv = {};
-  try {
-    secretEnv = resolveWorkerCredentials(env, options.credentialPaths);
-  } catch (error) {
-    // Diagnostics and offline cache reads never need the LMS: they run without the credential pair.
-    const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || argv.includes('--cache-only');
-    if (!credentialFree) throw error;
+  const workerArgs = prepareWorkerArgs(argv, options.callerCwd ?? process.cwd());
+  // Diagnostics and offline cache reads never need the LMS: they get no credential pair at all.
+  const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || argv.includes('--cache-only');
+  const secretEnv: WorkerSecretEnv = credentialFree ? {} : resolveWorkerCredentials(env, options.credentialPaths);
+  const forwarded: Record<string, string> = { TMPDIR: WORKER_TMPDIR };
+  for (const key of FORWARDED_ENV) {
+    const value = env[key]?.trim();
+    if (value) forwarded[key] = value;
   }
   const result = runIsolatedWorker(
     {
       entryPath,
-      args: argv,
+      args: workerArgs,
       euid: 0,
       ownerUid: OWNER_UID,
       storeDir: options.storeDir ?? DEFAULT_WORKER_STORE_DIR,
-      extraNonSecretEnv: { TMPDIR: WORKER_TMPDIR },
+      extraNonSecretEnv: forwarded,
     },
     options.spawner,
     secretEnv,

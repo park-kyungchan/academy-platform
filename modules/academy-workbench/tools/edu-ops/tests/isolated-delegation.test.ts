@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runCli } from '../src/cli.ts';
 import {
   delegateToIsolatedWorker,
+  prepareWorkerArgs,
   qualifyWorkerEntry,
   resolveWorkerCredentials,
   shouldDelegateToWorker,
@@ -44,7 +45,10 @@ describe('edu_ops_r2_root_delegates_lms_reads_to_uid_10000_worker', () => {
     expect(shouldDelegateToWorker(['exam', 'save', '--draft', '/x'], 0)).toBe(true);
     expect(shouldDelegateToWorker(['exam', 'assign'], 0)).toBe(true);
     expect(shouldDelegateToWorker(['pdf', 'status'], 0)).toBe(false);
-    expect(shouldDelegateToWorker(['exam', 'draft'], 0)).toBe(false);
+    expect(shouldDelegateToWorker(['exam', 'draft'], 0)).toBe(true);
+    expect(shouldDelegateToWorker(['item', 'info', 'A1'], 0)).toBe(true);
+    expect(shouldDelegateToWorker(['some-future-command'], 0)).toBe(true);
+    expect(shouldDelegateToWorker(['help'], 0)).toBe(false);
     expect(shouldDelegateToWorker(['brief', '--help'], 0)).toBe(false);
     expect(shouldDelegateToWorker(['--version'], 0)).toBe(false);
     expect(shouldDelegateToWorker(['brief', '77001'], 10000)).toBe(false);
@@ -146,6 +150,66 @@ describe('edu_ops_r2_root_delegates_lms_reads_to_uid_10000_worker', () => {
     expect(seen!.env.EDU_OPS_ISOLATED_WORKER).toBe('1');
     expect(seen!.env.EDU_OPS_STORE_DIR).toBe('/var/lib/academy-read/edu-ops');
     expect(seen!.env.SOME_CALLER_VAR).toBeUndefined();
+  });
+
+  test('path flags become absolute against the caller dir; /root paths refuse before any spawn', () => {
+    expect(prepareWorkerArgs(['exam', 'save', '--draft', 'd.json'], '/var/lib/academy-read/edu-ops/files')).toEqual([
+      'exam', 'save', '--draft', '/var/lib/academy-read/edu-ops/files/d.json',
+    ]);
+    expect(prepareWorkerArgs(['alimtalk', 'plan', '--out=p.json', '--date', '2026-01-02'], '/opt/data/tmp')).toEqual([
+      'alimtalk', 'plan', '--out=/opt/data/tmp/p.json', '--date', '2026-01-02',
+    ]);
+    expect(() => prepareWorkerArgs(['alimtalk', 'send', '--plan', 'p.json'], '/root/workspace')).toThrow(
+      'worker_path_inaccessible',
+    );
+    expect(() => prepareWorkerArgs(['exam', 'save', '--draft=/root/x.json'], '/tmp')).toThrow('worker_path_inaccessible');
+  });
+
+  test('worker runs in its release dir, gets forwarded principal overrides, and doctor gets no credentials', () => {
+    const files = ownerFiles();
+    const entry = workerEntry();
+    const seen: { env: Record<string, string>; cwd?: string }[] = [];
+    const base = {
+      entryPath: entry,
+      entryOwnerUid: uid,
+      trustedRoot: dirname(entry),
+      credentialPaths: { ...files, expectedOwnerUid: uid },
+      callerCwd: '/srv',
+      spawner: (_c: string, _a: readonly string[], o: { env: Record<string, string>; cwd?: string }) => {
+        seen.push({ env: o.env, cwd: o.cwd });
+        return { status: 0, stdout: '{}', stderr: '', error: undefined };
+      },
+    };
+    delegateToIsolatedWorker(['brief', '77001'], { EDU_OPS_TEACHER_KEY: '1001', EDU_OPS_STORE_DIR: '/x' }, base);
+    expect(seen[0]!.cwd).toBe(dirname(entry));
+    expect(seen[0]!.env.EDU_OPS_TEACHER_KEY).toBe('1001');
+    expect(seen[0]!.env.EDU_OPS_STORE_DIR).not.toBe('/x');
+    delegateToIsolatedWorker(['doctor'], {}, base);
+    expect(seen[1]!.env.DC_ACADEMY_HTTP_PASSWORD).toBeUndefined();
+  });
+
+  test('worker output over the buffer maps to worker_output_too_large', () => {
+    const err = Object.assign(new Error('spawnSync ENOBUFS'), { code: 'ENOBUFS' });
+    expect(() =>
+      runIsolatedWorker(
+        { entryPath: '/opt/edu-ops/current/edu-ops.mjs', args: ['brief'], euid: 10000 },
+        () => ({ status: null, stdout: '', stderr: '', error: err }),
+      ),
+    ).toThrow('worker_output_too_large');
+  });
+
+  test('root refuses before any session cache is built (no unlink of the shared session file)', async () => {
+    if (uid !== 0) return;
+    const sessionDir = mkdtempSync(join(tmpdir(), 'edu-ops-session-'));
+    const sessionPath = join(sessionDir, 'lms-session.json');
+    writeFileSync(sessionPath, '{}', { mode: 0o600 });
+    const out = await runCli(['student', 'list', '--session-cache', sessionPath], {
+      env: {},
+      principal: { teacherKey: '1001', collegeKey: '2002', teacherLabel: 'synthetic' },
+      storeDir: mkdtempSync(join(tmpdir(), 'edu-ops-store-')),
+    });
+    expect(out.stdout).toContain('uid_isolation_required');
+    expect(existsSync(sessionPath)).toBe(true);
   });
 
   test('runIsolatedWorker refuses any secret key other than the credential pair', () => {

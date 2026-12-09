@@ -366,6 +366,24 @@ export async function runCli(
       // on first read, so the pair is kept in this closure for the life of the process only.
       let memoCredential: AcademyCredential | null = null;
       const resolvePrincipalAndCredential = () => {
+        const injected =
+          overrides.credential ??
+          overrides.transport ??
+          overrides.alimtalkTransport ??
+          overrides.examSaveTransport ??
+          overrides.examAssignTransport;
+        // Only tests inject these; the real CLI (bin/edu-ops, the worker bundle) never does.
+        if (process.getuid?.() === 0 && injected === undefined) {
+          // R2 fail-closed, before any OwnerSessionCache is built: as root its uid check would unlink the
+          // shared uid 10000 session file, and a cached cookie would reach the LMS without the account lock.
+          throw new EduOpsError(
+            EXIT_REFUSED,
+            'permission_block',
+            'uid_isolation_required',
+            ['runner', 'setpriv'],
+            'This command reached the LMS as root; run it through edu-ops as root (it delegates) or as uid 10000.',
+          );
+        }
         const principal = overrides.principal ?? loadPrincipalFromEnv(env);
         const credentialProvider =
           overrides.credential ??
