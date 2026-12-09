@@ -1,7 +1,7 @@
 {
   "format": "ontology-schema/v1",
   "domain": "academy_memory",
-  "version": 3,
+  "version": 4,
   "namespace": {
     "instance": "vps://palantirkc",
     "account": "root"
@@ -70,6 +70,70 @@
         "prepared",
         "held",
         "closed"
+      ]
+    },
+    "inquiry_state": {
+      "base": "string",
+      "enum": [
+        "open",
+        "pending_approval",
+        "accepted",
+        "declined",
+        "done"
+      ]
+    },
+    "inquiry_channel": {
+      "base": "string",
+      "enum": [
+        "phone_message",
+        "messenger",
+        "call",
+        "in_person",
+        "other"
+      ]
+    },
+    "inquiry_asker": {
+      "base": "string",
+      "enum": [
+        "parent",
+        "student",
+        "vice_principal",
+        "other"
+      ]
+    },
+    "inquiry_topic": {
+      "base": "string",
+      "enum": [
+        "lesson_content",
+        "schedule",
+        "materials",
+        "assessment",
+        "other"
+      ]
+    },
+    "attestation_provenance": {
+      "base": "string",
+      "enum": [
+        "human_confirmed",
+        "self_reported",
+        "unconfirmed"
+      ]
+    },
+    "decider_role": {
+      "base": "string",
+      "enum": [
+        "teacher",
+        "vice_principal",
+        "owner"
+      ]
+    },
+    "reminder_kind": {
+      "base": "string",
+      "enum": [
+        "follow_up",
+        "parent_notice",
+        "grade_write",
+        "discrepancy"
       ]
     }
   },
@@ -365,6 +429,27 @@
           "required": false,
           "max_bytes": 40,
           "description": "When the reminder was last written. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        },
+        "kind": {
+          "type": {
+            "value_type": "reminder_kind"
+          },
+          "required": false,
+          "description": "What is owed: a follow-up, a parent notice, a grade write or a discrepancy to settle."
+        },
+        "lesson_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "description": "The lesson the reminder comes from."
+        },
+        "inquiry": {
+          "type": {
+            "ref": "inquiry"
+          },
+          "required": false,
+          "description": "The inquiry the reminder serves, when it serves one."
         }
       }
     },
@@ -423,6 +508,149 @@
           "description": "Where the full form is kept, as a path relative to the teacher's work."
         }
       }
+    },
+    "inquiry": {
+      "description": "An ask by a parent, a student or the vice-principal that needs the teacher's decision, with who decided, who approved and what was done. Native key: <slug>|<received_on>|<n>.",
+      "owner": "ontology",
+      "primary_key": {
+        "from": "/native_key"
+      },
+      "title": "summary",
+      "properties": {
+        "student": {
+          "type": {
+            "ref": "student"
+          },
+          "required": true,
+          "description": "The student the ask is about."
+        },
+        "received_on": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": true,
+          "description": "The date the ask reached the teacher."
+        },
+        "channel": {
+          "type": {
+            "value_type": "inquiry_channel"
+          },
+          "required": true,
+          "description": "How the ask reached the teacher."
+        },
+        "asker_role": {
+          "type": {
+            "value_type": "inquiry_asker"
+          },
+          "required": true,
+          "description": "Who asked, by role."
+        },
+        "topic": {
+          "type": {
+            "value_type": "inquiry_topic"
+          },
+          "required": true,
+          "description": "What the ask is about."
+        },
+        "lesson_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "description": "The lesson the ask concerns, when it concerns one."
+        },
+        "summary": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 600,
+          "description": "The ask in the teacher's own wording: no quoted message, no number."
+        },
+        "state": {
+          "type": {
+            "value_type": "inquiry_state"
+          },
+          "required": true,
+          "description": "open, pending_approval, accepted, declined or done."
+        },
+        "approval_needed": {
+          "type": "boolean",
+          "required": false,
+          "description": "Whether the Academy's rule needs the vice-principal's approval."
+        },
+        "decided_role": {
+          "type": {
+            "value_type": "decider_role"
+          },
+          "required": false,
+          "description": "Who decided, by role."
+        },
+        "decided_provenance": {
+          "type": {
+            "value_type": "attestation_provenance"
+          },
+          "required": false,
+          "description": "Who stands behind the decision."
+        },
+        "decided_at": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 40,
+          "description": "When the decision was stated. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        },
+        "approved_role": {
+          "type": {
+            "value_type": "decider_role"
+          },
+          "required": false,
+          "description": "Who approved, by role."
+        },
+        "approved_provenance": {
+          "type": {
+            "value_type": "attestation_provenance"
+          },
+          "required": false,
+          "description": "Who stands behind the approval."
+        },
+        "approved_channel": {
+          "type": {
+            "value_type": "inquiry_channel"
+          },
+          "required": false,
+          "description": "The channel the approval came by."
+        },
+        "approved_at": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 40,
+          "description": "When the approval was given. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        },
+        "outcome": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 600,
+          "description": "What was done or why it was declined, in the teacher's wording."
+        },
+        "resolved_on": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "description": "The date the accepted ask was carried out."
+        },
+        "counseling": {
+          "type": {
+            "ref": "counseling"
+          },
+          "required": false,
+          "description": "The counseling that raised the ask, when one did."
+        },
+        "updated_at": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 40,
+          "description": "When the inquiry was last written. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        }
+      }
     }
   },
   "link_types": {
@@ -474,6 +702,26 @@
       "names": {
         "forward": "counseling_student",
         "reverse": "counselings"
+      }
+    },
+    "inquiry_student": {
+      "from": "inquiry",
+      "via": "student",
+      "to": "student",
+      "cardinality": "many_to_one",
+      "names": {
+        "forward": "inquiry_student",
+        "reverse": "inquiries"
+      }
+    },
+    "reminder_inquiry": {
+      "from": "reminder",
+      "via": "inquiry",
+      "to": "inquiry",
+      "cardinality": "many_to_one",
+      "names": {
+        "forward": "reminder_inquiry",
+        "reverse": "inquiry_reminders"
       }
     }
   },
@@ -947,6 +1195,27 @@
           "required": false,
           "max_bytes": 40,
           "description": "When the reminder was last written. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        },
+        "kind": {
+          "type": {
+            "value_type": "reminder_kind"
+          },
+          "required": false,
+          "description": "What is owed: a follow-up, a parent notice, a grade write or a discrepancy to settle."
+        },
+        "lesson_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "description": "The lesson the reminder comes from."
+        },
+        "inquiry": {
+          "type": {
+            "ref": "inquiry"
+          },
+          "required": false,
+          "description": "The inquiry the reminder serves, when it serves one."
         }
       },
       "submission_criteria": [
@@ -965,6 +1234,22 @@
               "exists": "$student"
             }
           ]
+        },
+        {
+          "code": "inquiry_missing",
+          "message": "Name an existing inquiry, or none.",
+          "any": [
+            {
+              "none": [
+                {
+                  "present": "$inquiry"
+                }
+              ]
+            },
+            {
+              "exists": "$inquiry"
+            }
+          ]
         }
       ],
       "rules": [
@@ -976,7 +1261,10 @@
             "due": "$due",
             "provenance": "$provenance",
             "updated_at": "$updated_at",
-            "status": "open"
+            "status": "open",
+            "kind": "$kind",
+            "lesson_date": "$lesson_date",
+            "inquiry": "$inquiry"
           }
         }
       ]
@@ -1208,6 +1496,459 @@
           }
         }
       ]
+    },
+    "log_inquiry": {
+      "description": "Create an inquiry with state open; its key may not exist yet.",
+      "parameters": {
+        "inquiry": {
+          "type": {
+            "ref": "inquiry"
+          },
+          "required": true,
+          "description": "The inquiry, keyed <slug>|<received_on>|<n>."
+        },
+        "student": {
+          "type": {
+            "ref": "student"
+          },
+          "required": true,
+          "description": "The student the ask is about."
+        },
+        "received_on": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": true,
+          "description": "The date the ask reached the teacher."
+        },
+        "channel": {
+          "type": {
+            "value_type": "inquiry_channel"
+          },
+          "required": true,
+          "description": "How the ask reached the teacher."
+        },
+        "asker_role": {
+          "type": {
+            "value_type": "inquiry_asker"
+          },
+          "required": true,
+          "description": "Who asked, by role."
+        },
+        "topic": {
+          "type": {
+            "value_type": "inquiry_topic"
+          },
+          "required": true,
+          "description": "What the ask is about."
+        },
+        "lesson_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "description": "The lesson the ask concerns, when it concerns one."
+        },
+        "summary": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 600,
+          "description": "The ask in the teacher's own wording: no quoted message, no number."
+        },
+        "counseling": {
+          "type": {
+            "ref": "counseling"
+          },
+          "required": false,
+          "description": "The counseling that raised the ask, when one did."
+        },
+        "updated_at": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 40,
+          "description": "When the inquiry was last written. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "student_missing",
+          "message": "Apply register_student for this student first.",
+          "all": [
+            {
+              "exists": "$student"
+            }
+          ]
+        },
+        {
+          "code": "counseling_missing",
+          "message": "Name an existing counseling, or none.",
+          "any": [
+            {
+              "none": [
+                {
+                  "present": "$counseling"
+                }
+              ]
+            },
+            {
+              "exists": "$counseling"
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "create_object": "inquiry",
+          "set": {
+            "student": "$student",
+            "received_on": "$received_on",
+            "channel": "$channel",
+            "asker_role": "$asker_role",
+            "topic": "$topic",
+            "lesson_date": "$lesson_date",
+            "summary": "$summary",
+            "counseling": "$counseling",
+            "updated_at": "$updated_at",
+            "state": "open"
+          }
+        }
+      ]
+    },
+    "request_approval": {
+      "description": "Mark an open inquiry as waiting for the vice-principal's approval.",
+      "parameters": {
+        "inquiry": {
+          "type": {
+            "ref": "inquiry"
+          },
+          "required": true,
+          "description": "The inquiry, keyed <slug>|<received_on>|<n>."
+        },
+        "updated_at": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 40,
+          "description": "When the inquiry was last written. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "inquiry_not_open",
+          "message": "Only an open inquiry waits for approval.",
+          "all": [
+            {
+              "exists": "$inquiry"
+            },
+            {
+              "eq": [
+                "$inquiry.state",
+                "open"
+              ]
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "modify_object": "inquiry",
+          "set": {
+            "state": "pending_approval",
+            "approval_needed": true,
+            "updated_at": "$updated_at"
+          }
+        }
+      ]
+    },
+    "record_approval": {
+      "description": "Record the approval of an inquiry that waits for one: who approved, by which channel, and who stands behind the record.",
+      "parameters": {
+        "inquiry": {
+          "type": {
+            "ref": "inquiry"
+          },
+          "required": true,
+          "description": "The inquiry, keyed <slug>|<received_on>|<n>."
+        },
+        "approved_role": {
+          "type": {
+            "value_type": "decider_role"
+          },
+          "required": true,
+          "description": "Who approved, by role."
+        },
+        "approved_provenance": {
+          "type": {
+            "value_type": "attestation_provenance"
+          },
+          "required": true,
+          "description": "Who stands behind the approval."
+        },
+        "approved_channel": {
+          "type": {
+            "value_type": "inquiry_channel"
+          },
+          "required": true,
+          "description": "The channel the approval came by."
+        },
+        "approved_at": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 40,
+          "description": "When the approval was given. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        },
+        "updated_at": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 40,
+          "description": "When the inquiry was last written. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "inquiry_not_pending",
+          "message": "Only an inquiry that waits for approval takes one (request_approval first).",
+          "all": [
+            {
+              "exists": "$inquiry"
+            },
+            {
+              "eq": [
+                "$inquiry.state",
+                "pending_approval"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "approver_unconfirmed",
+          "message": "An approval is recorded only on a human's word: human_confirmed or self_reported.",
+          "all": [
+            {
+              "in": [
+                "$approved_provenance",
+                [
+                  "human_confirmed",
+                  "self_reported"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "modify_object": "inquiry",
+          "set": {
+            "approved_role": "$approved_role",
+            "approved_provenance": "$approved_provenance",
+            "approved_channel": "$approved_channel",
+            "approved_at": "$approved_at",
+            "updated_at": "$updated_at"
+          }
+        }
+      ]
+    },
+    "decide_inquiry": {
+      "description": "Record the teacher's decision on an inquiry: accepted or declined. An inquiry that waits for approval is accepted only after record_approval.",
+      "parameters": {
+        "inquiry": {
+          "type": {
+            "ref": "inquiry"
+          },
+          "required": true,
+          "description": "The inquiry, keyed <slug>|<received_on>|<n>."
+        },
+        "decision": {
+          "type": {
+            "value_type": "inquiry_state"
+          },
+          "required": true,
+          "description": "accepted or declined."
+        },
+        "decided_role": {
+          "type": {
+            "value_type": "decider_role"
+          },
+          "required": true,
+          "description": "Who decided, by role."
+        },
+        "decided_provenance": {
+          "type": {
+            "value_type": "attestation_provenance"
+          },
+          "required": true,
+          "description": "Who stands behind the decision."
+        },
+        "decided_at": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 40,
+          "description": "When the decision was stated. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        },
+        "outcome": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 600,
+          "description": "What was done or why it was declined, in the teacher's wording."
+        },
+        "updated_at": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 40,
+          "description": "When the inquiry was last written. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "inquiry_not_decidable",
+          "message": "Only an open inquiry or one that waits for approval is decided.",
+          "all": [
+            {
+              "exists": "$inquiry"
+            },
+            {
+              "in": [
+                "$inquiry.state",
+                [
+                  "open",
+                  "pending_approval"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "code": "decision_invalid",
+          "message": "decision is accepted or declined.",
+          "all": [
+            {
+              "in": [
+                "$decision",
+                [
+                  "accepted",
+                  "declined"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "code": "decider_unconfirmed",
+          "message": "A decision is recorded only on a human's word: human_confirmed or self_reported.",
+          "all": [
+            {
+              "in": [
+                "$decided_provenance",
+                [
+                  "human_confirmed",
+                  "self_reported"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "code": "approval_missing",
+          "message": "This inquiry waits for approval: apply record_approval first, or decline it.",
+          "none": [
+            {
+              "all": [
+                {
+                  "eq": [
+                    "$decision",
+                    "accepted"
+                  ]
+                },
+                {
+                  "eq": [
+                    "$inquiry.state",
+                    "pending_approval"
+                  ]
+                },
+                {
+                  "none": [
+                    {
+                      "present": "$inquiry.approved_provenance"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "modify_object": "inquiry",
+          "set": {
+            "state": "$decision",
+            "decided_role": "$decided_role",
+            "decided_provenance": "$decided_provenance",
+            "decided_at": "$decided_at",
+            "outcome": "$outcome",
+            "updated_at": "$updated_at"
+          }
+        }
+      ]
+    },
+    "complete_inquiry": {
+      "description": "Record that an accepted inquiry was carried out.",
+      "parameters": {
+        "inquiry": {
+          "type": {
+            "ref": "inquiry"
+          },
+          "required": true,
+          "description": "The inquiry, keyed <slug>|<received_on>|<n>."
+        },
+        "outcome": {
+          "type": "string",
+          "required": true,
+          "max_bytes": 600,
+          "description": "What was done, in the teacher's wording."
+        },
+        "resolved_on": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": true,
+          "description": "The date it was carried out."
+        },
+        "updated_at": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 40,
+          "description": "When the inquiry was last written. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "inquiry_not_accepted",
+          "message": "Only an accepted inquiry is completed.",
+          "all": [
+            {
+              "exists": "$inquiry"
+            },
+            {
+              "eq": [
+                "$inquiry.state",
+                "accepted"
+              ]
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "modify_object": "inquiry",
+          "set": {
+            "state": "done",
+            "outcome": "$outcome",
+            "resolved_on": "$resolved_on",
+            "updated_at": "$updated_at"
+          }
+        }
+      ]
     }
   },
   "functions": {
@@ -1254,11 +1995,12 @@
             "open_reminders": "integer",
             "notes_count": "integer",
             "observations_count": "integer",
-            "latest_lesson_date": "string"
+            "latest_lesson_date": "string",
+            "open_inquiries": "integer"
           }
         }
       },
-      "sql": "SELECT s.slug AS slug, coalesce(s.name, '') AS name, s.status AS status, coalesce(s.class_slot, '') AS class_slot, coalesce(s.memory_as_of, '') AS memory_as_of, (SELECT count(*) FROM object_textbook_binding AS b WHERE json_extract(b.student, '$.native_key') = s._key AND b.status = 'active') AS active_bindings, (SELECT count(*) FROM object_reminder AS r WHERE json_extract(r.student, '$.native_key') = s._key AND r.status != 'closed') AS open_reminders, (SELECT count(*) FROM object_lesson_note AS n WHERE json_extract(n.student, '$.native_key') = s._key) AS notes_count, (SELECT count(*) FROM object_observation AS o WHERE json_extract(o.student, '$.native_key') = s._key) AS observations_count, max(coalesce((SELECT max(o.lesson_date) FROM object_observation AS o WHERE json_extract(o.student, '$.native_key') = s._key), ''), coalesce((SELECT max(n.lesson_date) FROM object_lesson_note AS n WHERE json_extract(n.student, '$.native_key') = s._key), '')) AS latest_lesson_date FROM object_student AS s WHERE s._key = :student ORDER BY s._key ASC",
+      "sql": "SELECT s.slug AS slug, coalesce(s.name, '') AS name, s.status AS status, coalesce(s.class_slot, '') AS class_slot, coalesce(s.memory_as_of, '') AS memory_as_of, (SELECT count(*) FROM object_textbook_binding AS b WHERE json_extract(b.student, '$.native_key') = s._key AND b.status = 'active') AS active_bindings, (SELECT count(*) FROM object_reminder AS r WHERE json_extract(r.student, '$.native_key') = s._key AND r.status != 'closed') AS open_reminders, (SELECT count(*) FROM object_inquiry AS q WHERE json_extract(q.student, '$.native_key') = s._key AND q.state IN ('open', 'pending_approval', 'accepted')) AS open_inquiries, (SELECT count(*) FROM object_lesson_note AS n WHERE json_extract(n.student, '$.native_key') = s._key) AS notes_count, (SELECT count(*) FROM object_observation AS o WHERE json_extract(o.student, '$.native_key') = s._key) AS observations_count, max(coalesce((SELECT max(o.lesson_date) FROM object_observation AS o WHERE json_extract(o.student, '$.native_key') = s._key), ''), coalesce((SELECT max(n.lesson_date) FROM object_lesson_note AS n WHERE json_extract(n.student, '$.native_key') = s._key), '')) AS latest_lesson_date FROM object_student AS s WHERE s._key = :student ORDER BY s._key ASC",
       "answer_bytes": 65536
     },
     "sql_observation_coverage": {
@@ -1289,7 +2031,8 @@
         "observation",
         "lesson_note",
         "reminder",
-        "counseling"
+        "counseling",
+        "inquiry"
       ],
       "derive": [
         "student",
@@ -1297,7 +2040,8 @@
         "observation",
         "lesson_note",
         "reminder",
-        "counseling"
+        "counseling",
+        "inquiry"
       ],
       "actions": [
         "register_student",
@@ -1311,7 +2055,12 @@
         "prepare_counseling",
         "record_counseling",
         "close_counseling",
-        "close_lesson_day"
+        "close_lesson_day",
+        "log_inquiry",
+        "request_approval",
+        "record_approval",
+        "decide_inquiry",
+        "complete_inquiry"
       ],
       "functions": [
         "sql_observation_coverage",
