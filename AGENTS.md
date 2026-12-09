@@ -4,7 +4,7 @@ Shared host rules: `/root/.agents/AGENTS.md`. Repo overview: `README.md`. Classr
 
 ## What this is
 
-Tooling for Academy lesson operations. Live route: installed TypeScript MCP server (`modules/academy-workbench/tools/academy-mcp`, registered as `academy_operations`) + `edu-academy-memory` (`ontology/academy-memory.schema.json`, `academy_memory@3`: SQL functions `sql_roster_overview`, `sql_student_brief`, `sql_observation_coverage`; `observations`/`counselings` views; set `ONT_ROLE=academy` for direct `ont fn`). The Rust workspace is the active migration; host delivery runs via `scripts/deliver-host.sh` (Apollo Plan/HealthGate/Rollback).
+Tooling for Academy lesson operations. Live route: installed TypeScript MCP server (`modules/academy-workbench/tools/academy-mcp`, registered as `academy_operations`) + `edu-academy-memory` (`ontology/academy-memory.schema.json`, `academy_memory@4`: SQL functions `sql_roster_overview`, `sql_student_brief`, `sql_observation_coverage`; `observations`/`counselings` views; set `ONT_ROLE=academy` for direct `ont fn`). The Rust workspace is the active migration; host delivery runs via `scripts/deliver-host.sh` (Apollo Plan/HealthGate/Rollback).
 
 ## The check & parallel CI
 

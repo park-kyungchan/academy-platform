@@ -1,6 +1,6 @@
 # The Academy memory domain
 
-`ontology/academy-memory.schema.json` declares the domain `academy_memory`, version 2: what the teacher and the agent know about each student, and as of when. It is installed in the host's Ontology store beside the domain `work` and declares that domain's namespace. The test `crates/edu-academy-ontology/tests/academy_memory.rs` checks, installs and applies it with the engine this workspace pins.
+`ontology/academy-memory.schema.json` declares the domain `academy_memory`, version 4: what the teacher and the agent know about each student, and as of when. It is installed in the host's Ontology store beside the domain `work` and declares that domain's namespace. The test `crates/edu-academy-ontology/tests/academy_memory.rs` checks, installs and applies it with the engine this workspace pins.
 
 **The Academy's server is the authority of the records.** This domain holds readings of them, each with its time: a binding with its `observed_at`, an observation with its `observed_at` and the server's `record_id`, and the student's `memory_as_of`, the last lesson date whose records the memory holds. A record the server holds after a student's `memory_as_of` has not been read yet: a reader asks the server for those records only. Nothing here is a copy of a record as an authority, and no action calls anything outside the store.
 
@@ -22,8 +22,9 @@ The times `updated_at`, `observed_at` and `written_at` are UTC strings of the fo
 | `textbook_binding` | `<slug>\|<book_no>` | **`student`**, **`book_no`** (key_digits), `course_key` (40), `book_label` (600: word for word as the server names it), `role` (200), **`status`** (binding_status), `provenance`, `observed_at` |
 | `observation` | given by the caller | **`student`**, **`kind`** (observation_kind), **`lesson_date`**, **`observed_at`**, `tool` (100), `record_id` (100), **`summary`** (1,500) |
 | `lesson_note` | `<slug>\|<lesson_date>` | **`student`**, **`lesson_date`**, **`text`** (8,000), **`provenance`**, `written_at` |
-| `reminder` | the reminder's id | `student` (none for a reminder of a whole class), **`text`** (600), **`status`** (reminder_status), `due` (iso_date), `provenance`, `updated_at` |
+| `reminder` | the reminder's id | `student` (none for a reminder of a whole class), **`text`** (600), **`status`** (reminder_status), `due` (iso_date), `provenance`, `updated_at`, `kind` (reminder_kind), `lesson_date` (iso_date), `inquiry` (ref `inquiry`) |
 | `counseling` | `<slug>\|<date>` | **`student`**, **`date`** (iso_date), `purpose` (600), `form` (8,000), `result` (8,000), **`status`** (counseling_status), `stored_at` (300) |
+| `inquiry` | `<slug>\|<received_on>\|<n>` | **`student`**, **`received_on`** (iso_date), **`channel`** (inquiry_channel), **`asker_role`** (inquiry_asker), **`topic`** (inquiry_topic), `lesson_date` (iso_date), **`summary`** (600), **`state`** (inquiry_state), `approval_needed` (boolean), `decided_role` (decider_role), `decided_provenance` (attestation_provenance), `decided_at` (40), `approved_role` (decider_role), `approved_provenance` (attestation_provenance), `approved_channel` (inquiry_channel), `approved_at` (40), `outcome` (600), `resolved_on` (iso_date), `counseling` (ref `counseling`), `updated_at` (40) |
 
 A view argument may hold only ASCII letters, digits and `._:/-`. A slug is passed as the argument `student`, so it is written in those characters.
 
@@ -36,6 +37,13 @@ The value types:
 - `binding_status`: `active`, `candidate`, `retired`.
 - `reminder_status`: `open`, `closed`.
 - `counseling_status`: `prepared`, `held`, `closed`.
+- `inquiry_state`: `open`, `pending_approval`, `accepted`, `declined`, `done`.
+- `inquiry_channel`: `phone_message`, `messenger`, `call`, `in_person`, `other`.
+- `inquiry_asker`: `parent`, `student`, `vice_principal`, `other`.
+- `inquiry_topic`: `lesson_content`, `schedule`, `materials`, `assessment`, `other`.
+- `attestation_provenance`: `human_confirmed`, `self_reported`, `unconfirmed`.
+- `decider_role`: `teacher`, `vice_principal`, `owner`.
+- `reminder_kind`: `follow_up`, `parent_notice`, `grade_write`, `discrepancy`.
 
 ## Links
 
@@ -48,10 +56,12 @@ Each reference to `student` is a many-to-one link, named forward and reverse as 
 | `note_student` (`lesson_note`) | `lesson_notes` |
 | `reminder_student` (`reminder`) | `reminders` |
 | `counseling_student` (`counseling`) | `counselings` |
+| `inquiry_student` (`inquiry`) | `inquiries` |
+| `reminder_inquiry` (`reminder` -> `inquiry`) | `inquiry_reminders` (from `inquiry`) |
 
 ## Actions
 
-A parameter is named like the property it sets; the object an action writes is the parameter of its type (`student`, `binding`, `observation`, `note`, `reminder`, `counseling`), a full Id. An optional parameter left out leaves the property as it was.
+A parameter is named like the property it sets; the object an action writes is the parameter of its type (`student`, `binding`, `observation`, `note`, `reminder`, `counseling`, `inquiry`), a full Id. An optional parameter left out leaves the property as it was.
 
 | Action | Parameters | Effect | Refusals |
 | --- | --- | --- | --- |
@@ -61,12 +71,17 @@ A parameter is named like the property it sets; the object an action writes is t
 | `retire_binding` | `student`, `binding` | sets the binding's `status` to `retired` | `student_missing`, `binding_missing` (the binding does not exist) |
 | `record_observation` | `observation`, `student`, `kind`, `lesson_date`, `observed_at`, `summary`; optional `tool`, `record_id` | creates or modifies the observation by its key | `student_missing` |
 | `write_lesson_note` | `note`, `student`, `lesson_date`, `text`, `provenance`; optional `written_at` | creates or modifies the note | `student_missing` |
-| `open_reminder` | `reminder`, `text`; optional `student`, `due`, `provenance`, `updated_at` | creates or modifies the reminder with `status` `open`; without `student` it is a reminder of a whole class | `student_missing` (a named student does not exist) |
+| `open_reminder` | `reminder`, `text`; optional `student`, `due`, `provenance`, `updated_at`, `kind`, `lesson_date`, `inquiry` | creates or modifies the reminder with `status` `open`; without `student` it is a reminder of a whole class | `student_missing` (a named student does not exist), `inquiry_missing` (a named inquiry does not exist) |
 | `close_reminder` | `reminder`; optional `updated_at` | sets `status` `closed` | `reminder_not_open` (the reminder does not exist, or its status is not `open`) |
 | `prepare_counseling` | `counseling`, `student`, `date`; optional `purpose`, `form`, `stored_at` | creates the counseling with `status` `prepared` | `student_missing`; an existing key is refused by the engine (`revision_conflict`) |
 | `record_counseling` | `counseling`, `result` | sets `result` and `status` `held` | `counseling_missing` |
 | `close_counseling` | `counseling` | sets `status` `closed` | `counseling_missing` |
 | `close_lesson_day` | `student`, `lesson_date`, `updated_at` | sets `memory_as_of` to `lesson_date`, and `updated_at` | `student_missing` |
+| `log_inquiry` | `inquiry`, `student`, `received_on`, `channel`, `asker_role`, `topic`, `summary`; optional `lesson_date`, `counseling`, `updated_at` | creates the inquiry with `state` `open` | `student_missing`, `counseling_missing`; an existing key is refused by the engine (`revision_conflict`) |
+| `request_approval` | `inquiry`; optional `updated_at` | sets `state` `pending_approval` and `approval_needed` `true` | `inquiry_not_open` |
+| `record_approval` | `inquiry`, `approved_role`, `approved_provenance`, `approved_channel`, `approved_at`; optional `updated_at` | records approval attestation while `pending_approval` | `inquiry_not_pending`, `approver_unconfirmed` |
+| `decide_inquiry` | `inquiry`, `decision`, `decided_role`, `decided_provenance`, `decided_at`; optional `outcome`, `updated_at` | sets `state` to `accepted` or `declined` with decision attestation | `inquiry_not_decidable`, `decision_invalid`, `decider_unconfirmed`, `approval_missing` |
+| `complete_inquiry` | `inquiry`, `outcome`, `resolved_on`; optional `updated_at` | sets `state` `done`, `outcome`, and `resolved_on` | `inquiry_not_accepted` |
 
 A refusal by a criterion is the engine's code `submission_criteria`, with the criterion's code in `failed`. For example, `record_observation` for a student that was never registered answers `submission_criteria` with `failed` `["student_missing"]`. Every action except `register_student` that names a student who does not exist is refused this way. A value of the wrong form or over its bound is `invalid_parameter`.
 
@@ -87,9 +102,9 @@ Each view is a table over one type. A view with the argument `student` takes the
 
 ## Grants
 
-There is one grant: the principal `agent`, with the role `academy` and scope `{}`, reads and derives every type and may apply every action. No grant has no role. Version 1 held the same reads, derives and actions under a grant without a role; version 2 changes nothing else.
+There is one grant: the principal `agent`, with the role `academy` and scope `{}`, reads and derives every type and may apply every action. No grant has no role. Version 1 held the same reads, derives and actions under a grant without a role; version 2 added the `academy` role; version 3 added SQL functions and global views; version 4 adds `inquiry`, its actions, reminder kinds, and `open_inquiries` on `sql_student_brief`.
 
-`edu-academy-memory` claims the role `academy` on every engine call (`ONT_ROLE=academy` on each engine process it starts). The engine admits a claimed role only when the roles file lists the caller with it: on the present core the file `roles.json` beside the store file, on the second core `DIR/roles.json` of `--sql-store DIR`. An action applied without the role `academy` is refused: `role_not_admitted` when the caller claims a role the roles file does not list for it (or there is no roles file), `not_granted` when the role claimed holds no grant of the action or no role is claimed. Reads on the present core take no role. On the second core a read binds its role: a caller without `academy` (a caller with a role of `work` alone, for example) reads no object of this domain. The second core keeps one file per domain, so the backup file of `work` holds no object of this domain either.
+`edu-academy-memory` claims the role `academy` on every engine call (`ONT_ROLE=academy` on each engine process it starts) and forwards `EDU_ACADEMY_SESSION` (when 1 to 64 of `[A-Za-z0-9._:-]`) as `session` on every `action apply`. The engine admits a claimed role only when the roles file lists the caller with it: on the present core the file `roles.json` beside the store file, on the second core `DIR/roles.json` of `--sql-store DIR`. An action applied without the role `academy` is refused: `role_not_admitted` when the caller claims a role the roles file does not list for it (or there is no roles file), `not_granted` when the role claimed holds no grant of the action or no role is claimed. Reads on the present core take no role. On the second core a read binds its role: a caller without `academy` (a caller with a role of `work` alone, for example) reads no object of this domain. The second core keeps one file per domain, so the backup file of `work` holds no object of this domain either.
 
 ## A lesson day and a counseling
 
@@ -115,4 +130,4 @@ Writes to the Academy's server (a DailyRecord or CISM save, a print, a message t
 
 ## Not here
 
-This domain has no erase rule or other security measure. A role guards against error among callers of one uid and is no boundary: every agent on the host runs as that uid and may claim any role the roles file lists for it. Installing version 2 on the host is a host step, taken only with the user's acceptance of its proposal; importing the students is a host step too.
+This domain has no erase rule or other security measure. A role guards against error among callers of one uid and is no boundary: every agent on the host runs as that uid and may claim any role the roles file lists for it. Installing version 4 on the host is a host step, taken only with the user's acceptance of its proposal; importing the students is a host step too. See `specs/academy-memory/inquiry.md` for the version 4 contract and host install rollback procedure.

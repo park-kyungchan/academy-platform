@@ -128,6 +128,42 @@ fn main() {
             "version_flag_prints_package_and_exits_zero",
             version_flag_prints_package_and_exits_zero,
         ),
+        (
+            "inquiry_log_picks_counter_is_idempotent_and_retries_conflict",
+            inquiry_log_picks_counter_is_idempotent_and_retries_conflict,
+        ),
+        (
+            "inquiry_clock_defaults_leave_out_clock_from_hash_and_rerun",
+            inquiry_clock_defaults_leave_out_clock_from_hash_and_rerun,
+        ),
+        (
+            "inquiry_list_orders_bounds_and_redacts_phones",
+            inquiry_list_orders_bounds_and_redacts_phones,
+        ),
+        (
+            "remind_open_passes_kind_lesson_date_and_inquiry_only_when_given",
+            remind_open_passes_kind_lesson_date_and_inquiry_only_when_given,
+        ),
+        (
+            "brief_leaves_out_inquiries_on_v3_unavailable",
+            brief_leaves_out_inquiries_on_v3_unavailable,
+        ),
+        (
+            "inquiry_text_guard_refuses_phone_and_stored_name_without_leaking",
+            inquiry_text_guard_refuses_phone_and_stored_name_without_leaking,
+        ),
+        (
+            "show_inquiry_redacts_phone_forms_in_summary_and_outcome_only",
+            show_inquiry_redacts_phone_forms_in_summary_and_outcome_only,
+        ),
+        (
+            "scan_counts_hits_and_exits_one_without_printing_values",
+            scan_counts_hits_and_exits_one_without_printing_values,
+        ),
+        (
+            "session_env_is_sent_only_when_valid",
+            session_env_is_sent_only_when_valid,
+        ),
     ];
     let filters: Vec<String> = std::env::args()
         .skip(1)
@@ -465,6 +501,21 @@ impl Stage {
             .args(args)
             .env("EDU_ONT_BIN", engine)
             .env(MODE, &self.dir)
+            .env_remove("EDU_ACADEMY_SESSION")
+            .output()
+            .unwrap();
+        Out {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8(out.stdout).unwrap(),
+            stderr: String::from_utf8(out.stderr).unwrap(),
+        }
+    }
+    fn run_with_session(&self, session: &str, args: &[&str]) -> Out {
+        let out = Command::new(BIN)
+            .args(args)
+            .env("EDU_ONT_BIN", &self.engine)
+            .env(MODE, &self.dir)
+            .env("EDU_ACADEMY_SESSION", session)
             .output()
             .unwrap();
         Out {
@@ -866,6 +917,7 @@ fn every_engine_call_claims_the_academy_role() {
             .args(write)
             .env("EDU_ONT_BIN", &stage.engine)
             .env(MODE, &stage.dir)
+            .env_remove("EDU_ACADEMY_SESSION")
             .output()
             .unwrap();
         let stdout = String::from_utf8(out.stdout).unwrap();
@@ -984,25 +1036,41 @@ fn brief_stays_within_its_budgets() {
         .map(|i| (format!("stu-a|2040-02-{:02}", i + 1), json!({"date": format!("2040-02-{:02}", i + 1), "status": "prepared", "purpose": "p".repeat(600)})))
         .collect();
     stage.answer(found("counseling", &counselings, None));
+    let inquiries: Vec<_> = (1..=6)
+        .map(|i| {
+            (
+                format!("stu-a|2040-02-05|{i}"),
+                json!({
+                    "student": id("student", "stu-a"),
+                    "received_on": "2040-02-05",
+                    "state": "open",
+                    "topic": "schedule",
+                    "asker_role": "parent",
+                    "summary": format!("ask {i} {}", "q".repeat(200))
+                }),
+            )
+        })
+        .collect();
+    stage.answer(found("inquiry", &inquiries, None));
 
     let out = stage.run(&["brief", "stu-a"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let brief = out.stdout;
     assert!(brief.len() <= 6000, "{}", brief.len());
     let headings: Vec<&str> = brief.lines().filter(|l| l.starts_with("## ")).collect();
-    assert_eq!(headings.len(), 6);
+    assert_eq!(headings.len(), 7);
     assert!(headings.iter().all(|h| h.len() <= 40));
     let parts: Vec<&str> = brief.split("\n\n").collect();
-    assert_eq!(parts.len(), 6);
+    assert_eq!(parts.len(), 7);
     // Each section's bytes: the split took the blank line between two
     // sections, the newline ending one and the separator opening the next.
     let mut total = 0;
     for (index, (part, budget)) in parts
         .iter()
-        .zip([1000, 700, 2400, 1200, 400, 300])
+        .zip([1000, 700, 2000, 1200, 400, 300, 400])
         .enumerate()
     {
-        let size = part.len() + usize::from(index > 0) + usize::from(index < 5);
+        let size = part.len() + usize::from(index > 0) + usize::from(index < 6);
         assert!(size <= budget, "{size} {part}");
         total += size;
     }
@@ -1017,6 +1085,7 @@ fn brief_stays_within_its_budgets() {
     entries(parts[3], 370);
     entries(parts[4], 110);
     entries(parts[5], 120);
+    entries(parts[6], 130);
     // The surface is cut with its count; the whole is read by show.
     let surface = parts[0]
         .lines()
@@ -1082,11 +1151,21 @@ fn brief_stays_within_its_budgets() {
             .unwrap()
             .starts_with("- 2040-02-04 prepared: ppp")
     );
+    assert!(
+        parts[6]
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("- 2040-02-05|6 open schedule parent: ask 6 qqq"),
+        "{}",
+        parts[6]
+    );
+    assert!(parts[6].lines().last().unwrap().ends_with(" more)"));
     for n in 1..=stage.calls() {
         let (argv, _) = stage.call(n);
         assert!(argv == "get" || argv == "search", "{argv}");
     }
-    assert_eq!(stage.calls(), 7);
+    assert_eq!(stage.calls(), 8);
 }
 
 fn brief_of_nothing_says_none() {
@@ -1102,12 +1181,13 @@ fn brief_of_nothing_says_none() {
         "lesson_note",
         "reminder",
         "counseling",
+        "inquiry",
     ] {
         stage.answer(found(ty, &[], None));
     }
     let out = stage.run(&["brief", "stu-a"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert_eq!(out.stdout.lines().filter(|l| *l == "none").count(), 5);
+    assert_eq!(out.stdout.lines().filter(|l| *l == "none").count(), 6);
     assert!(out.stdout.contains("memory_as_of: none"));
 }
 
@@ -1832,6 +1912,7 @@ fn version_flag_prints_package_and_exits_zero() {
     let out = Command::new(BIN)
         .arg("--version")
         .env("EDU_ONT_BIN", "/nonexistent/ont")
+        .env_remove("EDU_ACADEMY_SESSION")
         .output()
         .expect("execute edu-academy-memory");
     assert_eq!(out.status.code(), Some(0));
@@ -1840,4 +1921,518 @@ fn version_flag_prints_package_and_exits_zero() {
         String::from_utf8(out.stdout).expect("UTF-8 stdout"),
         format!("edu-academy-memory {}\n", env!("CARGO_PKG_VERSION"))
     );
+}
+
+// ---------------------------------------------------------------- inquiry & scan
+
+fn inquiry_log_picks_counter_is_idempotent_and_retries_conflict() {
+    let mut stage = Stage::new();
+    // 1. Existing |1 with different summary -> picks |2, hits revision_conflict -> retries |3.
+    stage.answer(student("stu-a", json!({})));
+    stage.answer(found(
+        "inquiry",
+        &[(
+            "stu-a|2040-01-02|1".to_owned(),
+            json!({"topic": "schedule", "summary": "earlier ask"}),
+        )],
+        None,
+    ));
+    stage.answer(json!({"status": "refused", "code": "revision_conflict", "message": "exists"}));
+    stage.answer(applied("applied"));
+    let out = stage.run(&[
+        "inquiry",
+        "log",
+        "stu-a",
+        "2040-01-02",
+        "--channel",
+        "call",
+        "--asker",
+        "parent",
+        "--topic",
+        "schedule",
+        "--summary",
+        "move to Thursday",
+        "--lesson-date",
+        "2040-01-04",
+        "--counseling",
+        "2040-01-05",
+    ]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        out.json(),
+        json!({"action": "log_inquiry", "key": "stu-a|2040-01-02|3", "outcome": "applied"})
+    );
+    let (_, apply_conflict) = stage.call(3);
+    assert_eq!(
+        apply_conflict["parameters"]["inquiry"],
+        id("inquiry", "stu-a|2040-01-02|2")
+    );
+    let (_, apply_ok) = stage.call(4);
+    assert_eq!(
+        apply_ok["parameters"]["inquiry"],
+        id("inquiry", "stu-a|2040-01-02|3")
+    );
+    assert_eq!(
+        apply_ok["parameters"]["counseling"],
+        id("counseling", "stu-a|2040-01-05")
+    );
+    assert_eq!(apply_ok["parameters"]["lesson_date"], "2040-01-04");
+
+    // 2. Rerun with same topic + summary -> already_applied with existing key, no apply call.
+    stage.answer(student("stu-a", json!({})));
+    stage.answer(found(
+        "inquiry",
+        &[(
+            "stu-a|2040-01-02|3".to_owned(),
+            json!({"topic": "schedule", "summary": "move to Thursday"}),
+        )],
+        None,
+    ));
+    let before = stage.calls();
+    let out = stage.run(&[
+        "inquiry",
+        "log",
+        "stu-a",
+        "2040-01-02",
+        "--channel",
+        "call",
+        "--asker",
+        "parent",
+        "--topic",
+        "schedule",
+        "--summary",
+        "move to Thursday",
+    ]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        out.json(),
+        json!({"action": "log_inquiry", "key": "stu-a|2040-01-02|3", "outcome": "already_applied"})
+    );
+    assert_eq!(stage.calls(), before + 2);
+}
+
+fn inquiry_clock_defaults_leave_out_clock_from_hash_and_rerun() {
+    let mut stage = Stage::new();
+    let key = "stu-a|2040-01-02|1";
+    // approve with defaulted --at: two runs 1.1s apart produce the same request_id.
+    let mut ids = Vec::new();
+    for round in 0..2 {
+        if round == 1 {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+        stage.answer(object(
+            "inquiry",
+            key,
+            "r1",
+            json!({"state": "pending_approval"}),
+        ));
+        stage.answer(applied("applied"));
+        let out = stage.run(&[
+            "inquiry",
+            "approve",
+            key,
+            "--by",
+            "vice_principal",
+            "--provenance",
+            "human_confirmed",
+            "--channel",
+            "in_person",
+        ]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let (_, apply) = stage.call(stage.calls());
+        ids.push((
+            apply["request_id"].clone(),
+            apply["parameters"]["approved_at"].clone(),
+        ));
+    }
+    assert_eq!(ids[0].0, ids[1].0);
+    assert_ne!(ids[0].1, ids[1].1);
+
+    // Rerun of approve with defaulted --at when already approved on an earlier date -> already_applied.
+    stage.answer(object(
+        "inquiry",
+        key,
+        "r2",
+        json!({
+            "state": "pending_approval",
+            "approved_role": "vice_principal",
+            "approved_provenance": "human_confirmed",
+            "approved_channel": "in_person",
+            "approved_at": "2040-01-01T00:00:00Z"
+        }),
+    ));
+    let out = stage.run(&[
+        "inquiry",
+        "approve",
+        key,
+        "--by",
+        "vice_principal",
+        "--provenance",
+        "human_confirmed",
+        "--channel",
+        "in_person",
+    ]);
+    assert_eq!(out.json()["outcome"], "already_applied");
+
+    // Rerun of done with defaulted --on when already done on an earlier date -> already_applied.
+    stage.answer(student("stu-a", json!({})));
+    stage.answer(object(
+        "inquiry",
+        key,
+        "r3",
+        json!({
+            "state": "done",
+            "outcome": "completed as agreed",
+            "resolved_on": "2040-01-01"
+        }),
+    ));
+    let out = stage.run(&["inquiry", "done", key, "--outcome", "completed as agreed"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.json()["outcome"], "already_applied");
+}
+
+fn inquiry_list_orders_bounds_and_redacts_phones() {
+    let mut stage = Stage::new();
+    let mut rows = vec![
+        (
+            "stu-a|2040-01-02|2".to_owned(),
+            json!({"received_on": "2040-01-02", "state": "open", "topic": "schedule", "asker_role": "parent", "summary": "call 010-0000-0000 please"}),
+        ),
+        (
+            "stu-a|2040-01-02|10".to_owned(),
+            json!({"received_on": "2040-01-02", "state": "accepted", "topic": "materials", "asker_role": "student", "summary": "가".repeat(60)}),
+        ),
+        (
+            "stu-a|2040-01-03|1".to_owned(),
+            json!({"received_on": "2040-01-03", "state": "pending_approval", "topic": "assessment", "asker_role": "parent", "summary": "newest date"}),
+        ),
+    ];
+    for i in 1..=60 {
+        rows.push((
+            format!("stu-b|2039-12-01|{i}"),
+            json!({"received_on": "2039-12-01", "state": "open", "topic": "other", "asker_role": "other", "summary": "x".repeat(120)}),
+        ));
+    }
+    stage.answer(found("inquiry", &rows, None));
+    let out = stage.run(&["inquiry", "list", "--student", "stu-a", "--state", "open"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.len() <= 4000, "{}", out.stdout.len());
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert!(
+        lines[0].starts_with("stu-a|2040-01-03|1 pending_approval assessment parent: newest date")
+    );
+    assert!(
+        lines[1].starts_with("stu-a|2040-01-02|10 accepted materials student: 가")
+            && lines[1].ends_with('…'),
+        "{}",
+        lines[1]
+    );
+    assert_eq!(
+        lines[2],
+        "stu-a|2040-01-02|2 open schedule parent: call [redacted] please"
+    );
+    assert!(!out.stdout.contains("010-0000-0000"));
+    assert!(lines.iter().all(|l| l.len() < 130));
+    assert!(lines.last().unwrap().ends_with(" more)"));
+    let (_, search) = stage.call(1);
+    assert_eq!(
+        search["where"],
+        json!({"all": [{"eq": ["student", id("student", "stu-a")]}, {"eq": ["state", "open"]}]})
+    );
+}
+
+fn remind_open_passes_kind_lesson_date_and_inquiry_only_when_given() {
+    let mut stage = Stage::new();
+    stage.answer(unavailable());
+    stage.answer(applied("applied"));
+    let out = stage.run(&[
+        "remind",
+        "open",
+        "r-k1",
+        "--text",
+        "send parent notice",
+        "--student",
+        "stu-a",
+        "--provenance",
+        "planned",
+        "--kind",
+        "parent_notice",
+        "--lesson-date",
+        "2040-01-02",
+        "--inquiry",
+        "stu-a|2040-01-02|1",
+    ]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let (_, apply) = stage.call(2);
+    assert_eq!(apply["parameters"]["kind"], "parent_notice");
+    assert_eq!(apply["parameters"]["lesson_date"], "2040-01-02");
+    assert_eq!(
+        apply["parameters"]["inquiry"],
+        id("inquiry", "stu-a|2040-01-02|1")
+    );
+
+    stage.answer(unavailable());
+    stage.answer(applied("applied"));
+    let out = stage.run(&[
+        "remind",
+        "open",
+        "r-k2",
+        "--text",
+        "plain reminder",
+        "--provenance",
+        "planned",
+    ]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let (_, apply) = stage.call(4);
+    assert!(apply["parameters"].get("kind").is_none());
+    assert!(apply["parameters"].get("lesson_date").is_none());
+    assert!(apply["parameters"].get("inquiry").is_none());
+}
+
+fn brief_leaves_out_inquiries_on_v3_unavailable() {
+    let mut stage = Stage::new();
+    stage.answer(student("stu-a", json!({})));
+    for ty in [
+        "textbook_binding",
+        "observation",
+        "lesson_note",
+        "reminder",
+        "counseling",
+    ] {
+        stage.answer(found(ty, &[], None));
+    }
+    stage.answer(unavailable());
+    let out = stage.run(&["brief", "stu-a"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let headings: Vec<&str> = out
+        .stdout
+        .lines()
+        .filter(|l| l.starts_with("## "))
+        .collect();
+    assert_eq!(headings.len(), 6);
+    assert!(!out.stdout.contains("## inquiries"));
+}
+
+fn inquiry_text_guard_refuses_phone_and_stored_name_without_leaking() {
+    let mut stage = Stage::new();
+    // 1. Phone form in --summary is refused before any engine call.
+    let out = stage.run(&[
+        "inquiry",
+        "log",
+        "stu-a",
+        "2040-01-02",
+        "--channel",
+        "call",
+        "--asker",
+        "parent",
+        "--topic",
+        "schedule",
+        "--summary",
+        "reach 010-0000-0000",
+    ]);
+    assert_eq!(out.code, 2);
+    assert_eq!(out.error()["code"], "pii_in_text");
+    assert_eq!(out.error()["field"], "--summary");
+    assert!(!out.stderr.contains("010-0000-0000"));
+    assert!(!out.stderr.contains("reach"));
+    assert_eq!(stage.calls(), 0);
+
+    // 2. Phone form in decide --outcome and done --outcome refused before any engine call.
+    for args in [
+        vec![
+            "inquiry",
+            "decide",
+            "stu-a|2040-01-02|1",
+            "declined",
+            "--by",
+            "teacher",
+            "--provenance",
+            "human_confirmed",
+            "--outcome",
+            "called +82 10-0000-0000",
+        ],
+        vec![
+            "inquiry",
+            "done",
+            "stu-a|2040-01-02|1",
+            "--outcome",
+            "texted 02-000-0000",
+        ],
+    ] {
+        let out = stage.run(&args);
+        assert_eq!(out.code, 2);
+        assert_eq!(out.error()["code"], "pii_in_text");
+        assert_eq!(out.error()["field"], "--outcome");
+        assert!(!out.stderr.contains("0000"));
+    }
+    assert_eq!(stage.calls(), 0);
+
+    // 3. Stored name (2+ chars) refused after get("student", slug), without leaking the name.
+    stage.answer(student("stu-a", json!({"name": "Invented Alpha"})));
+    let out = stage.run(&[
+        "inquiry",
+        "log",
+        "stu-a",
+        "2040-01-02",
+        "--channel",
+        "call",
+        "--asker",
+        "parent",
+        "--topic",
+        "schedule",
+        "--summary",
+        "Invented Alpha wants Thursday",
+    ]);
+    assert_eq!(out.code, 2);
+    assert_eq!(out.error()["code"], "pii_in_text");
+    assert_eq!(out.error()["field"], "--summary");
+    assert!(!out.stderr.contains("Invented Alpha"));
+    assert_eq!(stage.calls(), 1);
+
+    // 4. Stored name of 1 character is NOT matched.
+    stage.answer(student("stu-a", json!({"name": "김"})));
+    stage.answer(found("inquiry", &[], None));
+    stage.answer(applied("applied"));
+    let out = stage.run(&[
+        "inquiry",
+        "log",
+        "stu-a",
+        "2040-01-02",
+        "--channel",
+        "call",
+        "--asker",
+        "parent",
+        "--topic",
+        "schedule",
+        "--summary",
+        "김치 관련 아님 수업 변경",
+    ]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+}
+
+fn show_inquiry_redacts_phone_forms_in_summary_and_outcome_only() {
+    let mut stage = Stage::new();
+    let key = "stu-a|2040-01-02|1";
+    stage.answer(object(
+        "inquiry",
+        key,
+        "r1",
+        json!({
+            "student": id("student", "stu-a"),
+            "received_on": "2040-01-02",
+            "channel": "call",
+            "asker_role": "parent",
+            "topic": "schedule",
+            "summary": "call 010-0000-0000",
+            "state": "done",
+            "outcome": "replied via 02-000-0000"
+        }),
+    ));
+    let out = stage.run(&["show", "inquiry", key]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stdout.contains("summary: call [redacted]\n"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("outcome: replied via [redacted]\n"),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("010-0000-0000"));
+    assert!(!out.stdout.contains("02-000-0000"));
+
+    // Reminders keep today's output without redaction.
+    stage.answer(object(
+        "reminder",
+        "r-1",
+        "r2",
+        json!({"text": "call 010-0000-0000", "status": "open"}),
+    ));
+    let out = stage.run(&["show", "reminder", "r-1"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("text: call 010-0000-0000\n"));
+}
+
+fn scan_counts_hits_and_exits_one_without_printing_values() {
+    let mut stage = Stage::new();
+    stage.answer(found(
+        "inquiry",
+        &[
+            (
+                "stu-a|2040-01-02|1".to_owned(),
+                json!({"summary": "clean", "outcome": "clean"}),
+            ),
+            (
+                "stu-a|2040-01-02|2".to_owned(),
+                json!({"summary": "call 010-0000-0000"}),
+            ),
+            (
+                "stu-a|2040-01-02|3".to_owned(),
+                json!({"summary": "clean", "outcome": "used 01000000000"}),
+            ),
+        ],
+        None,
+    ));
+    stage.answer(found(
+        "reminder",
+        &[
+            (
+                "r-plain".to_owned(),
+                json!({"text": "010-0000-0000 ignored because no kind", "status": "open"}),
+            ),
+            (
+                "r-kind-clean".to_owned(),
+                json!({"text": "2040-01-02 clean", "kind": "follow_up", "status": "open"}),
+            ),
+            (
+                "r-kind-hit".to_owned(),
+                json!({"text": "text +82 10-0000-0000", "kind": "parent_notice", "status": "open"}),
+            ),
+        ],
+        None,
+    ));
+    let out = stage.run(&["scan"]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert_eq!(
+        out.json(),
+        json!({
+            "scanned": 5,
+            "hits": 3,
+            "keys": ["r-kind-hit", "stu-a|2040-01-02|2", "stu-a|2040-01-02|3"]
+        })
+    );
+    assert!(!out.stdout.contains("010-0000-0000"));
+    assert!(!out.stdout.contains("01000000000"));
+    assert!(!out.stdout.contains("+82"));
+
+    // Clean store exits 0.
+    stage.answer(found("inquiry", &[], None));
+    stage.answer(found("reminder", &[], None));
+    let out = stage.run(&["scan"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.json(), json!({"scanned": 0, "hits": 0, "keys": []}));
+}
+
+fn session_env_is_sent_only_when_valid() {
+    let mut stage = Stage::new();
+    // Valid session is sent on apply.
+    stage.answer(unavailable());
+    stage.answer(applied("applied"));
+    let out = stage.run_with_session("sess-1:abc._", &["surface", "stu-a", "--text", "facts"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let (_, apply) = stage.call(2);
+    assert_eq!(apply["session"], "sess-1:abc._");
+
+    // Malformed session (space or >64 chars or empty) is omitted.
+    let too_long = "a".repeat(65);
+    for bad in ["", "bad session", &too_long] {
+        stage.answer(unavailable());
+        stage.answer(applied("applied"));
+        let out = stage.run_with_session(bad, &["surface", "stu-a", "--text", "facts"]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let (_, apply) = stage.call(stage.calls());
+        assert!(apply.get("session").is_none(), "{bad}: {apply}");
+    }
 }
