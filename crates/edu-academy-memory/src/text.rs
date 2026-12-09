@@ -238,4 +238,22 @@ mod tests {
         assert!(out.contains("surface: yyy"));
         assert!(out.trim_end().ends_with("bytes)"));
     }
+
+    #[test]
+    fn line_ellipsis_cuts_at_char_boundary_and_render_list_bounds_output() {
+        let entry = Entry::new("stu-a|2040-01-02|1 open schedule parent: ", "가".repeat(50));
+        let got = line_ellipsis(&entry, 130).unwrap();
+        assert!(got.len() <= 130, "{}", got.len());
+        assert!(got.ends_with("…\n"), "{got}");
+        assert_eq!(render_list(&[], 4000, 130), "none\n");
+
+        let many: Vec<Entry> = (0..50)
+            .map(|i| Entry::new(format!("k-{i}: "), "x".repeat(120)))
+            .collect();
+        let out = render_list(&many, 4000, 130);
+        assert!(out.len() <= 4000, "{}", out.len());
+        let last = out.lines().last().unwrap();
+        let shown = out.lines().filter(|l| l.starts_with("k-")).count();
+        assert_eq!(last, format!("(+{} more)", 50 - shown));
+    }
 }
