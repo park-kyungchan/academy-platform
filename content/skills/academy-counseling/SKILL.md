@@ -9,7 +9,7 @@ The user is the teacher. A counseling is one conversation with a parent or a stu
 
 ## 1. Prepare
 
-1. `edu-academy-memory brief <slug>`: the student's card, bindings, newest observations and notes, open reminders and the newest counselings. Read `consultations/<slug>.md` of edu-lessons, where one exists, as the skill `academy-lesson-day` reads it. Do not read the per-student memory files under `students/<slug>/`. The brief's `memory_as_of` is the last lesson date the memory closed: name it in the form's background, and treat an observation of a later date as not yet closed.
+1. `edu-academy-memory brief <slug>`: the student's card, bindings, newest observations and notes, open reminders, newest counselings and open inquiries (`## inquiries (open)`). Read `consultations/<slug>.md` of edu-lessons, where one exists, as the skill `academy-lesson-day` reads it. Do not read the per-student memory files under `students/<slug>/`. The brief's `memory_as_of` is the last lesson date the memory closed: name it in the form's background, and treat an observation of a later date as not yet closed.
 2. A live read only for a fact the form needs that the brief does not hold, or that the teacher asks to be read fresh, as section 2 of `academy-lesson-day` says: `due` first, the binding's exact keys, one call at a time, `observed` after each read. A DailyRecord is read with `academy_dailyrecord_get` as that section's part "DailyRecord reads" says, and an observation older than a newer reading of the same date is stale there: the form uses the newer reading, after it was written back.
 3. Write the form in Korean, in these sections, in this order; leave out a line no labelled source fills, and label each fact as `academy-lesson-day` labels it:
 
@@ -29,13 +29,17 @@ The user is the teacher. A counseling is one conversation with a parent or a stu
 ## 2. After the call
 
 1. The teacher's words about the call become `edu-academy-memory counsel result <slug> <date> --result @<file>`: what the teacher said was discussed and agreed, in the teacher's words; add nothing. The status becomes `held`.
-2. A follow-up is a reminder: `edu-academy-memory remind open <id> --text <text> --student <slug> [--due <date>] --provenance teacher_confirmed` (an id `R-YYYYMMDD-<KEY>`, at most 32 bytes). A follow-up that is done is `edu-academy-memory remind close <id>`.
-3. When the teacher says the matter is closed, `edu-academy-memory counsel close <slug> <date>`. The status becomes `closed`.
+2. A follow-up is a reminder: `edu-academy-memory remind open <id> --text <text> --student <slug> --kind follow_up --lesson-date <date> [--due <date>] [--inquiry <key>] --provenance teacher_confirmed` (an id `R-YYYYMMDD-<KEY>`, at most 32 bytes). A follow-up that is done is `edu-academy-memory remind close <id>`.
+3. If the counseling raises an ask from a parent, a student or the vice-principal that needs the teacher's decision, log it with `edu-academy-memory inquiry log <slug> <received_on> --channel <c> --asker <role> --topic <t> --summary <text> --counseling <date>`.
+   - **Provenance & approval order:** `human_confirmed` is used only for a decision the teacher typed in this session; `self_reported` is used for another person's word the teacher reports (the vice-principal's approval, with `--channel <c>`). With neither, only log the inquiry and ask the teacher — never apply `inquiry decide` or `inquiry approve`. Whether an ask needs the vice-principal's approval is the teacher's to say for each case; `inquiry approval-request <key>` runs only on the teacher's word that this case needs it. The order of an approval is fixed: `inquiry approval-request <key>`, then `inquiry approve <key> --by vice_principal --provenance self_reported --channel <c>`, then `inquiry decide <key> accepted|declined --by teacher --provenance human_confirmed [--outcome <text>]` (the memory refuses another order with `approval_missing` or `inquiry_not_pending`). Close an `accepted` inquiry with `inquiry done <key> --outcome <text> [--on <date>]`.
+   - **Wording:** `summary` and `outcome` are the teacher's wording in one or two sentences: no pasted message, no name of a third person, no phone number.
+4. When the teacher says the matter is closed, `edu-academy-memory counsel close <slug> <date>`. The status becomes `closed`.
 
 A message to a parent is an effect: it happens only when the teacher asks for it in this session, and never as a side effect of a counseling step.
 
 ## 3. Rules
 
+- Run every `edu-academy-memory` write with `EDU_ACADEMY_SESSION` set from the runtime's own session variable (`EDU_ACADEMY_SESSION="$CLAUDE_CODE_SESSION_ID"` in Claude Code, `EDU_ACADEMY_SESSION="$AGY_CONVERSATION_ID"` in Antigravity; a runtime without one leaves it unset). Pass the variable and never write its value into text.
 - Every write prints `{"action","key","outcome"}`; `already_applied` means the store held the values. A refusal (`{"error":{...}}`, exit 2, or `engine_missing`, exit 3) is told to the teacher with its code and field, and the same call is not repeated unchanged. `counseling_missing` from `counsel result` or `counsel close` means no counseling was prepared for that student and date.
 - Keep credentials, answer-key literals and parent contact details out of the form, the result and every file you write.
 - Write in Korean to the teacher; keep command names, field names and codes in their original form.

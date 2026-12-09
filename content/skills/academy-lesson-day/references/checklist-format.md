@@ -6,7 +6,7 @@ Fill every bracketed field from a labelled source, or leave the line out. Do not
 
 ```text
 ======================================================================
- <학생> | <등원예정/상태> | 잔여리마인드: <OPEN 리마인더 또는 없음>
+ <학생> | <등원예정/상태> | 잔여리마인드: <OPEN 리마인더 또는 없음> | 미결 문의: <accepted·pending_approval 문의 또는 없음>
 ======================================================================
  [진도 게이지] <교재/대단원> [<12칸 바>] <관측/완료 현황> | DT/클리닉 요약
 ----------------------------------------------------------------------
@@ -23,7 +23,7 @@ Fill every bracketed field from a labelled source, or leave the line out. Do not
 - `S` is what the server shows, with `observedAt`. `C` is the clinic or DailyTest record. `T` is the teacher's judgment: `TEACHER_CONFIRMED`, `UNCONFIRMED` or `PLANNED`.
 - A DailyTest attempt shows its level (`기본`, `발전`), score and question count.
 - A line meant for a DailyRecord uses the form `- <교재>, <단원> <활동>`.
-- Put open reminders above the first student block.
+- Put open reminders and open inquiries (`accepted`, `pending_approval`) above the first student block, and list any open inquiries beside open reminders and open items.
 
 ## 2. Status report
 
