@@ -18,6 +18,15 @@ pub struct Engine {
     bin: String,
     store: Option<String>,
     namespace: Value,
+    session: Option<String>,
+}
+
+/// Whether `session` is 1 to 64 bytes of the engine's session characters
+/// (`[A-Za-z0-9._:-]`).
+fn valid_session(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
 /// An object as `get` answers it: its head revision and its current fields.
@@ -61,10 +70,14 @@ impl Engine {
             .ok()
             .filter(|b| !b.is_empty())
             .unwrap_or_else(|| DEFAULT_BIN.to_owned());
+        let session = std::env::var("EDU_ACADEMY_SESSION")
+            .ok()
+            .filter(|s| valid_session(s));
         Self {
             bin,
             store,
             namespace,
+            session,
         }
     }
 
@@ -152,7 +165,10 @@ impl Engine {
         let mut found = Vec::new();
         let mut continuation: Option<String> = None;
         loop {
-            let mut request = json!({"object_type": object_type, "where": filter, "limit": PAGE});
+            let mut request = json!({"object_type": object_type, "limit": PAGE});
+            if !filter.is_null() {
+                request["where"] = filter.clone();
+            }
             if let Some(c) = &continuation {
                 request["continuation"] = json!(c);
             }
@@ -195,10 +211,12 @@ impl Engine {
         parameters: &Map<String, Value>,
         request_id: &str,
     ) -> Result<String, Refusal> {
-        let answer = self.call(
-            &["action", "apply"],
-            &json!({"action_type": action, "parameters": parameters, "request_id": request_id}),
-        )?;
+        let mut request =
+            json!({"action_type": action, "parameters": parameters, "request_id": request_id});
+        if let Some(session) = &self.session {
+            request["session"] = json!(session);
+        }
+        let answer = self.call(&["action", "apply"], &request)?;
         Ok(answer
             .get("outcome")
             .and_then(Value::as_str)

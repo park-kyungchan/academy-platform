@@ -2,6 +2,7 @@
 //! and written through the host's engine run as a process. See README.md.
 mod engine;
 mod import;
+mod pii;
 mod text;
 
 use engine::{Engine, Found, Got, value};
@@ -27,7 +28,10 @@ const DUE_KINDS: [&str; 5] = [
     "dailytest",
     "clinic",
 ];
-const USAGE: &str = "edu-academy-memory [--store <path>] (brief <slug> | show <type> <key> | roster | due <slug> <lesson_date> | import <directory> [--dry-run] | student | surface | bind | unbind | observed | note | remind open|close | counsel prepare|result|close | day-close <lesson_date> <slug>...); see README.md";
+const USAGE: &str = "edu-academy-memory [--store <path>] (brief <slug> | show <type> <key> | roster | due <slug> <lesson_date> | inquiry log|approval-request|approve|decide|done|list | scan | import <directory> [--dry-run] | student | surface | bind | unbind | observed | note | remind open|close | counsel prepare|result|close | day-close <lesson_date> <slug>...); see README.md";
+const INQUIRY_LIST_MAX: usize = 4000;
+const INQUIRY_LINE_MAX: usize = 130;
+const INQUIRY_LOG_CONFLICT_RETRIES: usize = 20;
 
 /// A refusal: one line {"error":{code,field,detail}} on standard error.
 pub struct Refusal {
@@ -51,6 +55,13 @@ impl Refusal {
     }
     fn invalid(field: &str, detail: &str) -> Self {
         Self::new("invalid_input", field, detail)
+    }
+    fn pii(field: &str) -> Self {
+        Self::new(
+            "pii_in_text",
+            field,
+            "inquiry text must not hold a phone number or the student's name",
+        )
     }
     fn student_missing(slug: &str) -> Self {
         Self::new(
@@ -201,6 +212,20 @@ fn run() -> Result<i32, Refusal> {
             println!("{answer}");
             0
         }),
+        "inquiry" => {
+            if rest.first().map(String::as_str) == Some("list") {
+                inquiry_list(&engine, &rest[1..]).map(|text| {
+                    print!("{text}");
+                    0
+                })
+            } else {
+                inquiry_write(&engine, rest).map(|answer| {
+                    println!("{answer}");
+                    0
+                })
+            }
+        }
+        "scan" => scan(&engine, rest),
         "day-close" => {
             day_close(&engine, rest).map_err(|mut refusal| {
                 // For day-close alone, exit 1 stands in the place of exit 2.
@@ -268,9 +293,13 @@ impl Args {
     }
 }
 
-fn check_slug(slug: &str, field: &str) -> Result<(), Refusal> {
+fn is_valid_slug(slug: &str) -> bool {
     let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-    if slug.is_empty() || slug.len() > SLUG_MAX || !slug.chars().all(allowed) {
+    !slug.is_empty() && slug.len() <= SLUG_MAX && slug.chars().all(allowed)
+}
+
+fn check_slug(slug: &str, field: &str) -> Result<(), Refusal> {
+    if !is_valid_slug(slug) {
         return Err(Refusal::invalid(
             field,
             "1 to 32 bytes of ASCII letters, digits, '.', '_' and '-'",
@@ -398,14 +427,8 @@ fn read_file(path: &str, field: &str) -> Result<String, Refusal> {
     String::from_utf8(bytes).map_err(|_| Refusal::invalid(field, "the file is not UTF-8"))
 }
 
-/// The clock's UTC time YYYY-MM-DDTHH:MM:SSZ.
-fn utc_now() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
-    let of_day = seconds % 86_400;
-    // Civil date from days since 1970-01-01 (proleptic Gregorian).
+/// Civil date `(year, month, day)` from days since 1970-01-01 (proleptic Gregorian).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -415,12 +438,34 @@ fn utc_now() -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// The clock's UTC time YYYY-MM-DDTHH:MM:SSZ.
+fn utc_now() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
+    let of_day = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
         of_day / 3600,
         of_day / 60 % 60,
         of_day % 60
     )
+}
+
+/// Today's date YYYY-MM-DD in Asia/Seoul (UTC+9, no daylight saving).
+fn seoul_today() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let seoul_seconds = seconds.saturating_add(9 * 3_600);
+    let days = i64::try_from(seoul_seconds / 86_400).unwrap_or(0);
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 // ---------------------------------------------------------------- reads
@@ -493,6 +538,20 @@ fn brief(engine: &Engine, args: &[String]) -> Result<String, Refusal> {
         "date",
         2,
     );
+    let inquiries = match engine.search(
+        "inquiry",
+        json!({"all": [
+            {"eq": ["student", id]},
+            {"in": ["state", ["open", "pending_approval", "accepted"]]}
+        ]}),
+    ) {
+        Ok(mut found) => {
+            sort_inquiries(&mut found);
+            Some(found)
+        }
+        Err(refusal) if refusal.code == "unavailable" => None,
+        Err(refusal) => return Err(refusal),
+    };
 
     let fields = &student.fields;
     let mut card = vec![Entry::new("slug: ", slug)];
@@ -588,12 +647,30 @@ fn brief(engine: &Engine, args: &[String]) -> Result<String, Refusal> {
         })
         .collect();
 
-    let sections: [(&str, usize, Option<usize>, &[Entry]); 6] = [
+    let inquiry_entries: Option<Vec<Entry>> = inquiries.as_ref().map(|list| {
+        let slug_prefix = format!("{slug}|");
+        list.iter()
+            .map(|q| {
+                let short_key = q.key.strip_prefix(&slug_prefix).unwrap_or(&q.key);
+                Entry::new(
+                    format!(
+                        "- {short_key} {} {} {}: ",
+                        field(&q.fields, "state"),
+                        field(&q.fields, "topic"),
+                        field(&q.fields, "asker_role")
+                    ),
+                    pii::redact_phones(&field(&q.fields, "summary")),
+                )
+            })
+            .collect()
+    });
+
+    let mut sections: Vec<(&str, usize, Option<usize>, &[Entry])> = vec![
         ("## student", 1000, None, &card),
         ("## bindings (active)", 700, Some(160), &bindings),
         (
             "## observations (12 newest)",
-            2400,
+            2000,
             Some(180),
             &observations,
         ),
@@ -601,6 +678,9 @@ fn brief(engine: &Engine, args: &[String]) -> Result<String, Refusal> {
         ("## reminders (open)", 400, Some(110), &reminders),
         ("## counselings (2 newest)", 300, Some(120), &counselings),
     ];
+    if let Some(entries) = &inquiry_entries {
+        sections.push(("## inquiries (open)", 400, Some(INQUIRY_LINE_MAX), entries));
+    }
     let mut out = String::new();
     for (index, (heading, budget, bound, entries)) in sections.into_iter().enumerate() {
         out.push_str(&text::render(
@@ -645,6 +725,11 @@ fn show(engine: &Engine, domain: &Domain, args: &[String]) -> Result<String, Ref
     let mut out = format!("{object_type} {key}\nhead: {}\n", got.head);
     for name in properties {
         if let Some(v) = engine::text(&got.fields, name) {
+            let v = if object_type == "inquiry" && matches!(name.as_str(), "summary" | "outcome") {
+                pii::redact_phones(&v)
+            } else {
+                v
+            };
             out.push_str(&format!("{name}: {v}\n"));
         }
     }
@@ -888,6 +973,9 @@ struct Reminder<'a> {
     student: Option<&'a str>,
     due: Option<&'a str>,
     provenance: &'a str,
+    kind: Option<&'a str>,
+    lesson_date: Option<&'a str>,
+    inquiry: Option<&'a str>,
 }
 
 fn open_write(engine: &Engine, id: &str, r: &Reminder) -> Write {
@@ -899,6 +987,11 @@ fn open_write(engine: &Engine, id: &str, r: &Reminder) -> Write {
     }
     w.set_opt("due", r.due);
     w.set("provenance", json!(r.provenance));
+    w.set_opt("kind", r.kind);
+    w.set_opt("lesson_date", r.lesson_date);
+    if let Some(inquiry) = r.inquiry {
+        w.set("inquiry", engine.id("inquiry", inquiry));
+    }
     w.fixed("status", "open");
     w
 }
@@ -1074,7 +1167,15 @@ fn remind(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
         Some("open") => {
             let a = Args::parse(
                 &args[1..],
-                &["text", "student", "due", "provenance"],
+                &[
+                    "text",
+                    "student",
+                    "due",
+                    "provenance",
+                    "kind",
+                    "lesson-date",
+                    "inquiry",
+                ],
                 &["id"],
             )?;
             let id = a.positional[0].as_str();
@@ -1087,6 +1188,14 @@ fn remind(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
             if let Some(due) = a.opt("due") {
                 check_date(due, "--due")?;
             }
+            if let Some(lesson_date) = a.opt("lesson-date") {
+                check_date(lesson_date, "--lesson-date")?;
+            }
+            if let Some(inquiry) = a.opt("inquiry")
+                && inquiry.is_empty()
+            {
+                return Err(Refusal::invalid("--inquiry", "a key is not empty"));
+            }
             let w = open_write(
                 engine,
                 id,
@@ -1095,6 +1204,9 @@ fn remind(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
                     student: a.opt("student"),
                     due: a.opt("due"),
                     provenance,
+                    kind: a.opt("kind"),
+                    lesson_date: a.opt("lesson-date"),
+                    inquiry: a.opt("inquiry"),
                 },
             );
             w.commit(engine, engine.get("reminder", id)?.as_ref())
@@ -1206,4 +1318,334 @@ fn close_one(engine: &Engine, date: &str, slug: &str, now: &str) -> Result<Value
     w.fixed("memory_as_of", date);
     w.clock = &["updated_at"];
     w.commit(engine, Some(&student))
+}
+
+// ---------------------------------------------------------------- inquiry & scan
+
+/// Counter `n` of an inquiry key `<slug>|<received_on>|<n>`, parsed as a number.
+fn inquiry_counter(key: &str) -> u64 {
+    key.rsplit('|')
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// Order inquiries by `received_on` descending, then by counter `n` descending
+/// as a number, then by key descending for determinism.
+fn sort_inquiries(found: &mut [Found]) {
+    found.sort_by(|a, b| {
+        let a_date = field(&a.fields, "received_on");
+        let b_date = field(&b.fields, "received_on");
+        (b_date, inquiry_counter(&b.key), &b.key).cmp(&(a_date, inquiry_counter(&a.key), &a.key))
+    });
+}
+
+fn check_no_phone(text: &str, field: &str) -> Result<(), Refusal> {
+    if pii::has_phone(text) {
+        Err(Refusal::pii(field))
+    } else {
+        Ok(())
+    }
+}
+
+fn check_no_student_name(
+    engine: &Engine,
+    slug: &str,
+    text: &str,
+    field: &str,
+) -> Result<(), Refusal> {
+    if !is_valid_slug(slug) {
+        return Ok(());
+    }
+    if let Some(student) = engine.get("student", slug)?
+        && let Some(name) = engine::text(&student.fields, "name")
+        && pii::contains_stored_name(text, &name)
+    {
+        return Err(Refusal::pii(field));
+    }
+    Ok(())
+}
+
+fn check_inquiry_key(key: &str) -> Result<(), Refusal> {
+    if key.is_empty() {
+        Err(Refusal::invalid("key", "a key is not empty"))
+    } else {
+        Ok(())
+    }
+}
+
+fn inquiry_list(engine: &Engine, args: &[String]) -> Result<String, Refusal> {
+    let a = Args::parse(args, &["student", "state"], &[])?;
+    let mut clauses = Vec::new();
+    if let Some(slug) = a.opt("student") {
+        check_slug(slug, "--student")?;
+        clauses.push(json!({"eq": ["student", engine.id("student", slug)]}));
+    }
+    if let Some(state) = a.opt("state") {
+        clauses.push(json!({"eq": ["state", state]}));
+    }
+    let filter = match clauses.len() {
+        0 => Value::Null,
+        1 => clauses.pop().unwrap_or(Value::Null),
+        _ => json!({"all": clauses}),
+    };
+    let mut found = engine.search("inquiry", filter)?;
+    sort_inquiries(&mut found);
+    let entries: Vec<Entry> = found
+        .iter()
+        .map(|q| {
+            Entry::new(
+                format!(
+                    "{} {} {} {}: ",
+                    q.key,
+                    field(&q.fields, "state"),
+                    field(&q.fields, "topic"),
+                    field(&q.fields, "asker_role")
+                ),
+                pii::redact_phones(&field(&q.fields, "summary")),
+            )
+        })
+        .collect();
+    Ok(text::render_list(
+        &entries,
+        INQUIRY_LIST_MAX,
+        INQUIRY_LINE_MAX,
+    ))
+}
+
+fn inquiry_write(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
+    match args.first().map(String::as_str) {
+        Some("log") => inquiry_log(engine, &args[1..]),
+        Some("approval-request") => inquiry_approval_request(engine, &args[1..]),
+        Some("approve") => inquiry_approve(engine, &args[1..]),
+        Some("decide") => inquiry_decide(engine, &args[1..]),
+        Some("done") => inquiry_done(engine, &args[1..]),
+        _ => Err(Refusal::usage(
+            "",
+            "inquiry log|approval-request|approve|decide|done|list ...",
+        )),
+    }
+}
+
+fn inquiry_log(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
+    let a = Args::parse(
+        args,
+        &[
+            "channel",
+            "asker",
+            "topic",
+            "summary",
+            "lesson-date",
+            "counseling",
+        ],
+        &["slug", "received_on"],
+    )?;
+    let (slug, received_on) = (a.positional[0].as_str(), a.positional[1].as_str());
+    check_slug(slug, "slug")?;
+    check_date(received_on, "received_on")?;
+    let channel = a.required("channel")?;
+    let asker = a.required("asker")?;
+    let topic = a.required("topic")?;
+    let summary = a.required("summary")?;
+    if let Some(lesson_date) = a.opt("lesson-date") {
+        check_date(lesson_date, "--lesson-date")?;
+    }
+    if let Some(counseling_date) = a.opt("counseling") {
+        check_date(counseling_date, "--counseling")?;
+    }
+    check_no_phone(summary, "--summary")?;
+    check_no_student_name(engine, slug, summary, "--summary")?;
+
+    let mut existing = engine.search(
+        "inquiry",
+        json!({"all": [
+            {"eq": ["student", engine.id("student", slug)]},
+            {"eq": ["received_on", received_on]}
+        ]}),
+    )?;
+    existing.sort_by_key(|q| inquiry_counter(&q.key));
+    if let Some(matched) = existing.iter().find(|q| {
+        engine::text(&q.fields, "topic").as_deref() == Some(topic)
+            && engine::text(&q.fields, "summary").as_deref() == Some(summary)
+    }) {
+        return Ok(json!({
+            "action": "log_inquiry",
+            "key": matched.key,
+            "outcome": "already_applied",
+        }));
+    }
+    let taken: BTreeSet<String> = existing.into_iter().map(|q| q.key).collect();
+    let mut n: u64 = 1;
+    for attempt in 0..=INQUIRY_LOG_CONFLICT_RETRIES {
+        while taken.contains(&format!("{slug}|{received_on}|{n}")) {
+            n += 1;
+        }
+        let key = format!("{slug}|{received_on}|{n}");
+        let mut w = Write::new("log_inquiry", key.clone());
+        w.param("inquiry", engine.id("inquiry", &key));
+        w.set("student", engine.id("student", slug));
+        w.set("received_on", json!(received_on));
+        w.set("channel", json!(channel));
+        w.set("asker_role", json!(asker));
+        w.set("topic", json!(topic));
+        w.set("summary", json!(summary));
+        w.set_opt("lesson_date", a.opt("lesson-date"));
+        if let Some(counseling_date) = a.opt("counseling") {
+            w.set(
+                "counseling",
+                engine.id("counseling", &format!("{slug}|{counseling_date}")),
+            );
+        }
+        match engine.apply("log_inquiry", &w.parameters, &w.request_id("new")) {
+            Ok(outcome) => return Ok(w.answer(&outcome)),
+            Err(refusal)
+                if refusal.code == "revision_conflict"
+                    && attempt < INQUIRY_LOG_CONFLICT_RETRIES =>
+            {
+                n += 1;
+            }
+            Err(refusal) => return Err(refusal),
+        }
+    }
+    unreachable!()
+}
+
+fn inquiry_approval_request(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
+    let a = Args::parse(args, &[], &["key"])?;
+    let key = a.positional[0].as_str();
+    check_inquiry_key(key)?;
+    let mut w = Write::new("request_approval", key.to_owned());
+    w.param("inquiry", engine.id("inquiry", key));
+    w.fixed("state", "pending_approval");
+    w.sets.push(("approval_needed", json!(true)));
+    w.commit(engine, engine.get("inquiry", key)?.as_ref())
+}
+
+fn inquiry_approve(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
+    let a = Args::parse(args, &["by", "provenance", "channel", "at"], &["key"])?;
+    let key = a.positional[0].as_str();
+    check_inquiry_key(key)?;
+    let by = a.required("by")?;
+    let provenance = a.required("provenance")?;
+    let channel = a.required("channel")?;
+    let (at, at_defaulted) = match a.opt("at") {
+        Some(at) => {
+            check_utc(at, "--at")?;
+            (at.to_owned(), false)
+        }
+        None => (utc_now(), true),
+    };
+    let mut w = Write::new("record_approval", key.to_owned());
+    w.param("inquiry", engine.id("inquiry", key));
+    w.fixed("state", "pending_approval");
+    w.set("approved_role", json!(by));
+    w.set("approved_provenance", json!(provenance));
+    w.set("approved_channel", json!(channel));
+    if at_defaulted {
+        w.param("approved_at", json!(at));
+        w.clock = &["approved_at"];
+    } else {
+        w.set("approved_at", json!(at));
+    }
+    w.commit(engine, engine.get("inquiry", key)?.as_ref())
+}
+
+fn inquiry_decide(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
+    let a = Args::parse(
+        args,
+        &["by", "provenance", "outcome", "at"],
+        &["key", "decision"],
+    )?;
+    let (key, decision) = (a.positional[0].as_str(), a.positional[1].as_str());
+    check_inquiry_key(key)?;
+    let by = a.required("by")?;
+    let provenance = a.required("provenance")?;
+    if let Some(outcome) = a.opt("outcome") {
+        check_no_phone(outcome, "--outcome")?;
+    }
+    let (at, at_defaulted) = match a.opt("at") {
+        Some(at) => {
+            check_utc(at, "--at")?;
+            (at.to_owned(), false)
+        }
+        None => (utc_now(), true),
+    };
+    if let Some(outcome) = a.opt("outcome") {
+        let slug = key.split('|').next().unwrap_or("");
+        check_no_student_name(engine, slug, outcome, "--outcome")?;
+    }
+    let mut w = Write::new("decide_inquiry", key.to_owned());
+    w.param("inquiry", engine.id("inquiry", key));
+    w.param("decision", json!(decision));
+    w.fixed("state", decision);
+    w.set("decided_role", json!(by));
+    w.set("decided_provenance", json!(provenance));
+    w.set_opt("outcome", a.opt("outcome"));
+    if at_defaulted {
+        w.param("decided_at", json!(at));
+        w.clock = &["decided_at"];
+    } else {
+        w.set("decided_at", json!(at));
+    }
+    w.commit(engine, engine.get("inquiry", key)?.as_ref())
+}
+
+fn inquiry_done(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
+    let a = Args::parse(args, &["outcome", "on"], &["key"])?;
+    let key = a.positional[0].as_str();
+    check_inquiry_key(key)?;
+    let outcome = a.required("outcome")?;
+    check_no_phone(outcome, "--outcome")?;
+    let (on, on_defaulted) = match a.opt("on") {
+        Some(on) => {
+            check_date(on, "--on")?;
+            (on.to_owned(), false)
+        }
+        None => (seoul_today(), true),
+    };
+    let slug = key.split('|').next().unwrap_or("");
+    check_no_student_name(engine, slug, outcome, "--outcome")?;
+    let mut w = Write::new("complete_inquiry", key.to_owned());
+    w.param("inquiry", engine.id("inquiry", key));
+    w.fixed("state", "done");
+    w.set("outcome", json!(outcome));
+    if on_defaulted {
+        w.param("resolved_on", json!(on));
+        w.clock = &["resolved_on"];
+    } else {
+        w.set("resolved_on", json!(on));
+    }
+    w.commit(engine, engine.get("inquiry", key)?.as_ref())
+}
+
+fn scan(engine: &Engine, args: &[String]) -> Result<i32, Refusal> {
+    Args::parse(args, &[], &[])?;
+    let inquiries = engine.search("inquiry", Value::Null)?;
+    let reminders = engine.search("reminder", Value::Null)?;
+    let mut scanned: usize = 0;
+    let mut keys: Vec<String> = Vec::new();
+    for q in &inquiries {
+        scanned += 1;
+        let summary_hit = engine::text(&q.fields, "summary").is_some_and(|s| pii::has_phone(&s));
+        let outcome_hit = engine::text(&q.fields, "outcome").is_some_and(|s| pii::has_phone(&s));
+        if summary_hit || outcome_hit {
+            keys.push(q.key.clone());
+        }
+    }
+    for r in &reminders {
+        if engine::text(&r.fields, "kind").is_none() {
+            continue;
+        }
+        scanned += 1;
+        if engine::text(&r.fields, "text").is_some_and(|s| pii::has_phone(&s)) {
+            keys.push(r.key.clone());
+        }
+    }
+    keys.sort();
+    let hits = keys.len();
+    println!(
+        "{}",
+        json!({"scanned": scanned, "hits": hits, "keys": keys})
+    );
+    Ok(i32::from(hits > 0))
 }

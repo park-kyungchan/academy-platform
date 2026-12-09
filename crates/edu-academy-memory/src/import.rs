@@ -501,6 +501,9 @@ impl Run<'_> {
                 student,
                 due: None,
                 provenance,
+                kind: None,
+                lesson_date: None,
+                inquiry: None,
             },
         );
         Some(if closed {
