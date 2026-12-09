@@ -42,8 +42,8 @@ Stop once answered.
   - Student's inquiries: `edu-academy-memory inquiry list --student <slug>`
   - Inquiries waiting for approval: `edu-academy-memory inquiry list --state pending_approval`
   - Inquiries accepted and not done: `edu-academy-memory inquiry list --state accepted`
-  - Owed parent notices: `ONT_ROLE=academy ont search '{"object_type":"reminder","where":{"all":[{"eq":["kind","parent_notice"]},{"eq":["status","open"]}]}}'`
-  - Open reminders of a lesson date: `ONT_ROLE=academy ont search '{"object_type":"reminder","where":{"all":[{"eq":["lesson_date","<YYYY-MM-DD>"]},{"eq":["status","open"]}]}}'`
+  - Owed parent notices: `echo '{"object_type":"reminder","where":{"all":[{"eq":["kind","parent_notice"]},{"eq":["status","open"]}]}}' | ONT_ROLE=academy ont search`
+  - Open reminders of a lesson date: `echo '{"object_type":"reminder","where":{"all":[{"eq":["lesson_date","<YYYY-MM-DD>"]},{"eq":["status","open"]}]}}' | ONT_ROLE=academy ont search`
 
 ### Legacy `academy_operations` MCP routing (deprecated — 1–2 day parallel soak)
 
