@@ -69,6 +69,7 @@ import {
   inspectRuntimeHealth,
   loadPrincipalFromEnv,
 } from './runner.ts';
+import { delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
 import {
   EDU_OPS_VERSION,
   EXIT_OK,
@@ -472,6 +473,7 @@ export async function runCli(
           spoolDir: cache.spoolDir,
           lockPath: overrides.lockPath ?? CANONICAL_LOCK_PATH,
           sessionCachePath: preSessionPath,
+          env,
         });
         const watermarks = cache.sqlCacheTierHealth();
         return finish(
@@ -1227,7 +1229,17 @@ export async function runCli(
 }
 
 if (import.meta.main) {
-  const result = await runCli(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  let result: CliOutput;
+  if (shouldDelegateToWorker(argv, process.getuid?.() ?? null)) {
+    try {
+      result = delegateToIsolatedWorker(argv, process.env);
+    } catch (error) {
+      result = { exitCode: toRefusal(error).exitCode, stdout: formatCliOutput(toRefusal(error), 'json'), stderr: '' };
+    }
+  } else {
+    result = await runCli(argv);
+  }
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
   process.exit(result.exitCode);

@@ -194,14 +194,30 @@ export interface IsolatedRunResult {
  * Executes an LMS worker under the canonical account lock and uid 10000 boundary.
  * Maps flock exit code 75 to structured `owner_account_busy` (exit 3) with 0 LMS calls.
  */
+export const WORKER_SECRET_ENV_KEYS = ['DC_ACADEMY_HTTP_USERNAME', 'DC_ACADEMY_HTTP_PASSWORD'] as const;
+export type WorkerSecretEnv = Partial<Record<(typeof WORKER_SECRET_ENV_KEYS)[number], string>>;
+
 export function runIsolatedWorker(
   options: IsolatedLaunchOptions,
   spawner: SpawnSyncLike = (cmd, args, opts) =>
     spawnSync(cmd, args, { env: opts.env, encoding: opts.encoding, maxBuffer: opts.maxBuffer }),
+  secretEnv: WorkerSecretEnv = {},
 ): IsolatedRunResult {
   const plan = buildIsolatedLaunchPlan(options);
+  for (const key of Object.keys(secretEnv)) {
+    if (!(WORKER_SECRET_ENV_KEYS as readonly string[]).includes(key)) {
+      throw new EduOpsError(
+        EXIT_REFUSED,
+        'permission_block',
+        'secret_env_key_forbidden',
+        ['runner'],
+        'Only the LMS credential pair may be handed to the isolated worker.',
+      );
+    }
+  }
+  // Secrets join the child environment only at spawn time; the returned plan never holds them.
   const res = spawner(plan.command, plan.args, {
-    env: plan.env,
+    env: { ...plan.env, ...secretEnv },
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -286,6 +302,13 @@ export interface RuntimeHealthReport {
   version: typeof EDU_OPS_VERSION;
   uid: number | null;
   gid: number | null;
+  /** Booleans only: never the values. A live read needs both credentials or an owner-matching session cache. */
+  credentials: {
+    isolatedWorker: boolean;
+    usernamePresent: boolean;
+    passwordPresent: boolean;
+    sessionCacheOwnerMatches: boolean;
+  };
   isolation: {
     ownerUid: number;
     canonicalLockPath: string;
@@ -328,7 +351,9 @@ export function inspectRuntimeHealth(options: {
   spoolDir: string;
   lockPath?: string;
   sessionCachePath?: string;
+  env?: Record<string, string | undefined>;
 }): RuntimeHealthReport {
+  const healthEnv = options.env ?? process.env;
   const lockPath = options.lockPath ?? CANONICAL_LOCK_PATH;
   const sessionPath = options.sessionCachePath ?? DEFAULT_SESSION_CACHE_PATH;
 
@@ -362,9 +387,16 @@ export function inspectRuntimeHealth(options: {
     // session file absent or inaccessible
   }
 
+  const currentUid = process.getuid?.() ?? null;
   return {
     version: EDU_OPS_VERSION,
-    uid: process.getuid?.() ?? null,
+    uid: currentUid,
+    credentials: {
+      isolatedWorker: healthEnv.EDU_OPS_ISOLATED_WORKER === '1',
+      usernamePresent: Boolean(healthEnv.DC_ACADEMY_HTTP_USERNAME?.trim()),
+      passwordPresent: Boolean(healthEnv.DC_ACADEMY_HTTP_PASSWORD),
+      sessionCacheOwnerMatches: sessionUid !== null && sessionUid === currentUid,
+    },
     gid: process.getgid?.() ?? null,
     isolation: {
       ownerUid: OWNER_UID,
