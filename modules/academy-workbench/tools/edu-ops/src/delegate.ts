@@ -1,4 +1,5 @@
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import {
   OWNER_UID,
   runIsolatedWorker,
@@ -44,7 +45,8 @@ export function shouldDelegateToWorker(argv: readonly string[], euid: number | n
   if (euid !== 0 || argv.length === 0) return false;
   if (argv.some((a) => a === '--help' || a === '-h' || a === '--version' || a === '-V')) return false;
   const cmd = argv[0]!;
-  if (cmd === 'alimtalk') return argv[1] === 'list';
+  if (cmd === 'alimtalk') return true;
+  if (cmd === 'exam') return argv[1] === 'save' || argv[1] === 'assign';
   return DELEGATED_COMMANDS.has(cmd);
 }
 
@@ -118,8 +120,25 @@ export function resolveWorkerCredentials(
   return { DC_ACADEMY_HTTP_USERNAME: username, DC_ACADEMY_HTTP_PASSWORD: password };
 }
 
-/** The worker bundle must be a root-owned regular file nobody else can write and uid 10000 can read. */
-export function qualifyWorkerEntry(path: string, expectedOwnerUid = 0): string {
+function assertTrustedDir(dir: string, expectedOwnerUid: number): void {
+  const st = lstatSync(dir);
+  if (!st.isDirectory() || st.uid !== expectedOwnerUid || (st.mode & 0o022) !== 0) {
+    throw new EduOpsError(
+      EXIT_REFUSED,
+      'permission_block',
+      'worker_entry_unqualified',
+      ['worker_entry'],
+      'Every directory holding the worker bundle or its node_modules must be root-owned and not group/other-writable.',
+    );
+  }
+}
+
+/**
+ * The worker bundle must be a root-owned regular file nobody else can write and uid 10000 can read;
+ * every ancestor directory and the release's node_modules directory must be root-owned and not
+ * group/other-writable, so nothing below root can swap the code that receives the credentials.
+ */
+export function qualifyWorkerEntry(path: string, expectedOwnerUid = 0, trustedRoot = '/'): string {
   let real: string;
   try {
     real = realpathSync(path);
@@ -142,6 +161,14 @@ export function qualifyWorkerEntry(path: string, expectedOwnerUid = 0): string {
       'The worker bundle must be root-owned, not group/other-writable, and world-readable (0644).',
     );
   }
+  let dir = dirname(real);
+  for (;;) {
+    assertTrustedDir(dir, expectedOwnerUid);
+    if (dir === trustedRoot || dir === '/') break;
+    dir = dirname(dir);
+  }
+  const modules = join(dirname(real), 'node_modules');
+  if (existsSync(modules)) assertTrustedDir(modules, expectedOwnerUid);
   return real;
 }
 
@@ -150,6 +177,8 @@ export interface DelegateOptions {
   storeDir?: string;
   credentialPaths?: OwnerCredentialPaths;
   entryOwnerUid?: number;
+  /** Tests only: stop the ancestor walk here (their temp dirs sit below a sticky world-writable /tmp). */
+  trustedRoot?: string;
   spawner?: SpawnSyncLike;
 }
 
@@ -158,8 +187,19 @@ export function delegateToIsolatedWorker(
   env: Record<string, string | undefined>,
   options: DelegateOptions = {},
 ): { exitCode: number; stdout: string; stderr: string } {
-  const entryPath = qualifyWorkerEntry(options.entryPath ?? DEFAULT_WORKER_ENTRY, options.entryOwnerUid ?? 0);
-  const secretEnv = resolveWorkerCredentials(env, options.credentialPaths);
+  const entryPath = qualifyWorkerEntry(
+    options.entryPath ?? DEFAULT_WORKER_ENTRY,
+    options.entryOwnerUid ?? 0,
+    options.trustedRoot ?? '/',
+  );
+  let secretEnv: WorkerSecretEnv = {};
+  try {
+    secretEnv = resolveWorkerCredentials(env, options.credentialPaths);
+  } catch (error) {
+    // Diagnostics and offline cache reads never need the LMS: they run without the credential pair.
+    const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || argv.includes('--cache-only');
+    if (!credentialFree) throw error;
+  }
   const result = runIsolatedWorker(
     {
       entryPath,

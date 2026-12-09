@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { runCli } from '../src/cli.ts';
 import {
   delegateToIsolatedWorker,
   qualifyWorkerEntry,
@@ -38,7 +39,10 @@ describe('edu_ops_r2_root_delegates_lms_reads_to_uid_10000_worker', () => {
     expect(shouldDelegateToWorker(['dailyrecord', 'get', '77001'], 0)).toBe(true);
     expect(shouldDelegateToWorker(['doctor'], 0)).toBe(true);
     expect(shouldDelegateToWorker(['alimtalk', 'list'], 0)).toBe(true);
-    expect(shouldDelegateToWorker(['alimtalk', 'send', '--plan', '/x'], 0)).toBe(false);
+    expect(shouldDelegateToWorker(['alimtalk', 'send', '--date', '2026-01-02'], 0)).toBe(true);
+    expect(shouldDelegateToWorker(['alimtalk', 'plan'], 0)).toBe(true);
+    expect(shouldDelegateToWorker(['exam', 'save', '--draft', '/x'], 0)).toBe(true);
+    expect(shouldDelegateToWorker(['exam', 'assign'], 0)).toBe(true);
     expect(shouldDelegateToWorker(['pdf', 'status'], 0)).toBe(false);
     expect(shouldDelegateToWorker(['exam', 'draft'], 0)).toBe(false);
     expect(shouldDelegateToWorker(['brief', '--help'], 0)).toBe(false);
@@ -69,11 +73,52 @@ describe('edu_ops_r2_root_delegates_lms_reads_to_uid_10000_worker', () => {
     );
   });
 
-  test('worker entry must exist, be owner-held and not group/other-writable', () => {
+  test('worker entry, its ancestors and node_modules must be owner-held and not group/other-writable', () => {
+    const at = (entry: string) => dirname(entry);
     expect(() => qualifyWorkerEntry('/nonexistent/edu-ops.mjs', uid)).toThrow('worker_entry_missing');
-    expect(() => qualifyWorkerEntry(workerEntry(0o666), uid)).toThrow('worker_entry_unqualified');
-    expect(() => qualifyWorkerEntry(workerEntry(0o600), uid)).toThrow('worker_entry_unqualified');
-    expect(qualifyWorkerEntry(workerEntry(0o644), uid)).toMatch(/edu-ops\.mjs$/);
+    const loose = workerEntry(0o666);
+    expect(() => qualifyWorkerEntry(loose, uid, at(loose))).toThrow('worker_entry_unqualified');
+    const unreadable = workerEntry(0o600);
+    expect(() => qualifyWorkerEntry(unreadable, uid, at(unreadable))).toThrow('worker_entry_unqualified');
+    const good = workerEntry(0o644);
+    expect(qualifyWorkerEntry(good, uid, at(good))).toMatch(/edu-ops\.mjs$/);
+
+    const openDir = workerEntry(0o644);
+    chmodSync(at(openDir), 0o777);
+    expect(() => qualifyWorkerEntry(openDir, uid, at(openDir))).toThrow('worker_entry_unqualified');
+
+    const openModules = workerEntry(0o644);
+    mkdirSync(join(at(openModules), 'node_modules'));
+    chmodSync(join(at(openModules), 'node_modules'), 0o777);
+    expect(() => qualifyWorkerEntry(openModules, uid, at(openModules))).toThrow('worker_entry_unqualified');
+  });
+
+  test('doctor and --cache-only still run in the worker without the credential pair; live reads do not', () => {
+    const entry = workerEntry();
+    const missing = { secretEnvPath: '/nonexistent/secret.env', identityPath: '/nonexistent/id.json', expectedOwnerUid: uid };
+    let env: Record<string, string> | null = null;
+    const spawner = (_c: string, _a: readonly string[], o: { env: Record<string, string> }) => {
+      env = o.env;
+      return { status: 0, stdout: '{}', stderr: '', error: undefined };
+    };
+    const base = { entryPath: entry, entryOwnerUid: uid, trustedRoot: dirname(entry), credentialPaths: missing, spawner };
+    expect(delegateToIsolatedWorker(['doctor'], {}, base).exitCode).toBe(0);
+    expect(env!.DC_ACADEMY_HTTP_PASSWORD).toBeUndefined();
+    expect(delegateToIsolatedWorker(['brief', '77001', '--cache-only'], {}, base).exitCode).toBe(0);
+    expect(() => delegateToIsolatedWorker(['brief', '77001'], {}, base)).toThrow('lms_credentials_unavailable');
+  });
+
+  test('root never logs in to the LMS in-process (fail closed)', async () => {
+    if (uid !== 0) return;
+    const out = await runCli(['student', 'list', '--no-session-cache', '--fresh'], {
+      env: {},
+      principal: { teacherKey: '1001', collegeKey: '2002', teacherLabel: 'synthetic' },
+      storeDir: mkdtempSync(join(tmpdir(), 'edu-ops-store-')),
+      transport: async () => {
+        throw new Error('no LMS request may be sent');
+      },
+    });
+    expect(out.stdout).toContain('uid_isolation_required');
   });
 
   test('secrets reach only the spawned env: not argv, not the plan, plan drops to uid 10000 under the lock', () => {
@@ -83,6 +128,7 @@ describe('edu_ops_r2_root_delegates_lms_reads_to_uid_10000_worker', () => {
     const out = delegateToIsolatedWorker(['brief', '77001'], { PATH: '/usr/bin', SOME_CALLER_VAR: 'x' }, {
       entryPath: entry,
       entryOwnerUid: uid,
+      trustedRoot: dirname(entry),
       storeDir: '/var/lib/academy-read/edu-ops',
       credentialPaths: { ...files, expectedOwnerUid: uid },
       spawner: (command, args, opts) => {

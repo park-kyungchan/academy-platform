@@ -362,12 +362,27 @@ export async function runCli(
     };
 
     try {
+      // One worker may log in more than once (stale cache, several cache misses); the env copy is scrubbed
+      // on first read, so the pair is kept in this closure for the life of the process only.
+      let memoCredential: AcademyCredential | null = null;
       const resolvePrincipalAndCredential = () => {
         const principal = overrides.principal ?? loadPrincipalFromEnv(env);
         const credentialProvider =
           overrides.credential ??
           (() => {
+            if (memoCredential) return memoCredential;
+            if (process.getuid?.() === 0) {
+              // R2 fail-closed: root never logs in to the LMS itself; LMS commands run in the uid 10000 worker.
+              throw new EduOpsError(
+                EXIT_REFUSED,
+                'permission_block',
+                'uid_isolation_required',
+                ['runner', 'setpriv'],
+                'This command reached the LMS as root; run it through edu-ops as root (it delegates) or as uid 10000.',
+              );
+            }
             const cred = consumeCredentialFromEnv(env);
+            if (cred) memoCredential = cred;
             if (!cred) {
               throw new EduOpsError(
                 EXIT_UNAVAILABLE,

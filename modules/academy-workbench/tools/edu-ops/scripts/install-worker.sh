@@ -9,7 +9,7 @@ repo=$(git -C "$tool" rev-parse --show-toplevel)
 if [ -n "$(git -C "$repo" status --porcelain -- modules/academy-workbench/tools/edu-ops apps/academy)" ]; then
   echo "install_worker_dirty_tree" >&2; exit 2
 fi
-rev=$(git -C "$repo" rev-parse --short=12 HEAD)
+rev=$(git -C "$repo" rev-parse --short=12 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)
 base=${EDU_OPS_WORKER_BASE:-/opt/edu-ops}
 store=${EDU_OPS_WORKER_STORE_DIR:-/var/lib/academy-read/edu-ops}
 bun=${EDU_OPS_BUN_BIN:-/usr/local/bin/bun}
@@ -26,12 +26,17 @@ for entry in "$deps"/* "$deps"/@*; do
   case "$name" in playwright|playwright-core|typescript|bun-types|@types|@typescript|.bin|'@*') continue ;; esac
   cp -a "$entry" "$work/node_modules/"
 done
-install -d -o root -g root -m 0755 "$base" "$base/releases" "$base/releases/$rev"
-install -o root -g root -m 0644 "$work/edu-ops.mjs" "$base/releases/$rev/edu-ops.mjs"
-rm -rf "$base/releases/$rev/node_modules"
-cp -a "$work/node_modules" "$base/releases/$rev/node_modules"
-chown -R root:root "$base/releases/$rev/node_modules"
-chmod -R u+rwX,go+rX,go-w "$base/releases/$rev/node_modules"
+# A fresh release directory every time: the active release is never modified in place, and
+# current flips only after the new release is complete.
+install -d -o root -g root -m 0755 "$base" "$base/releases"
+partial="$base/releases/.$rev.partial"
+rm -rf "$partial"
+install -d -o root -g root -m 0755 "$partial"
+install -o root -g root -m 0644 "$work/edu-ops.mjs" "$partial/edu-ops.mjs"
+cp -a "$work/node_modules" "$partial/node_modules"
+chown -R root:root "$partial/node_modules"
+chmod -R u+rwX,go+rX,go-w "$partial/node_modules"
+mv -T "$partial" "$base/releases/$rev"
 ln -sfn "releases/$rev" "$base/current.next"
 mv -Tf "$base/current.next" "$base/current"
 install -d -o 10000 -g 10000 -m 0700 "$store"
