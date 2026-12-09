@@ -53,6 +53,7 @@ const INVALID_INPUT_CODES = new Set([
   'daily_report_form_invalid',
   'alimtalk_reserve_datetime_invalid',
   'alimtalk_plan_invalid',
+  'alimtalk_target_not_found',
 ]);
 
 const PERMISSION_BLOCK_CODES = new Set([
@@ -95,6 +96,8 @@ export function mapAlimtalkRefusal(error: unknown, checked: readonly string[]): 
             ? 'Plan approval expired (>15m); generate a fresh --dry-run plan and obtain approval again.'
             : error.code === 'alimtalk_already_sent'
               ? 'Target report was already sent or scheduled; inspect alimtalk list or pass --allow-resend with explicit teacher approval.'
+              : error.code === 'alimtalk_target_not_found'
+                ? 'No StudyReport with that report_seq on this date. --target takes a report_seq (records[].reportSeq of edu-ops dailyrecord get), not a student or record key; or pass --student <name|key>.'
               : error.code === 'alimtalk_not_cancellable'
                 ? 'Only scheduled (reserved) Alimtalk dispatches can be cancelled; already-delivered messages cannot be cancelled.'
                 : `Alimtalk protocol refused with ${error.code}; inspect target state before retrying.`;
@@ -252,6 +255,46 @@ async function withAlimtalkTransport<T>(
       run: (client) => fn(buildClientBackedAlimtalkTransport(client, baseTransport, false)),
     }),
   );
+}
+
+/**
+ * Picks the StudyReport target of one student's DailyRecord rows on one date (`readDailyRecord` records):
+ * exactly one observed row with a created report (`reportSeq` not null), else a refusal that says why.
+ */
+export function selectReportTarget(
+  records: readonly Record<string, unknown>[],
+  checked: readonly string[],
+): { reportSeq: string; recordKey: string | null } {
+  const observed = records.filter((r) => r.recordStatus === 'observed');
+  if (observed.length === 0) {
+    const reason = typeof records[0]?.reasonCode === 'string' ? (records[0].reasonCode as string) : 'no_record_on_date';
+    refuse(
+      reason === 'prior_teacher_scope_forbidden' ? 'permission_block' : 'no_data',
+      reason,
+      checked,
+      'The student has no DailyRecord row on this date for this teacher; check the date and student.',
+    );
+  }
+  if (observed.length > 1) {
+    const keys = observed.map((r) => `recordKey ${String(r.recordKey)} reportSeq ${String(r.reportSeq ?? 'none')}`);
+    refuse(
+      'invalid_input',
+      'report_target_ambiguous',
+      checked,
+      `The student has ${observed.length} DailyRecord rows on this date (${keys.join('; ')}); pass --target <reportSeq> for one of them.`,
+    );
+  }
+  const row = observed[0]!;
+  const reportSeq = typeof row.reportSeq === 'string' && /^[1-9][0-9]{0,15}$/.test(row.reportSeq) ? row.reportSeq : null;
+  if (!reportSeq) {
+    refuse(
+      'no_data',
+      'study_report_not_created',
+      checked,
+      'The StudyReport of this DailyRecord is not created yet (report_seq 0); create it in the LMS StudyReport window first, then plan again.',
+    );
+  }
+  return { reportSeq, recordKey: typeof row.recordKey === 'string' ? row.recordKey : null };
 }
 
 export interface AlimtalkPlanCommandInput {

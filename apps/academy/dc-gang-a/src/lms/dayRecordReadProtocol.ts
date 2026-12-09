@@ -117,6 +117,7 @@ const HISTORY_HANDLER_FIELD: Readonly<Record<string, DayRecordHistoryField>> = {
 };
 const KEY_RE = /^[1-9][0-9]{0,15}$/;
 const HISTORY_CALL = /\b(onAttn|onFoPrg|onFoHw|onFoMm|setDailyTest|openHomeWorkRate)\s*\(([^()]*)\)/g;
+const REPORT_CALL = /\bonDailyReport\s*\(([^()]*)\)/g;
 const MAX_HISTORY_PAGE_BYTES = 2 * 1024 * 1024;
 const MAX_HISTORY_CONTROLS = 5000;
 
@@ -124,6 +125,9 @@ export interface DayRecordHistoryFieldValue {field: DayRecordHistoryField; prese
 export interface DayRecordHistoryRow {
   studentKey: string | null; studentName?: string | null; courseKey: string | null; recordKey: string; membershipKey: string;
   fields: DayRecordHistoryFieldValue[];
+  /** The StudyReport key of the row's `onDailyReport(report_seq, stu_pri_no, record_seq, cm_seq)` control: `null` while the
+   * report is not created yet (`report_seq` 0); absent when the row has no report control. It is not a send receipt. */
+  reportSeq?: string | null;
 }
 export interface DayRecordHistoryPage {
   teacherKey: string | null; date: string | null; rows: DayRecordHistoryRow[]; forbiddenMarker: boolean;
@@ -177,10 +181,26 @@ export function parseDayRecordHistoryPage(html: string, parse: (html: string, mi
   };
   const controls = [...doc.querySelectorAll('[onchange],[onfocusout],[onclick]')];
   if (controls.length > MAX_HISTORY_CONTROLS) throw new DayRecordHistoryDrift('source_rejected');
+  // onDailyReport(report_seq, stu_pri_no, record_seq, cm_seq): the row's StudyReport key, checked against the row's student below.
+  const reportStudent = new Map<DayRecordHistoryRow, string>();
   for (const el of controls) {
     for (const attribute of ['onchange', 'onfocusout', 'onclick']) {
       const source = el.getAttribute(attribute);
       if (!source) continue;
+      for (const call of source.matchAll(REPORT_CALL)) {
+        const args = call[1]!.split(',').map(a => a.trim().replace(/^['"]|['"]$/g, ''));
+        if (args.length !== 4) throw new DayRecordHistoryDrift('source_drift');
+        const [report, student, record, membership] = args as [string, string, string, string];
+        if ((report !== '0' && !KEY_RE.test(report)) || !KEY_RE.test(student) || !KEY_RE.test(record) || !KEY_RE.test(membership)) {
+          throw new DayRecordHistoryDrift('source_drift');
+        }
+        const row = rowFor(record, membership);
+        const seq = report === '0' ? null : report;
+        if (row.reportSeq !== undefined && row.reportSeq !== seq) throw new DayRecordHistoryDrift('source_drift');
+        if (reportStudent.has(row) && reportStudent.get(row) !== student) throw new DayRecordHistoryDrift('source_drift');
+        row.reportSeq = seq;
+        reportStudent.set(row, student);
+      }
       for (const call of source.matchAll(HISTORY_CALL)) {
         const handler = call[1]!, field = HISTORY_HANDLER_FIELD[handler]!;
         const args = call[2]!.split(',').map(a => a.trim().replace(/^['"]|['"]$/g, ''));
@@ -245,6 +265,10 @@ export function parseDayRecordHistoryPage(html: string, parse: (html: string, mi
         }
       }
     }
+  }
+  // A report control must sit on a row whose own handlers name the same student; a report-only row is drift.
+  for (const [row, student] of reportStudent) {
+    if (row.studentKey !== student) throw new DayRecordHistoryDrift('source_drift');
   }
   const text = doc.body?.textContent ?? '';
   return {

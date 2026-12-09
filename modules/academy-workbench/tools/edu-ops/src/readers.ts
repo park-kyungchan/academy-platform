@@ -1689,6 +1689,8 @@ export async function readDailyRecord(
           courseKey: row.courseKey,
           membershipKey: row.membershipKey,
           recordKey: row.recordKey,
+          // StudyReport key for `alimtalk plan --target`; null until the report is created (report_seq 0 on the page).
+          reportSeq: row.reportSeq ?? null,
           fields: row.fields,
         });
 
