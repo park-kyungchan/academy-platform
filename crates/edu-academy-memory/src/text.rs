@@ -111,6 +111,44 @@ pub fn render(section: &Section, entries: &[Entry]) -> String {
     bounded(out, section.budget)
 }
 
+/// The entry's line within `limit` bytes, newline included, cutting `text` at a
+/// character boundary with `…` when it does not fit whole.
+pub fn line_ellipsis(entry: &Entry, limit: usize) -> Option<String> {
+    let whole = entry.prefix.len() + entry.text.len() + 1;
+    if whole <= limit {
+        return Some(format!("{}{}\n", entry.prefix, entry.text));
+    }
+    let ellipsis = "…";
+    let room = limit.checked_sub(entry.prefix.len() + ellipsis.len() + 1)?;
+    let cut = floor_boundary(&entry.text, room);
+    let line = format!("{}{}{ellipsis}\n", entry.prefix, &entry.text[..cut]);
+    debug_assert!(line.len() <= limit);
+    Some(line)
+}
+
+/// Render a list of entries within `budget` bytes, each line at most `bound`
+/// bytes (cut with `…`), counting any rows left out in a last line.
+pub fn render_list(entries: &[Entry], budget: usize, bound: usize) -> String {
+    if entries.is_empty() {
+        return "none\n".to_owned();
+    }
+    let mut out = String::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let after = entries.len() - index - 1;
+        let reserve = if after > 0 { more(after).len() } else { 0 };
+        let left = budget.saturating_sub(out.len() + reserve);
+        let fitted = line_ellipsis(entry, bound).filter(|l| l.len() <= left);
+        match fitted {
+            Some(text) => out.push_str(&text),
+            None => {
+                out.push_str(&more(entries.len() - index));
+                break;
+            }
+        }
+    }
+    bounded(out, budget)
+}
+
 /// A last guard: the rules above keep a section within its budget already.
 fn bounded(mut text: String, budget: usize) -> String {
     if text.len() > budget {

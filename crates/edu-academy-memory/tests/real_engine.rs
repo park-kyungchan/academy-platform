@@ -46,6 +46,11 @@ impl Out {
 
 impl Scratch {
     fn new() -> Self {
+        let schema =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ontology/academy-memory.schema.json");
+        Self::with_schema(&schema)
+    }
+    fn with_schema(schema: &Path) -> Self {
         let engine = std::env::var("EDU_ONT_BIN").expect("EDU_ONT_BIN names the engine");
         let dir = std::env::temp_dir().join(format!(
             "edu-academy-memory-engine-{}-{}",
@@ -57,15 +62,14 @@ impl Scratch {
             .mode(0o700)
             .create(&dir)
             .unwrap();
-        let store = dir.join("store.db");
-        roles(&dir, &dir);
-        let schema =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ontology/academy-memory.schema.json");
+        let store = dir.join("store");
+        fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        roles(&dir, &store);
         let out = Command::new(&engine)
             .arg("--store")
             .arg(&store)
             .args(["schema", "install"])
-            .arg(&schema)
+            .arg(schema)
             .output()
             .unwrap();
         let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -78,6 +82,7 @@ impl Scratch {
             .arg(&self.store)
             .args(args)
             .env("EDU_ONT_BIN", &self.engine)
+            .env_remove("EDU_ACADEMY_SESSION")
             .output()
             .unwrap();
         Out {
@@ -85,6 +90,39 @@ impl Scratch {
             stdout: String::from_utf8(out.stdout).unwrap(),
             stderr: String::from_utf8(out.stderr).unwrap(),
         }
+    }
+    fn run_with_session(&self, session: &str, args: &[&str]) -> Out {
+        let out = Command::new(BIN)
+            .arg("--store")
+            .arg(&self.store)
+            .args(args)
+            .env("EDU_ONT_BIN", &self.engine)
+            .env("EDU_ACADEMY_SESSION", session)
+            .output()
+            .unwrap();
+        Out {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8(out.stdout).unwrap(),
+            stderr: String::from_utf8(out.stderr).unwrap(),
+        }
+    }
+    fn ont(&self, command: &[&str], input: &Value) -> Value {
+        use std::io::Write;
+        let mut child = Command::new(&self.engine)
+            .arg("--store")
+            .arg(&self.store)
+            .args(command)
+            .env("ONT_ROLE", "academy")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.to_string().as_bytes()).unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
     }
     fn file(&self, name: &str, text: &str) -> String {
         let path = self.dir.join(name);
@@ -716,21 +754,41 @@ fn brief_stays_within_6000_bytes_on_a_full_store() {
             "applied"
         );
     }
+    for i in 1..=6 {
+        assert_eq!(
+            s.run(&[
+                "inquiry",
+                "log",
+                "stu-f",
+                "2040-03-05",
+                "--channel",
+                "call",
+                "--asker",
+                "parent",
+                "--topic",
+                "schedule",
+                "--summary",
+                &format!("ask {i} {}", "q".repeat(200)),
+            ])
+            .outcome(),
+            "applied"
+        );
+    }
     let out = s.run(&["brief", "stu-f"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let brief = out.stdout;
     assert!(brief.len() <= 6000, "{}", brief.len());
     let parts: Vec<&str> = brief.split("\n\n").collect();
-    assert_eq!(parts.len(), 6);
+    assert_eq!(parts.len(), 7);
     // Each section's bytes: the split took the blank line between two
     // sections, the newline ending one and the separator opening the next.
     let mut total = 0;
     for (index, (part, budget)) in parts
         .iter()
-        .zip([1000, 700, 2400, 1200, 400, 300])
+        .zip([1000, 700, 2000, 1200, 400, 300, 400])
         .enumerate()
     {
-        let size = part.len() + usize::from(index > 0) + usize::from(index < 5);
+        let size = part.len() + usize::from(index > 0) + usize::from(index < 6);
         assert!(size <= budget, "{size} {part}");
         total += size;
     }
@@ -750,6 +808,7 @@ fn brief_stays_within_6000_bytes_on_a_full_store() {
             .starts_with("- 2040-01-05 local_state: nnn")
     );
     assert!(parts[4].trim_end().ends_with("more)"));
+    assert!(parts[6].trim_end().ends_with("more)"));
 }
 
 #[test]
@@ -804,7 +863,7 @@ fn import_twice_creates_nothing_the_second_time() {
 fn a_work_role_reads_no_memory_on_the_second_core() {
     let s = Scratch::new();
     let form = s.file("form.md", "Invented form\n");
-    let writes: [Vec<&str>; 6] = [
+    let writes: [Vec<&str>; 7] = [
         vec![
             "student",
             "stu-a",
@@ -862,24 +921,27 @@ fn a_work_role_reads_no_memory_on_the_second_core() {
             "--form",
             &form,
         ],
+        vec![
+            "inquiry",
+            "log",
+            "stu-a",
+            "2040-01-05",
+            "--channel",
+            "call",
+            "--asker",
+            "parent",
+            "--topic",
+            "schedule",
+            "--summary",
+            "invented ask",
+        ],
     ];
     for write in &writes {
         assert_eq!(s.run(write).outcome(), "applied", "{write:?}");
     }
-    let sql = s.dir.join("sql");
-    let out = Command::new(&s.engine)
-        .arg("--store")
-        .arg(&s.store)
-        .args(["store", "convert"])
-        .arg(&sql)
-        .output()
-        .unwrap();
-    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(answer["status"], "ok", "{answer}");
-    roles(&s.dir, &sql);
     let ask = |command: &str, request: &Value, role: Option<&str>| -> Value {
         let mut process = Command::new(&s.engine);
-        process.arg("--sql-store").arg(&sql).arg(command);
+        process.arg("--store").arg(&s.store).arg(command);
         match role {
             Some(role) => process.env("ONT_ROLE", role),
             None => process.env_remove("ONT_ROLE"),
@@ -904,6 +966,7 @@ fn a_work_role_reads_no_memory_on_the_second_core() {
         "lesson_note",
         "reminder",
         "counseling",
+        "inquiry",
     ] {
         let request = json!({"object_type": ty});
         for role in [Some("lead"), None] {
@@ -925,4 +988,804 @@ fn a_work_role_reads_no_memory_on_the_second_core() {
         Some("lead"),
     );
     assert_eq!(answer["code"], "unknown_domain", "{answer}");
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn an_inquiry_through_every_subcommand() {
+    let s = Scratch::new();
+    assert_eq!(
+        s.run(&[
+            "student",
+            "stu-a",
+            "--name",
+            "Invented Student",
+            "--status",
+            "active",
+        ])
+        .outcome(),
+        "applied"
+    );
+    let form = s.file("form.md", "Invented form\n");
+    assert_eq!(
+        s.run(&[
+            "counsel",
+            "prepare",
+            "stu-a",
+            "2040-01-05",
+            "--purpose",
+            "invented purpose",
+            "--form",
+            &form,
+        ])
+        .outcome(),
+        "applied"
+    );
+
+    let log_one = [
+        "inquiry",
+        "log",
+        "stu-a",
+        "2040-01-05",
+        "--channel",
+        "call",
+        "--asker",
+        "parent",
+        "--topic",
+        "schedule",
+        "--summary",
+        "move Thursday class earlier",
+        "--lesson-date",
+        "2040-01-06",
+        "--counseling",
+        "2040-01-05",
+    ];
+    assert_eq!(
+        s.run(&log_one).json(),
+        json!({"action": "log_inquiry", "key": "stu-a|2040-01-05|1", "outcome": "applied"})
+    );
+    assert_eq!(
+        s.run(&log_one).json(),
+        json!({"action": "log_inquiry", "key": "stu-a|2040-01-05|1", "outcome": "already_applied"})
+    );
+
+    let key = "stu-a|2040-01-05|1";
+    assert_eq!(
+        s.run(&["inquiry", "approval-request", key]).json(),
+        json!({"action": "request_approval", "key": key, "outcome": "applied"})
+    );
+    assert_eq!(
+        s.run(&["inquiry", "approval-request", key]).outcome(),
+        "already_applied"
+    );
+
+    let approve = [
+        "inquiry",
+        "approve",
+        key,
+        "--by",
+        "vice_principal",
+        "--provenance",
+        "human_confirmed",
+        "--channel",
+        "in_person",
+    ];
+    assert_eq!(s.run(&approve).outcome(), "applied");
+    assert_eq!(s.run(&approve).outcome(), "already_applied");
+
+    let decide = [
+        "inquiry",
+        "decide",
+        key,
+        "accepted",
+        "--by",
+        "teacher",
+        "--provenance",
+        "human_confirmed",
+        "--outcome",
+        "agreed to earlier slot",
+    ];
+    assert_eq!(s.run(&decide).outcome(), "applied");
+    assert_eq!(s.run(&decide).outcome(), "already_applied");
+
+    let done = [
+        "inquiry",
+        "done",
+        key,
+        "--outcome",
+        "moved slot and informed parent",
+    ];
+    assert_eq!(s.run(&done).outcome(), "applied");
+    assert_eq!(s.run(&done).outcome(), "already_applied");
+
+    let shown = s.run(&["show", "inquiry", key]);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    assert!(shown.stdout.contains("state: done\n"), "{}", shown.stdout);
+    assert!(
+        shown
+            .stdout
+            .contains("outcome: moved slot and informed parent\n"),
+        "{}",
+        shown.stdout
+    );
+
+    // Remind open with --kind, --lesson-date, --inquiry.
+    assert_eq!(
+        s.run(&[
+            "remind",
+            "open",
+            "r-inq-1",
+            "--text",
+            "confirm Thursday arrival",
+            "--student",
+            "stu-a",
+            "--provenance",
+            "planned",
+            "--kind",
+            "follow_up",
+            "--lesson-date",
+            "2040-01-06",
+            "--inquiry",
+            key,
+        ])
+        .outcome(),
+        "applied"
+    );
+    let rem = s.run(&["show", "reminder", "r-inq-1"]);
+    assert!(rem.stdout.contains("kind: follow_up\n"), "{}", rem.stdout);
+    assert!(
+        rem.stdout.contains("lesson_date: 2040-01-06\n"),
+        "{}",
+        rem.stdout
+    );
+    assert!(
+        rem.stdout.contains(&format!("inquiry: {key}\n")),
+        "{}",
+        rem.stdout
+    );
+
+    // Second inquiry declined directly from open.
+    assert_eq!(
+        s.run(&[
+            "inquiry",
+            "log",
+            "stu-a",
+            "2040-01-05",
+            "--channel",
+            "messenger",
+            "--asker",
+            "student",
+            "--topic",
+            "materials",
+            "--summary",
+            "skip workbook unit",
+        ])
+        .json(),
+        json!({"action": "log_inquiry", "key": "stu-a|2040-01-05|2", "outcome": "applied"})
+    );
+    assert_eq!(
+        s.run(&[
+            "inquiry",
+            "decide",
+            "stu-a|2040-01-05|2",
+            "declined",
+            "--by",
+            "teacher",
+            "--provenance",
+            "human_confirmed",
+            "--outcome",
+            "unit is required for next test",
+        ])
+        .outcome(),
+        "applied"
+    );
+
+    let list = s.run(&["inquiry", "list", "--student", "stu-a"]);
+    assert_eq!(list.code, 0, "{}", list.stderr);
+    let lines: Vec<&str> = list.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", list.stdout);
+    assert!(lines[0].starts_with("stu-a|2040-01-05|2 declined materials student:"));
+    assert!(lines[1].starts_with("stu-a|2040-01-05|1 done schedule parent:"));
+
+    let filtered = s.run(&["inquiry", "list", "--state", "done"]);
+    assert_eq!(filtered.stdout.lines().count(), 1);
+    assert!(filtered.stdout.contains("stu-a|2040-01-05|1"));
+
+    // PII guard refuses phone and stored name.
+    assert_eq!(
+        s.run(&[
+            "inquiry",
+            "log",
+            "stu-a",
+            "2040-01-05",
+            "--channel",
+            "call",
+            "--asker",
+            "parent",
+            "--topic",
+            "other",
+            "--summary",
+            "call 010-0000-0000",
+        ])
+        .code_of_error(),
+        "pii_in_text"
+    );
+    assert_eq!(
+        s.run(&[
+            "inquiry",
+            "log",
+            "stu-a",
+            "2040-01-05",
+            "--channel",
+            "call",
+            "--asker",
+            "parent",
+            "--topic",
+            "other",
+            "--summary",
+            "Invented Student asked for break",
+        ])
+        .code_of_error(),
+        "pii_in_text"
+    );
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn inquiry_refusals_carry_the_engines_code() {
+    let s = Scratch::new();
+    // Missing student.
+    let out = s.run(&[
+        "inquiry",
+        "log",
+        "stu-none",
+        "2040-01-05",
+        "--channel",
+        "call",
+        "--asker",
+        "parent",
+        "--topic",
+        "schedule",
+        "--summary",
+        "move class",
+    ]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(out.stderr.contains("student_missing"), "{}", out.stderr);
+
+    assert_eq!(
+        s.run(&[
+            "student",
+            "stu-a",
+            "--name",
+            "Invented Student",
+            "--status",
+            "active",
+        ])
+        .outcome(),
+        "applied"
+    );
+    // Missing counseling.
+    let out = s.run(&[
+        "inquiry",
+        "log",
+        "stu-a",
+        "2040-01-05",
+        "--channel",
+        "call",
+        "--asker",
+        "parent",
+        "--topic",
+        "schedule",
+        "--summary",
+        "move class",
+        "--counseling",
+        "2040-01-05",
+    ]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(out.stderr.contains("counseling_missing"), "{}", out.stderr);
+
+    // Log a real inquiry.
+    assert_eq!(
+        s.run(&[
+            "inquiry",
+            "log",
+            "stu-a",
+            "2040-01-05",
+            "--channel",
+            "call",
+            "--asker",
+            "parent",
+            "--topic",
+            "schedule",
+            "--summary",
+            "move class",
+        ])
+        .outcome(),
+        "applied"
+    );
+    let key = "stu-a|2040-01-05|1";
+
+    // approve before approval-request -> inquiry_not_pending.
+    let out = s.run(&[
+        "inquiry",
+        "approve",
+        key,
+        "--by",
+        "vice_principal",
+        "--provenance",
+        "human_confirmed",
+        "--channel",
+        "call",
+    ]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(out.stderr.contains("inquiry_not_pending"), "{}", out.stderr);
+
+    // done before accepted -> inquiry_not_accepted.
+    let out = s.run(&["inquiry", "done", key, "--outcome", "done early"]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(
+        out.stderr.contains("inquiry_not_accepted"),
+        "{}",
+        out.stderr
+    );
+
+    // Move to pending_approval.
+    assert_eq!(
+        s.run(&["inquiry", "approval-request", key]).outcome(),
+        "applied"
+    );
+
+    // approve with unconfirmed -> approver_unconfirmed.
+    let out = s.run(&[
+        "inquiry",
+        "approve",
+        key,
+        "--by",
+        "vice_principal",
+        "--provenance",
+        "unconfirmed",
+        "--channel",
+        "call",
+    ]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(
+        out.stderr.contains("approver_unconfirmed"),
+        "{}",
+        out.stderr
+    );
+
+    // decide accepted while pending_approval without approval -> approval_missing.
+    let out = s.run(&[
+        "inquiry",
+        "decide",
+        key,
+        "accepted",
+        "--by",
+        "teacher",
+        "--provenance",
+        "human_confirmed",
+    ]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(out.stderr.contains("approval_missing"), "{}", out.stderr);
+
+    // decide with unconfirmed -> decider_unconfirmed.
+    let out = s.run(&[
+        "inquiry",
+        "decide",
+        key,
+        "declined",
+        "--by",
+        "teacher",
+        "--provenance",
+        "unconfirmed",
+    ]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(out.stderr.contains("decider_unconfirmed"), "{}", out.stderr);
+
+    // decide with invalid decision value -> decision_invalid.
+    let out = s.run(&[
+        "inquiry",
+        "decide",
+        key,
+        "open",
+        "--by",
+        "teacher",
+        "--provenance",
+        "human_confirmed",
+    ]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(out.stderr.contains("decision_invalid"), "{}", out.stderr);
+
+    // remind open with missing inquiry -> inquiry_missing.
+    let out = s.run(&[
+        "remind",
+        "open",
+        "r-bad-inq",
+        "--text",
+        "follow up",
+        "--provenance",
+        "planned",
+        "--inquiry",
+        "stu-a|2040-01-05|99",
+    ]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(out.stderr.contains("inquiry_missing"), "{}", out.stderr);
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn a_taken_inquiry_key_takes_the_next_counter() {
+    let s = Scratch::new();
+    assert_eq!(
+        s.run(&[
+            "student",
+            "stu-a",
+            "--name",
+            "Invented Student",
+            "--status",
+            "active",
+        ])
+        .outcome(),
+        "applied"
+    );
+    for i in 1..=10 {
+        let out = s.run(&[
+            "inquiry",
+            "log",
+            "stu-a",
+            "2040-01-05",
+            "--channel",
+            "call",
+            "--asker",
+            "parent",
+            "--topic",
+            "schedule",
+            "--summary",
+            &format!("ask number {i}"),
+        ]);
+        assert_eq!(
+            out.json(),
+            json!({
+                "action": "log_inquiry",
+                "key": format!("stu-a|2040-01-05|{i}"),
+                "outcome": "applied"
+            })
+        );
+    }
+    // Verify numeric descending order: |10 comes before |9 and |2.
+    let list = s.run(&["inquiry", "list", "--student", "stu-a"]);
+    assert_eq!(list.code, 0, "{}", list.stderr);
+    let lines: Vec<&str> = list.stdout.lines().collect();
+    assert_eq!(lines.len(), 10);
+    assert!(lines[0].starts_with("stu-a|2040-01-05|10 "), "{}", lines[0]);
+    assert!(lines[1].starts_with("stu-a|2040-01-05|9 "), "{}", lines[1]);
+    assert!(lines[9].starts_with("stu-a|2040-01-05|1 "), "{}", lines[9]);
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn brief_lists_open_inquiries() {
+    let s = Scratch::new();
+    assert_eq!(
+        s.run(&[
+            "student",
+            "stu-a",
+            "--name",
+            "Invented Student",
+            "--status",
+            "active",
+        ])
+        .outcome(),
+        "applied"
+    );
+    // 1: open, 2: pending_approval, 3: accepted, 4: declined, 5: done.
+    for (i, summary) in [
+        (1, "stays open"),
+        (2, "waits approval"),
+        (3, "accepted ask"),
+        (4, "declined ask"),
+        (5, "done ask"),
+    ] {
+        assert_eq!(
+            s.run(&[
+                "inquiry",
+                "log",
+                "stu-a",
+                "2040-01-05",
+                "--channel",
+                "call",
+                "--asker",
+                "parent",
+                "--topic",
+                "schedule",
+                "--summary",
+                summary,
+            ])
+            .json()["key"],
+            format!("stu-a|2040-01-05|{i}")
+        );
+    }
+    assert_eq!(
+        s.run(&["inquiry", "approval-request", "stu-a|2040-01-05|2"])
+            .outcome(),
+        "applied"
+    );
+    assert_eq!(
+        s.run(&[
+            "inquiry",
+            "decide",
+            "stu-a|2040-01-05|3",
+            "accepted",
+            "--by",
+            "teacher",
+            "--provenance",
+            "human_confirmed",
+        ])
+        .outcome(),
+        "applied"
+    );
+    assert_eq!(
+        s.run(&[
+            "inquiry",
+            "decide",
+            "stu-a|2040-01-05|4",
+            "declined",
+            "--by",
+            "teacher",
+            "--provenance",
+            "human_confirmed",
+        ])
+        .outcome(),
+        "applied"
+    );
+    assert_eq!(
+        s.run(&[
+            "inquiry",
+            "decide",
+            "stu-a|2040-01-05|5",
+            "accepted",
+            "--by",
+            "teacher",
+            "--provenance",
+            "human_confirmed",
+        ])
+        .outcome(),
+        "applied"
+    );
+    assert_eq!(
+        s.run(&[
+            "inquiry",
+            "done",
+            "stu-a|2040-01-05|5",
+            "--outcome",
+            "finished",
+        ])
+        .outcome(),
+        "applied"
+    );
+
+    let out = s.run(&["brief", "stu-a"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let parts: Vec<&str> = out.stdout.split("\n\n").collect();
+    assert_eq!(parts.len(), 7, "{}", out.stdout);
+    let section = parts[6];
+    assert!(section.starts_with("## inquiries (open)\n"), "{section}");
+    let lines: Vec<&str> = section.lines().skip(1).collect();
+    assert_eq!(
+        lines,
+        vec![
+            "- 2040-01-05|3 accepted schedule parent: accepted ask",
+            "- 2040-01-05|2 pending_approval schedule parent: waits approval",
+            "- 2040-01-05|1 open schedule parent: stays open",
+        ]
+    );
+    assert!(!section.contains("declined ask"));
+    assert!(!section.contains("done ask"));
+
+    // Version 3 store: brief leaves out the section and exits 0; new verbs answer engine refusal.
+    let v3_schema = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../edu-academy-ontology/tests/fixtures/academy-memory-v3.schema.json");
+    let v3 = Scratch::with_schema(&v3_schema);
+    assert_eq!(
+        v3.run(&[
+            "student",
+            "stu-v3",
+            "--name",
+            "Invented V3",
+            "--status",
+            "active",
+        ])
+        .outcome(),
+        "applied"
+    );
+    let out = v3.run(&["brief", "stu-v3"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        out.stdout.lines().filter(|l| l.starts_with("## ")).count(),
+        6
+    );
+    assert!(!out.stdout.contains("## inquiries"));
+    assert_eq!(v3.run(&["inquiry", "list"]).code_of_error(), "unavailable");
+    assert_eq!(v3.run(&["scan"]).code_of_error(), "unavailable");
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn scan_reports_phone_forms_without_their_text() {
+    let s = Scratch::new();
+    assert_eq!(
+        s.run(&[
+            "student",
+            "stu-a",
+            "--name",
+            "Invented Student",
+            "--status",
+            "active",
+        ])
+        .outcome(),
+        "applied"
+    );
+    // Clean store -> exit 0, hits 0.
+    let clean = s.run(&["scan"]);
+    assert_eq!(clean.code, 0, "{}", clean.stderr);
+    assert_eq!(clean.json(), json!({"scanned": 0, "hits": 0, "keys": []}));
+
+    // Write a synthetic phone form into an inquiry directly through `ont action apply`,
+    // since the CLI refuses it.
+    let ns = json!({"instance": "vps://palantirkc", "account": "root"});
+    let answer = s.ont(
+        &["action", "apply"],
+        &json!({
+            "action_type": "log_inquiry",
+            "request_id": "test-direct-inq-1",
+            "parameters": {
+                "inquiry": {"object_type": "inquiry", "namespace": ns, "native_key": "stu-a|2040-01-05|1"},
+                "student": {"object_type": "student", "namespace": ns, "native_key": "stu-a"},
+                "received_on": "2040-01-05",
+                "channel": "call",
+                "asker_role": "parent",
+                "topic": "schedule",
+                "summary": "call back 010-0000-0000"
+            }
+        }),
+    );
+    assert_eq!(answer["status"], "ok", "{answer}");
+
+    // Kinded reminder with phone form -> scanned and reported.
+    assert_eq!(
+        s.run(&[
+            "remind",
+            "open",
+            "r-kinded",
+            "--text",
+            "callback +82 10-0000-0000",
+            "--student",
+            "stu-a",
+            "--provenance",
+            "planned",
+            "--kind",
+            "parent_notice",
+        ])
+        .outcome(),
+        "applied"
+    );
+    // Unkinded reminder with phone form -> not scanned.
+    assert_eq!(
+        s.run(&[
+            "remind",
+            "open",
+            "r-plain",
+            "--text",
+            "legacy 010-0000-0000",
+            "--student",
+            "stu-a",
+            "--provenance",
+            "planned",
+        ])
+        .outcome(),
+        "applied"
+    );
+
+    let out = s.run(&["scan"]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    let report: Value = serde_json::from_str(out.stdout.trim()).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "scanned": 2,
+            "hits": 2,
+            "keys": ["r-kinded", "stu-a|2040-01-05|1"]
+        })
+    );
+    assert!(!out.stdout.contains("010-0000-0000"));
+    assert!(!out.stdout.contains("+82"));
+
+    // Readers redact phone forms in inquiry summary/outcome.
+    let list = s.run(&["inquiry", "list"]);
+    assert!(list.stdout.contains("[redacted]"), "{}", list.stdout);
+    assert!(!list.stdout.contains("010-0000-0000"));
+    let brief = s.run(&["brief", "stu-a"]);
+    assert!(
+        brief.stdout.contains("call back [redacted]"),
+        "{}",
+        brief.stdout
+    );
+    let show = s.run(&["show", "inquiry", "stu-a|2040-01-05|1"]);
+    assert!(
+        show.stdout.contains("summary: call back [redacted]\n"),
+        "{}",
+        show.stdout
+    );
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn an_apply_names_the_session_of_the_environment() {
+    let s = Scratch::new();
+    assert_eq!(
+        s.run_with_session(
+            "sess-invented:42",
+            &[
+                "student",
+                "stu-a",
+                "--name",
+                "Invented Student",
+                "--status",
+                "active",
+            ],
+        )
+        .outcome(),
+        "applied"
+    );
+    assert_eq!(
+        s.run_with_session(
+            "sess-invented:42",
+            &[
+                "inquiry",
+                "log",
+                "stu-a",
+                "2040-01-05",
+                "--channel",
+                "call",
+                "--asker",
+                "parent",
+                "--topic",
+                "schedule",
+                "--summary",
+                "move class",
+            ],
+        )
+        .outcome(),
+        "applied"
+    );
+    assert_eq!(
+        s.run_with_session("bad session!", &["surface", "stu-a", "--text", "facts"])
+            .outcome(),
+        "applied"
+    );
+
+    let log = s.ont(&["log"], &json!({"domain": "academy_memory"}));
+    assert_eq!(log["status"], "ok", "{log}");
+    let rows = log["result"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{log}");
+    let find_row = |action: &str| {
+        rows.iter()
+            .find(|r| r["action_type"] == action)
+            .unwrap_or_else(|| panic!("missing {action} in {log}"))
+    };
+    assert_eq!(
+        find_row("register_student")["actor"]["session"],
+        "sess-invented:42"
+    );
+    assert_eq!(find_row("register_student")["actor"]["role"], "academy");
+    assert_eq!(
+        find_row("log_inquiry")["actor"]["session"],
+        "sess-invented:42"
+    );
+    assert_eq!(find_row("log_inquiry")["actor"]["role"], "academy");
+    assert!(
+        find_row("set_surface")["actor"]["session"].is_null(),
+        "{}",
+        find_row("set_surface")
+    );
 }

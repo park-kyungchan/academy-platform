@@ -21,6 +21,14 @@ version 4 on the host store.
 - R8: `sql_student_brief` SHALL return one additional integer column `open_inquiries`, counting the student's inquiries in states `open`, `pending_approval`, and `accepted`, while leaving all existing columns unchanged. Tests: `the_brief_counts_open_inquiries`, `sql_functions_return_prefiltered_summaries`.
 - R9: No property is declared for a name, a phone number, an address or a message body; `summary` and `outcome` are teacher-worded text of at most 600 bytes whose content the engine does not check, and the caller (unit `lo-inquiry-cli`) keeps them free of those. Tests: `file_declares_the_interface`.
 - R10: Before installing version 4 on the host store, `ont backup` SHALL write the domain's timestamped backup file `backup/academy_memory-<UTC>.sqlite` named in `result.files[].path` (not `backup/academy_memory-install.sqlite`); to undo the install with no process holding the store, replacing `academy_memory.sqlite` with that backup and removing `academy_memory.sqlite-wal` and `academy_memory.sqlite-shm` SHALL reopen the store at version 3 with every head and revision it had at the backup. Tests: `a_restore_of_the_backup_returns_version_3`.
+- R11: `edu-academy-memory inquiry log <slug> <received_on> --channel <c> --asker <role> --topic <t> --summary <text> [--lesson-date <date>] [--counseling <date>]` SHALL search the student's inquiries of `received_on` before applying, return `already_applied` with the existing key when one holds the same `topic` and `summary`, otherwise pick the smallest counter `n` from 1 not held in the store and retry the next `n` up to 20 times on `revision_conflict`. Tests: `inquiry_log_picks_counter_is_idempotent_and_retries_conflict`, `an_inquiry_through_every_subcommand`, `a_taken_inquiry_key_takes_the_next_counter`.
+- R12: `edu-academy-memory inquiry approval-request|approve|decide|done` SHALL apply `request_approval`, `record_approval`, `decide_inquiry`, and `complete_inquiry`, default `--at` to now (UTC) and `--on` to today in Asia/Seoul (+09:00), treat defaulted `--at` and `--on` as clock parameters excluded from rerun comparison and request-id hashing, and pass engine refusal codes and failed criteria through unchanged. Tests: `inquiry_clock_defaults_leave_out_clock_from_hash_and_rerun`, `an_inquiry_through_every_subcommand`, `inquiry_refusals_carry_the_engines_code`.
+- R13: `edu-academy-memory inquiry list [--student <slug>] [--state <s>]` SHALL run one search of `inquiry` with those filters, print `<key> <state> <topic> <asker_role>: <summary>` ordered by `received_on` descending then numeric `n` descending, bound each line to 130 bytes (cutting `summary` at a character boundary with `…`), bound the whole output to 4,000 bytes (counting omitted rows in a last line), and redact phone-number forms in `summary` as `[redacted]`. Tests: `inquiry_list_orders_bounds_and_redacts_phones`, `an_inquiry_through_every_subcommand`, `a_taken_inquiry_key_takes_the_next_counter`.
+- R14: `edu-academy-memory remind open` SHALL accept optional `--kind`, `--lesson-date`, and `--inquiry <key>`, sending no parameter for any option left out. Tests: `remind_open_passes_kind_lesson_date_and_inquiry_only_when_given`, `an_inquiry_through_every_subcommand`, `inquiry_refusals_carry_the_engines_code`.
+- R15: `edu-academy-memory brief <slug>` SHALL keep its 6,000-byte total bound by lowering `## observations (12 newest)` from 2,400 to 2,000 bytes and appending `## inquiries (open)` last with a 400-byte budget and 130-byte entry bound listing `open`, `pending_approval`, and `accepted` inquiries without the key's slug and with phone-number forms redacted; when the `inquiry` search answers `unavailable` (version 3 store), `brief` SHALL omit the section and exit 0. Tests: `brief_stays_within_its_budgets`, `brief_of_nothing_says_none`, `brief_leaves_out_inquiries_on_v3_unavailable`, `brief_stays_within_6000_bytes_on_a_full_store`, `brief_lists_open_inquiries`.
+- R16: `edu-academy-memory scan` SHALL scan `summary` and `outcome` of every `inquiry` and `text` of every `reminder` that has a `kind` for the phone-number form `(?<![0-9])(?:\+82[-. ]?1[0-9]|01[0-9]|0[2-6][0-9]?)[-. ]?[0-9]{3,4}[-. ]?[0-9]{4}(?![0-9])`, print `{"scanned": n, "hits": n, "keys": [...]}` with no field values, and exit 1 when `hits > 0` (0 otherwise). Tests: `phone_matcher_matches_and_ignores_listed_cases`, `scan_counts_hits_and_exits_one_without_printing_values`, `scan_reports_phone_forms_without_their_text`.
+- R17: `inquiry log --summary`, `inquiry decide --outcome`, and `inquiry done --outcome` SHALL refuse with exit 2 and `{"error":{"code":"pii_in_text","field":"<option>"}}` (printing neither the text nor the match) for a phone-number form before any engine call and for the student's stored name after reading the student when the stored name is at least 2 Unicode characters long (a 1-character name is not matched); `inquiry list`, `brief`, and `show inquiry` SHALL print each phone-number form of a stored inquiry `summary` or `outcome` as `[redacted]`, leaving reminders, notes, and observations unchanged. Tests: `phone_redactor_masks_each_match_and_keeps_surrounding_text`, `stored_name_matches_two_or_more_characters_only`, `inquiry_text_guard_refuses_phone_and_stored_name_without_leaking`, `show_inquiry_redacts_phone_forms_in_summary_and_outcome_only`, `scan_reports_phone_forms_without_their_text`.
+- R18: Every `action apply` of `edu-academy-memory` SHALL include `"session"` when `EDU_ACADEMY_SESSION` holds 1 to 64 of `[A-Za-z0-9._:-]`, and omit it when absent or malformed, so `ont log` records the caller's session on applied rows. Tests: `session_env_is_sent_only_when_valid`, `an_apply_names_the_session_of_the_environment`.
 
 ## Interface
 
@@ -59,9 +67,22 @@ version 4 on the host store.
 
 `sql_student_brief` adds column `open_inquiries` (`integer`): count of `inquiry` objects for the student whose `state` is in `('open', 'pending_approval', 'accepted')`.
 
+### CLI text guard and phone-number form
+
+- Phone-number form (hand-written matcher with explicit digit-boundary checks, equivalent to `(?<![0-9])(?:\+82[-. ]?1[0-9]|01[0-9]|0[2-6][0-9]?)[-. ]?[0-9]{3,4}[-. ]?[0-9]{4}(?![0-9])`):
+  - Matched (invented examples): `010-0000-0000`, `01000000000`, `010.0000.0000`, `010 0000 0000`, `+82 10-0000-0000`, `02-000-0000`.
+  - Not matched (invented examples): `2040-01-02`, `20400102`, `R-20400102-001`, `9780000000000`.
+- Stored-name guard: after reading the student (`get("student", slug)`), matches the stored `name` as a substring only when `name` is at least 2 Unicode characters long (for example `Invented Alpha` or `가나` matches; a 1-character name such as `가` or `a` does not match).
+- Refusal code: `pii_in_text`, exit 2, field `--summary` or `--outcome`; neither the input text nor the matched substring is printed.
+- Session propagation: `EDU_ACADEMY_SESSION`, 1 to 64 bytes of `[A-Za-z0-9._:-]`, sent as `session` on every `action apply`.
+
 ### Tests
 
-`crates/edu-academy-ontology/tests/academy_memory.rs` (using `crates/edu-academy-ontology/tests/fixtures/academy-memory-v3.schema.json` for upgrade and rollback verification):
+Test files:
+- `crates/edu-academy-ontology/tests/academy_memory.rs` (using `crates/edu-academy-ontology/tests/fixtures/academy-memory-v3.schema.json` for upgrade and rollback verification)
+- `crates/edu-academy-memory/src/pii.rs` (unit tests)
+- `crates/edu-academy-memory/tests/cli.rs` (stand-in engine tests)
+- `crates/edu-academy-memory/tests/real_engine.rs` (real engine tests on an ont-sql scratch directory, including version 3 `brief` compatibility)
 
 | Test | Requirements |
 | --- | --- |
@@ -72,6 +93,27 @@ version 4 on the host store.
 | `the_brief_counts_open_inquiries` | R8 |
 | `sql_functions_return_prefiltered_summaries` | R8 |
 | `a_restore_of_the_backup_returns_version_3` | R1, R10 |
+| `phone_matcher_matches_and_ignores_listed_cases` | R16 |
+| `phone_redactor_masks_each_match_and_keeps_surrounding_text` | R17 |
+| `stored_name_matches_two_or_more_characters_only` | R17 |
+| `inquiry_log_picks_counter_is_idempotent_and_retries_conflict` | R11 |
+| `inquiry_clock_defaults_leave_out_clock_from_hash_and_rerun` | R12 |
+| `inquiry_list_orders_bounds_and_redacts_phones` | R13 |
+| `remind_open_passes_kind_lesson_date_and_inquiry_only_when_given` | R14 |
+| `brief_stays_within_its_budgets` | R15 |
+| `brief_of_nothing_says_none` | R15 |
+| `brief_leaves_out_inquiries_on_v3_unavailable` | R15 |
+| `inquiry_text_guard_refuses_phone_and_stored_name_without_leaking` | R17 |
+| `show_inquiry_redacts_phone_forms_in_summary_and_outcome_only` | R17 |
+| `scan_counts_hits_and_exits_one_without_printing_values` | R16 |
+| `session_env_is_sent_only_when_valid` | R18 |
+| `an_inquiry_through_every_subcommand` | R11, R12, R13, R14, R17 |
+| `inquiry_refusals_carry_the_engines_code` | R12, R14 |
+| `a_taken_inquiry_key_takes_the_next_counter` | R11, R13 |
+| `brief_stays_within_6000_bytes_on_a_full_store` | R15 |
+| `brief_lists_open_inquiries` | R15 |
+| `scan_reports_phone_forms_without_their_text` | R16, R17 |
+| `an_apply_names_the_session_of_the_environment` | R18 |
 
 ## Rollback
 
@@ -85,8 +127,8 @@ Before installing `academy_memory` version 4 on the host store (when no lesson d
 
 ## Not included
 
-- CLI verbs in `edu-academy-memory` (covered by unit `lo-inquiry-cli`).
 - Lesson-day or counseling skill instructions (covered by unit `lo-inquiry-skills`).
-- Content inspection of `summary` or `outcome` inside the engine (guarded by the caller).
-- Host installation of version 4 (performed by the Lead after merge).
+- Machine detection of postal addresses or quoted message bodies (teacher wording rule).
+- Content inspection of `summary` or `outcome` inside the engine (guarded by `edu-academy-memory`).
+- Host installation of version 4 or the CLI binary (performed by the Lead after merge).
 - Any change to `academy` or `academy_read`, lesson-day state objects, school results, parent sends, `broker_observed`, or marking/retention members.
