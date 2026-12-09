@@ -125,9 +125,11 @@ export interface DayRecordHistoryFieldValue {field: DayRecordHistoryField; prese
 export interface DayRecordHistoryRow {
   studentKey: string | null; studentName?: string | null; courseKey: string | null; recordKey: string; membershipKey: string;
   fields: DayRecordHistoryFieldValue[];
-  /** The StudyReport key of the row's `onDailyReport(report_seq, stu_pri_no, record_seq, cm_seq)` control: `null` while the
-   * report is not created yet (`report_seq` 0); absent when the row has no report control. It is not a send receipt. */
+  /** The StudyReport key of the row's `onDailyReport(report_seq, stu_pri_no, record_seq, cm_seq)` control (not a send receipt):
+   * set when `reportState` is 'created'; `null` while the report is not created (`report_seq` 0) or the control disagrees
+   * with the row ('drift'); absent, with `reportState`, when the row has no report control. */
   reportSeq?: string | null;
+  reportState?: 'created' | 'not_created' | 'drift';
 }
 export interface DayRecordHistoryPage {
   teacherKey: string | null; date: string | null; rows: DayRecordHistoryRow[]; forbiddenMarker: boolean;
@@ -181,25 +183,19 @@ export function parseDayRecordHistoryPage(html: string, parse: (html: string, mi
   };
   const controls = [...doc.querySelectorAll('[onchange],[onfocusout],[onclick]')];
   if (controls.length > MAX_HISTORY_CONTROLS) throw new DayRecordHistoryDrift('source_rejected');
-  // onDailyReport(report_seq, stu_pri_no, record_seq, cm_seq): the row's StudyReport key, checked against the row's student below.
-  const reportStudent = new Map<DayRecordHistoryRow, string>();
+  // onDailyReport(report_seq, stu_pri_no, record_seq, cm_seq): the row's StudyReport key. It is optional data: a control that does
+  // not parse is ignored and one that disagrees with its row marks only that row's report 'drift', never the whole page.
+  const reportCalls: Array<{report: string; student: string; record: string; membership: string}> = [];
   for (const el of controls) {
     for (const attribute of ['onchange', 'onfocusout', 'onclick']) {
       const source = el.getAttribute(attribute);
       if (!source) continue;
       for (const call of source.matchAll(REPORT_CALL)) {
         const args = call[1]!.split(',').map(a => a.trim().replace(/^['"]|['"]$/g, ''));
-        if (args.length !== 4) throw new DayRecordHistoryDrift('source_drift');
+        if (args.length !== 4) continue;
         const [report, student, record, membership] = args as [string, string, string, string];
-        if ((report !== '0' && !KEY_RE.test(report)) || !KEY_RE.test(student) || !KEY_RE.test(record) || !KEY_RE.test(membership)) {
-          throw new DayRecordHistoryDrift('source_drift');
-        }
-        const row = rowFor(record, membership);
-        const seq = report === '0' ? null : report;
-        if (row.reportSeq !== undefined && row.reportSeq !== seq) throw new DayRecordHistoryDrift('source_drift');
-        if (reportStudent.has(row) && reportStudent.get(row) !== student) throw new DayRecordHistoryDrift('source_drift');
-        row.reportSeq = seq;
-        reportStudent.set(row, student);
+        if ((report !== '0' && !KEY_RE.test(report)) || !KEY_RE.test(student) || !KEY_RE.test(record) || !KEY_RE.test(membership)) continue;
+        reportCalls.push({report, student, record, membership});
       }
       for (const call of source.matchAll(HISTORY_CALL)) {
         const handler = call[1]!, field = HISTORY_HANDLER_FIELD[handler]!;
@@ -266,9 +262,19 @@ export function parseDayRecordHistoryPage(html: string, parse: (html: string, mi
       }
     }
   }
-  // A report control must sit on a row whose own handlers name the same student; a report-only row is drift.
-  for (const [row, student] of reportStudent) {
-    if (row.studentKey !== student) throw new DayRecordHistoryDrift('source_drift');
+  // A report control binds to the row of its (record_seq, cm_seq) only when that row's own handlers name the same student;
+  // a report-only key (no row) is ignored.
+  for (const call of reportCalls) {
+    const row = rows.get(call.record + ':' + call.membership);
+    if (!row) continue;
+    const seq = call.report === '0' ? null : call.report;
+    if (row.studentKey !== call.student || (row.reportState !== undefined && (row.reportState === 'drift' || row.reportSeq !== seq))) {
+      row.reportState = 'drift';
+      row.reportSeq = null;
+      continue;
+    }
+    row.reportSeq = seq;
+    row.reportState = seq === null ? 'not_created' : 'created';
   }
   const text = doc.body?.textContent ?? '';
   return {

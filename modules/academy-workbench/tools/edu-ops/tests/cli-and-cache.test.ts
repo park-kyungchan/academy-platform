@@ -1221,11 +1221,12 @@ describe('alimtalk plan --student resolves report_seq from the DailyRecord row',
     const dr = await runCli(['dailyrecord', 'get', '77001', '--date', date, '--store-dir', storeDir], overrides);
     expect(dr.exitCode).toBe(EXIT_OK);
     expect(JSON.parse(dr.stdout).data.records[0].reportSeq).toBe('6601');
+    expect(JSON.parse(dr.stdout).data.records[0].reportState).toBe('created');
 
     const plan = await runCli(['alimtalk', 'plan', '--date', date, '--student', '77001', '--store-dir', storeDir], overrides);
     expect(plan.exitCode).toBe(EXIT_OK);
     const json = JSON.parse(plan.stdout);
-    expect(json.data.targetSource).toEqual({ from: 'dailyrecord get', studentKey: '77001', recordKey: '5501', reportSeq: '6601' });
+    expect(json.data.targetSource).toEqual({ from: 'dailyrecord get', studentKey: '77001', recordKeys: ['5501'], reportSeq: '6601' });
     expect(json.data.plan.targetReportSeqList).toEqual(['6601']);
     expect(json.data.plan.targetSummary[0].studentKey).toBe('77001');
     expect(json.data.writesAttempted).toBe(0);
@@ -1255,6 +1256,7 @@ describe('alimtalk plan --student resolves report_seq from the DailyRecord row',
     const storeDir = makeTempStore();
     const { overrides, alim } = base(storeDir, '0');
     const res = await runCli(['alimtalk', 'plan', '--date', date, '--student', '77001', '--store-dir', storeDir], overrides);
+    expect(res.exitCode).toBe(EXIT_UNAVAILABLE);
     const json = JSON.parse(res.stdout);
     expect(json.ok).toBe(false);
     expect(json.causeClass).toBe('no_data');

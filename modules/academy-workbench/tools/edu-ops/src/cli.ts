@@ -875,8 +875,8 @@ export async function runCli(
           // --student resolves the report_seq from that date's DailyRecord row (fresh read, 0 writes).
           const student = strFlag(parsed.flags, 'student');
           let targetSource: Record<string, unknown> | undefined;
+          let reportDate = strFlag(parsed.flags, 'date') ?? '';
           if (student !== undefined) {
-            const reportDate = strFlag(parsed.flags, 'date');
             if (targets.length > 0 || !reportDate) {
               refuse(
                 'invalid_input',
@@ -890,11 +890,14 @@ export async function runCli(
             const records = Array.isArray(dr.data.records) ? (dr.data.records as Record<string, unknown>[]) : [];
             const picked = selectReportTarget(records, ['alimtalk plan', 'dailyrecord get']);
             const resolved = (dr.data.student ?? {}) as Record<string, unknown>;
+            // The plan uses the date the DailyRecord read resolved ('today' and the like), never the raw flag.
+            const dates = Array.isArray(dr.data.dates) ? (dr.data.dates as string[]) : [];
+            reportDate = dates[0] ?? reportDate;
             targets.push(picked.reportSeq);
             targetSource = {
               from: 'dailyrecord get',
-              studentKey: resolved.studentKey ?? null,
-              recordKey: picked.recordKey,
+              studentKey: typeof resolved.studentKey === 'string' ? resolved.studentKey : null,
+              recordKeys: picked.recordKeys,
               reportSeq: picked.reportSeq,
             };
           }
@@ -903,7 +906,7 @@ export async function runCli(
             ...(Array.isArray(parsed.flags['all-seqs']) ? (parsed.flags['all-seqs'] as string[]) : []),
           ];
           const data = await runAlimtalkPlan(buildAlimtalkRuntime(parsed.flags), {
-            reportDate: strFlag(parsed.flags, 'date') ?? '',
+            reportDate,
             targetReportSeqs: targets,
             allReportSeqs: allSeqs.length > 0 ? allSeqs : undefined,
             reserveDateTime: strFlag(parsed.flags, 'reserve'),
@@ -911,6 +914,16 @@ export async function runCli(
             reportInputPath: strFlag(parsed.flags, 'report-input'),
             outPath: strFlag(parsed.flags, 'out'),
           });
+          // The send page must name the same student the DailyRecord row did, or the row match was wrong.
+          const pageStudent = data.plan.targetSummary[0]?.studentKey ?? null;
+          if (targetSource && targetSource.studentKey !== null && pageStudent !== null && pageStudent !== targetSource.studentKey) {
+            refuse(
+              'parser_drift',
+              'report_target_student_mismatch',
+              ['alimtalk plan', 'send_studyreport_alimtalk.jsp'],
+              'The send page lists a different student for this report_seq; do not send, check the report in the LMS.',
+            );
+          }
           return finish('alimtalk plan', {
             ...(data as unknown as Record<string, unknown>),
             ...(targetSource ? { targetSource } : {}),

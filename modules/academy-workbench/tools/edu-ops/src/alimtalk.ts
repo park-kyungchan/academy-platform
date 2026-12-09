@@ -258,13 +258,13 @@ async function withAlimtalkTransport<T>(
 }
 
 /**
- * Picks the StudyReport target of one student's DailyRecord rows on one date (`readDailyRecord` records):
- * exactly one observed row with a created report (`reportSeq` not null), else a refusal that says why.
+ * Picks the StudyReport target of one student's DailyRecord rows on one date (`readDailyRecord` records): every observed row
+ * must carry the same created report (rows of one student and date may share it), else a refusal that says why.
  */
 export function selectReportTarget(
   records: readonly Record<string, unknown>[],
   checked: readonly string[],
-): { reportSeq: string; recordKey: string | null } {
+): { reportSeq: string; recordKeys: string[] } {
   const observed = records.filter((r) => r.recordStatus === 'observed');
   if (observed.length === 0) {
     const reason = typeof records[0]?.reasonCode === 'string' ? (records[0].reasonCode as string) : 'no_record_on_date';
@@ -275,18 +275,29 @@ export function selectReportTarget(
       'The student has no DailyRecord row on this date for this teacher; check the date and student.',
     );
   }
+  const recordKeys = observed.map((r) => String(r.recordKey ?? ''));
+  if (observed.some((r) => r.reportState === 'drift')) {
+    refuse(
+      'parser_drift',
+      'report_target_drift',
+      checked,
+      'A StudyReport control on the DayRecord page does not match its row; open the report from the LMS DayRecord page.',
+    );
+  }
+  const seqs = [...new Set(observed.map((r) => (r.reportState === 'created' && typeof r.reportSeq === 'string' ? r.reportSeq : null)))];
+  if (seqs.length === 1 && seqs[0] !== null && /^[1-9][0-9]{0,15}$/.test(seqs[0])) {
+    return { reportSeq: seqs[0], recordKeys };
+  }
   if (observed.length > 1) {
     const keys = observed.map((r) => `recordKey ${String(r.recordKey)} reportSeq ${String(r.reportSeq ?? 'none')}`);
     refuse(
       'invalid_input',
       'report_target_ambiguous',
       checked,
-      `The student has ${observed.length} DailyRecord rows on this date (${keys.join('; ')}); pass --target <reportSeq> for one of them.`,
+      `The student has ${observed.length} DailyRecord rows on this date with different reports (${keys.join('; ')}); pass --target <reportSeq> for one of them.`,
     );
   }
-  const row = observed[0]!;
-  const reportSeq = typeof row.reportSeq === 'string' && /^[1-9][0-9]{0,15}$/.test(row.reportSeq) ? row.reportSeq : null;
-  if (!reportSeq) {
+  if (observed[0]!.reportState === 'not_created') {
     refuse(
       'no_data',
       'study_report_not_created',
@@ -294,7 +305,12 @@ export function selectReportTarget(
       'The StudyReport of this DailyRecord is not created yet (report_seq 0); create it in the LMS StudyReport window first, then plan again.',
     );
   }
-  return { reportSeq, recordKey: typeof row.recordKey === 'string' ? row.recordKey : null };
+  refuse(
+    'parser_drift',
+    'report_control_missing',
+    checked,
+    'The DailyRecord row has no StudyReport control on the DayRecord page; check the row in the LMS.',
+  );
 }
 
 export interface AlimtalkPlanCommandInput {
