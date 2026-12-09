@@ -49,7 +49,7 @@ install -d -o 10000 -g 10000 -m 0700 "$store" "$store/files"
 # Keep the active release and the two newest others; drop leftovers of failed runs.
 active=$(readlink "$base/current")
 rm -rf "$base"/releases/.*.partial
-ls -1t "$base/releases" | grep -vx "$(basename "$active")" | tail -n +3 | while read -r old; do
+{ ls -1t "$base/releases" | grep -vx "$(basename "$active")" || true; } | tail -n +3 | while read -r old; do
   rm -rf "${base:?}/releases/$old"
 done
 printf '{"installed":"%s","sha256":"%s","storeDir":"%s"}\n' "$base/releases/$rev/edu-ops.mjs" \
