@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Installs the edu-ops uid 10000 worker bundle (spec R2): a single root-owned 0644 file that the
+# owner uid can read, under /opt/edu-ops/releases/<commit>, with /opt/edu-ops/current pointing at it,
+# and the worker's own cache directory owned by uid 10000. Refuses a dirty tree so installed = commit.
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "install_worker_requires_root" >&2; exit 2; }
+tool=$(cd -P "$(dirname "$0")/.." && pwd)
+repo=$(git -C "$tool" rev-parse --show-toplevel)
+if [ -n "$(git -C "$repo" status --porcelain -- modules/academy-workbench/tools/edu-ops apps/academy)" ]; then
+  echo "install_worker_dirty_tree" >&2; exit 2
+fi
+# installed = merged: only origin/main installs, unless a staging run says so explicitly.
+if [ "${EDU_OPS_WORKER_ALLOW_UNMERGED:-0}" != 1 ]; then
+  git -C "$repo" fetch -q origin main
+  [ "$(git -C "$repo" rev-parse HEAD)" = "$(git -C "$repo" rev-parse origin/main)" ] || {
+    echo "install_worker_not_merged: HEAD is not origin/main (EDU_OPS_WORKER_ALLOW_UNMERGED=1 for a staging run)" >&2; exit 2; }
+fi
+rev=$(git -C "$repo" rev-parse --short=12 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)
+base=${EDU_OPS_WORKER_BASE:-/opt/edu-ops}
+store=${EDU_OPS_WORKER_STORE_DIR:-/var/lib/academy-read/edu-ops}
+bun=${EDU_OPS_BUN_BIN:-/usr/local/bin/bun}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# Packages stay external: bundled jsdom reads its own assets relative to the build-time source path,
+# which uid 10000 cannot read. The runtime packages come from the Academy app's own lockfile tree.
+"$bun" build "$tool/src/cli.ts" --target=bun --packages=external --outfile "$work/edu-ops.mjs" >/dev/null
+deps="$repo/apps/academy/dc-gang-a/node_modules"
+[ -d "$deps/jsdom" ] || { echo "install_worker_deps_missing: run bun install --frozen-lockfile in apps/academy/dc-gang-a" >&2; exit 2; }
+mkdir "$work/node_modules"
+for entry in "$deps"/* "$deps"/@*; do
+  name=$(basename "$entry")
+  case "$name" in playwright|playwright-core|typescript|bun-types|@types|@typescript|.bin|'@*') continue ;; esac
+  cp -a "$entry" "$work/node_modules/"
+done
+# A fresh release directory every time: the active release is never modified in place, and
+# current flips only after the new release is complete.
+install -d -o root -g root -m 0755 "$base" "$base/releases"
+partial="$base/releases/.$rev.partial"
+rm -rf "$partial"
+install -d -o root -g root -m 0755 "$partial"
+install -o root -g root -m 0644 "$work/edu-ops.mjs" "$partial/edu-ops.mjs"
+cp -a "$work/node_modules" "$partial/node_modules"
+chown -R root:root "$partial/node_modules"
+chmod -R u+rwX,go+rX,go-w "$partial/node_modules"
+mv -T "$partial" "$base/releases/$rev"
+ln -sfn "releases/$rev" "$base/current.next"
+mv -Tf "$base/current.next" "$base/current"
+install -d -o 10000 -g 10000 -m 0700 "$store" "$store/files"
+# Keep the active release and the two newest others; drop leftovers of failed runs.
+active=$(readlink "$base/current")
+rm -rf "$base"/releases/.*.partial
+{ ls -1t "$base/releases" | grep -vx "$(basename "$active")" || true; } | tail -n +3 | while read -r old; do
+  rm -rf "${base:?}/releases/$old"
+done
+printf '{"installed":"%s","sha256":"%s","storeDir":"%s"}\n' "$base/releases/$rev/edu-ops.mjs" \
+  "$(sha256sum "$base/releases/$rev/edu-ops.mjs" | cut -d' ' -f1)" "$store"

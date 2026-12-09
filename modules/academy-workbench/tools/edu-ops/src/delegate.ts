@@ -1,0 +1,245 @@
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import {
+  OWNER_UID,
+  runIsolatedWorker,
+  type SpawnSyncLike,
+  type WorkerSecretEnv,
+} from './runner.ts';
+import { EXIT_REFUSED, EXIT_UNAVAILABLE, EduOpsError } from './types.ts';
+
+/**
+ * R2 wiring: a root caller never talks to the LMS itself. It reads the owner credential pair
+ * from root-only files, takes the canonical account lock and re-runs the same command as
+ * uid 10000 from an installed, root-owned bundle, so the worker shares the owner session cache
+ * of the Academy server (same uid) and every login stays inside the account lock.
+ */
+export const OWNER_SECRET_ENV_PATH = '/root/.local/share/academy-owner/secret.env' as const;
+export const OWNER_IDENTITY_PATH = '/root/.local/share/academy-owner/owner-identity.json' as const;
+export const DEFAULT_WORKER_ENTRY = '/opt/edu-ops/current/edu-ops.mjs' as const;
+export const DEFAULT_WORKER_STORE_DIR = '/var/lib/academy-read/edu-ops' as const;
+export const WORKER_TMPDIR = '/opt/data/tmp' as const;
+
+/** Commands root runs itself; everything else runs in the worker. */
+const ROOT_LOCAL_COMMANDS: ReadonlySet<string> = new Set(['help', 'pdf']);
+/** Non-secret principal overrides forwarded to the worker when the caller sets them. */
+const FORWARDED_ENV = ['EDU_OPS_TEACHER_KEY', 'EDU_OPS_COLLEGE_KEY', 'EDU_OPS_TEACHER_LABEL'] as const;
+
+/**
+ * Delegate by default: as root every command runs in the worker except help/version and `pdf`
+ * (its own credential-free uid 10000 path, R9). Unknown commands and aliases (`item`) are
+ * delegated too, so no alias can reach the LMS as root.
+ */
+export function shouldDelegateToWorker(argv: readonly string[], euid: number | null): boolean {
+  if (euid !== 0 || argv.length === 0) return false;
+  if (argv.some((a) => a === '--help' || a === '-h' || a === '--version' || a === '-V')) return false;
+  const cmd = argv[0]!;
+  return !ROOT_LOCAL_COMMANDS.has(cmd);
+}
+
+/** Flags whose value is a file path the worker (uid 10000, cwd = release dir) reads or writes. */
+const PATH_FLAGS: ReadonlySet<string> = new Set([
+  'plan', 'draft', 'blueprint', 'ops', 'out', 'plan-out', 'report-input', 'output', 'store-dir', 'session-cache',
+]);
+export const WORKER_FILES_DIR = '/var/lib/academy-read/edu-ops/files' as const;
+
+/**
+ * Makes path flag values absolute against the caller's directory (the worker runs in its release
+ * directory) and refuses, before any lock or LMS call, paths under /root that uid 10000 cannot reach.
+ */
+export function prepareWorkerArgs(argv: readonly string[], callerCwd: string): string[] {
+  const out: string[] = [];
+  const fix = (value: string): string => {
+    const abs = isAbsolute(value) ? resolve(value) : resolve(callerCwd, value);
+    if (abs === '/root' || abs.startsWith('/root/')) {
+      throw new EduOpsError(
+        EXIT_REFUSED,
+        'invalid_input',
+        'worker_path_inaccessible',
+        ['worker_args'],
+        `The uid 10000 worker cannot read or write under /root; use ${WORKER_FILES_DIR} (files there must be owned by uid 10000).`,
+      );
+    }
+    return abs;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
+    if (eq > 2 && PATH_FLAGS.has(arg.slice(2, eq))) {
+      out.push(arg.slice(0, eq + 1) + fix(arg.slice(eq + 1)));
+    } else if (arg.startsWith('--') && PATH_FLAGS.has(arg.slice(2)) && i + 1 < argv.length) {
+      out.push(arg, fix(argv[i + 1]!));
+      i++;
+    } else {
+      out.push(arg);
+    }
+  }
+  return out;
+}
+
+export interface OwnerCredentialPaths {
+  secretEnvPath?: string;
+  identityPath?: string;
+  /** Owner the two files must have (root on the host); tests pass their own uid. */
+  expectedOwnerUid?: number;
+}
+
+function readOwnerFile(path: string, expectedOwnerUid: number): string {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch {
+    throw new EduOpsError(
+      EXIT_UNAVAILABLE,
+      'system_error',
+      'lms_credentials_unavailable',
+      ['owner_credential_files'],
+      'The owner credential files are missing; restore them from the Academy server install.',
+    );
+  }
+  if (!st.isFile() || st.isSymbolicLink() || st.uid !== expectedOwnerUid || (st.mode & 0o077) !== 0) {
+    throw new EduOpsError(
+      EXIT_REFUSED,
+      'permission_block',
+      'owner_credentials_unqualified',
+      ['owner_credential_files'],
+      'Owner credential files must be regular files owned by root with mode 0600.',
+    );
+  }
+  return readFileSync(path, 'utf8');
+}
+
+/** Returns the credential pair for the worker; values are never logged or returned to callers. */
+export function resolveWorkerCredentials(
+  env: Record<string, string | undefined>,
+  paths: OwnerCredentialPaths = {},
+): WorkerSecretEnv {
+  const envUser = env.DC_ACADEMY_HTTP_USERNAME?.trim();
+  const envPass = env.DC_ACADEMY_HTTP_PASSWORD;
+  if (envUser && envPass) {
+    return { DC_ACADEMY_HTTP_USERNAME: envUser, DC_ACADEMY_HTTP_PASSWORD: envPass };
+  }
+  const owner = paths.expectedOwnerUid ?? 0;
+  const secretText = readOwnerFile(paths.secretEnvPath ?? OWNER_SECRET_ENV_PATH, owner);
+  const identityText = readOwnerFile(paths.identityPath ?? OWNER_IDENTITY_PATH, owner);
+  let password: string | undefined;
+  for (const line of secretText.split('\n')) {
+    if (line.startsWith('DC_ACADEMY_HTTP_PASSWORD=')) {
+      password = line.slice('DC_ACADEMY_HTTP_PASSWORD='.length).replace(/\r$/, '');
+    }
+  }
+  let username: string | undefined;
+  try {
+    const parsed = JSON.parse(identityText) as Record<string, unknown>;
+    username = typeof parsed.sourceUsername === 'string' ? parsed.sourceUsername.trim() : undefined;
+  } catch {
+    username = undefined;
+  }
+  if (!password || !username) {
+    throw new EduOpsError(
+      EXIT_UNAVAILABLE,
+      'system_error',
+      'lms_credentials_unavailable',
+      ['owner_credential_files'],
+      'The owner credential files lack the username or password entry.',
+    );
+  }
+  return { DC_ACADEMY_HTTP_USERNAME: username, DC_ACADEMY_HTTP_PASSWORD: password };
+}
+
+function assertTrustedDir(dir: string, expectedOwnerUid: number): void {
+  const st = lstatSync(dir);
+  if (!st.isDirectory() || st.uid !== expectedOwnerUid || (st.mode & 0o022) !== 0) {
+    throw new EduOpsError(
+      EXIT_REFUSED,
+      'permission_block',
+      'worker_entry_unqualified',
+      ['worker_entry'],
+      'Every directory holding the worker bundle or its node_modules must be root-owned and not group/other-writable.',
+    );
+  }
+}
+
+/**
+ * The worker bundle must be a root-owned regular file nobody else can write and uid 10000 can read;
+ * every ancestor directory and the release's node_modules directory must be root-owned and not
+ * group/other-writable, so nothing below root can swap the code that receives the credentials.
+ */
+export function qualifyWorkerEntry(path: string, expectedOwnerUid = 0, trustedRoot = '/'): string {
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch {
+    throw new EduOpsError(
+      EXIT_UNAVAILABLE,
+      'system_error',
+      'worker_entry_missing',
+      ['worker_entry'],
+      'Install the worker bundle: modules/academy-workbench/tools/edu-ops/scripts/install-worker.sh (as root).',
+    );
+  }
+  const st = lstatSync(real);
+  if (!st.isFile() || st.uid !== expectedOwnerUid || (st.mode & 0o022) !== 0 || (st.mode & 0o004) === 0) {
+    throw new EduOpsError(
+      EXIT_REFUSED,
+      'permission_block',
+      'worker_entry_unqualified',
+      ['worker_entry'],
+      'The worker bundle must be root-owned, not group/other-writable, and world-readable (0644).',
+    );
+  }
+  let dir = dirname(real);
+  for (;;) {
+    assertTrustedDir(dir, expectedOwnerUid);
+    if (dir === trustedRoot || dir === '/') break;
+    dir = dirname(dir);
+  }
+  const modules = join(dirname(real), 'node_modules');
+  if (existsSync(modules)) assertTrustedDir(modules, expectedOwnerUid);
+  return real;
+}
+
+export interface DelegateOptions {
+  entryPath?: string;
+  storeDir?: string;
+  credentialPaths?: OwnerCredentialPaths;
+  entryOwnerUid?: number;
+  /** Tests only: stop the ancestor walk here (their temp dirs sit below a sticky world-writable /tmp). */
+  trustedRoot?: string;
+  callerCwd?: string;
+  spawner?: SpawnSyncLike;
+}
+
+export function delegateToIsolatedWorker(
+  argv: readonly string[],
+  env: Record<string, string | undefined>,
+  options: DelegateOptions = {},
+): { exitCode: number; stdout: string; stderr: string } {
+  const entryPath = qualifyWorkerEntry(
+    options.entryPath ?? DEFAULT_WORKER_ENTRY,
+    options.entryOwnerUid ?? 0,
+    options.trustedRoot ?? '/',
+  );
+  const workerArgs = prepareWorkerArgs(argv, options.callerCwd ?? process.cwd());
+  // Diagnostics and offline cache reads never need the LMS: they get no credential pair at all.
+  const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || argv.includes('--cache-only');
+  const secretEnv: WorkerSecretEnv = credentialFree ? {} : resolveWorkerCredentials(env, options.credentialPaths);
+  const forwarded: Record<string, string> = { TMPDIR: WORKER_TMPDIR };
+  for (const key of FORWARDED_ENV) {
+    const value = env[key]?.trim();
+    if (value) forwarded[key] = value;
+  }
+  const result = runIsolatedWorker(
+    {
+      entryPath,
+      args: workerArgs,
+      euid: 0,
+      ownerUid: OWNER_UID,
+      storeDir: options.storeDir ?? DEFAULT_WORKER_STORE_DIR,
+      extraNonSecretEnv: forwarded,
+    },
+    options.spawner,
+    secretEnv,
+  );
+  return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+}

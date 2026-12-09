@@ -69,6 +69,7 @@ import {
   inspectRuntimeHealth,
   loadPrincipalFromEnv,
 } from './runner.ts';
+import { delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
 import {
   EDU_OPS_VERSION,
   EXIT_OK,
@@ -361,12 +362,45 @@ export async function runCli(
     };
 
     try {
+      // One worker may log in more than once (stale cache, several cache misses); the env copy is scrubbed
+      // on first read, so the pair is kept in this closure for the life of the process only.
+      let memoCredential: AcademyCredential | null = null;
       const resolvePrincipalAndCredential = () => {
+        const injected =
+          overrides.credential ??
+          overrides.transport ??
+          overrides.alimtalkTransport ??
+          overrides.examSaveTransport ??
+          overrides.examAssignTransport;
+        // Only tests inject these; the real CLI (bin/edu-ops, the worker bundle) never does.
+        if (process.getuid?.() === 0 && injected === undefined) {
+          // R2 fail-closed, before any OwnerSessionCache is built: as root its uid check would unlink the
+          // shared uid 10000 session file, and a cached cookie would reach the LMS without the account lock.
+          throw new EduOpsError(
+            EXIT_REFUSED,
+            'permission_block',
+            'uid_isolation_required',
+            ['runner', 'setpriv'],
+            'This command reached the LMS as root; run it through edu-ops as root (it delegates) or as uid 10000.',
+          );
+        }
         const principal = overrides.principal ?? loadPrincipalFromEnv(env);
         const credentialProvider =
           overrides.credential ??
           (() => {
+            if (memoCredential) return memoCredential;
+            if (process.getuid?.() === 0) {
+              // R2 fail-closed: root never logs in to the LMS itself; LMS commands run in the uid 10000 worker.
+              throw new EduOpsError(
+                EXIT_REFUSED,
+                'permission_block',
+                'uid_isolation_required',
+                ['runner', 'setpriv'],
+                'This command reached the LMS as root; run it through edu-ops as root (it delegates) or as uid 10000.',
+              );
+            }
             const cred = consumeCredentialFromEnv(env);
+            if (cred) memoCredential = cred;
             if (!cred) {
               throw new EduOpsError(
                 EXIT_UNAVAILABLE,
@@ -472,6 +506,7 @@ export async function runCli(
           spoolDir: cache.spoolDir,
           lockPath: overrides.lockPath ?? CANONICAL_LOCK_PATH,
           sessionCachePath: preSessionPath,
+          env,
         });
         const watermarks = cache.sqlCacheTierHealth();
         return finish(
@@ -1227,7 +1262,17 @@ export async function runCli(
 }
 
 if (import.meta.main) {
-  const result = await runCli(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  let result: CliOutput;
+  if (shouldDelegateToWorker(argv, process.getuid?.() ?? null)) {
+    try {
+      result = delegateToIsolatedWorker(argv, process.env);
+    } catch (error) {
+      result = { exitCode: toRefusal(error).exitCode, stdout: formatCliOutput(toRefusal(error), 'json'), stderr: '' };
+    }
+  } else {
+    result = await runCli(argv);
+  }
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
   process.exit(result.exitCode);
