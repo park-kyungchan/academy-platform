@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type {
@@ -17,6 +17,10 @@ import {
   TIER2_FRESH_FOR_S,
   writeSpoolPartitionAtomic,
 } from '../src/cache.ts';
+import type {
+  DailyReportAlimtalkTransport,
+  HttpResponseLike,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/dailyReportAlimtalkProtocol.ts';
 import { runCli, type CliRuntimeOverrides } from '../src/cli.ts';
 import { computeItemCardPreviews, computeItemCardUrl } from '../src/item-bank.ts';
 import {
@@ -85,6 +89,8 @@ interface RecordedRequest {
 function createFakeLmsTransport(options?: {
   onAssessmentQuery?: (params: URLSearchParams) => Array<Record<string, unknown>>;
   colleagueDayRecordDenied?: boolean;
+  /** report_seq of the row's onDailyReport control; '0' = StudyReport not created yet. */
+  dayRecordReportSeq?: string;
 }) {
   const requests: RecordedRequest[] = [];
   const syntheticCookie = ['JSESSIONID', 'syn-session-cookie'].join('=') + '; Path=/';
@@ -437,6 +443,7 @@ function createFakeLmsTransport(options?: {
               <td><textarea onfocusout="onFoMm(0,'3001','77001','5501','3101')">Good pace</textarea></td>
               <td><button onclick="setDailyTest('5501','3101',1)">상</button></td>
               <td><table><tr><td><a onclick="openHomeWorkRate('5500','3101',1)">90%</a></td></tr></table></td>
+              <td><img src="/image/cct/sr-sr-full.png" onclick="javascript:onDailyReport(${options?.dayRecordReportSeq ?? '6601'},77001,5501,3101);" /></td>
             </tr>
           </table>
         </body></html>`,
@@ -1136,5 +1143,160 @@ describe('edu-ops Wave 1 CLI & 3-Tier academy_read@3 Cache', () => {
     expect(() => guardReadOnlyRequest('https://drive.google.com/file/d/12345', { method: 'GET' })).toThrow(
       'drive_read_forbidden',
     );
+  });
+});
+
+// ---- alimtalk plan --student: report_seq from the DailyRecord row (2026-12-09 fix) ----------------
+// Page shape follows the live send_studyreport_alimtalk.jsp (unquoted numeric keys, single-quoted date,
+// numeric student_key/report_seq, a commented-out sample block); every value here is synthetic.
+function makeLiveShapedAlimtalkPage(reportDate: string, sentAlimKey: number, studentKey: number | null = 77001): string {
+  const entry = {
+    student_name: 'Student Alpha',
+    ...(studentKey === null ? {} : { student_key: studentKey }),
+    sent_is_reserve: 0,
+    sent_alim_key: sentAlimKey,
+    report_seq: 6601,
+    parent_phone: '000-0000-0000',
+    sent_datetime: sentAlimKey > 0 ? reportDate + ' 17:33:26' : '',
+  };
+  return `<!DOCTYPE html><html><head><title>STUDY REPORT</title></head><body><script>
+    var allList = ${JSON.stringify([entry])};
+    /*
+    var allList = [
+      {student_key:1, student_name:'sample', report_seq:1, sent_alim_key:0},
+    ];
+    */
+    var targetList = [6601];
+    var currentReportSeq = null;
+    var reportWindow = null;
+    var reportDate = '${reportDate}';
+    var schoolKey = 88001;
+    var sendUserKey = 99001;
+  </script></body></html>`;
+}
+
+function makePlanAlimtalkTransport(reportDate: string, sentAlimKey: number, studentKey: number | null = 77001) {
+  const paths: string[] = [];
+  const transport: DailyReportAlimtalkTransport = {
+    async requireFreshAuth() {},
+    async get(path: string): Promise<HttpResponseLike> {
+      paths.push(path);
+      if (path.startsWith('/alimtalk/send_studyreport_alimtalk.jsp')) {
+        return { status: 200, body: makeLiveShapedAlimtalkPage(reportDate, sentAlimKey, studentKey) };
+      }
+      if (path.includes('p_process=AlimtalkList')) {
+        return { status: 200, body: '<html><body><table><tr><th>No</th></tr></table></body></html>' };
+      }
+      return { status: 404, body: 'not found' };
+    },
+    async postForm(): Promise<HttpResponseLike> {
+      throw new Error('plan must not post');
+    },
+    async postJson(): Promise<HttpResponseLike> {
+      throw new Error('plan must not post');
+    },
+  };
+  return { transport, paths };
+}
+
+describe('alimtalk plan --student resolves report_seq from the DailyRecord row', () => {
+  const date = '2026-10-14';
+  const base = (storeDir: string, reportSeq?: string, sentAlimKey = 0, pageStudentKey: number | null = 77001) => {
+    const { transport } = createFakeLmsTransport({ dayRecordReportSeq: reportSeq });
+    const alim = makePlanAlimtalkTransport(date, sentAlimKey, pageStudentKey);
+    const overrides: CliRuntimeOverrides = {
+      storeDir,
+      principal: PRINCIPAL,
+      credential: syntheticCredential,
+      transport,
+      alimtalkTransport: alim.transport,
+      now: () => Date.parse('2026-10-15T01:00:00Z'),
+    };
+    return { overrides, alim };
+  };
+
+  test('dailyrecord get exposes reportSeq and plan --student targets it', async () => {
+    const storeDir = makeTempStore();
+    const { overrides, alim } = base(storeDir);
+    const dr = await runCli(['dailyrecord', 'get', '77001', '--date', date, '--store-dir', storeDir], overrides);
+    expect(dr.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(dr.stdout).data.records[0].reportSeq).toBe('6601');
+    expect(JSON.parse(dr.stdout).data.records[0].reportState).toBe('created');
+
+    const plan = await runCli(['alimtalk', 'plan', '--date', date, '--student', '77001', '--store-dir', storeDir], overrides);
+    expect(plan.exitCode).toBe(EXIT_OK);
+    const json = JSON.parse(plan.stdout);
+    expect(json.data.targetSource).toEqual({ from: 'dailyrecord get', studentKey: '77001', recordKeys: ['5501'], reportSeq: '6601' });
+    expect(json.data.plan.targetReportSeqList).toEqual(['6601']);
+    expect(json.data.plan.targetSummary[0].studentKey).toBe('77001');
+    expect(json.data.writesAttempted).toBe(0);
+    expect(alim.paths.some((p) => p.includes('target_report_seq_list=6601'))).toBe(true);
+    // The parent's phone stays out of CLI output; only the 0600 --out plan file keeps the raw target for send.
+    expect(plan.stdout).not.toContain('parent_phone');
+    const outPath = join(storeDir, 'plan.json');
+    const saved = await runCli(
+      ['alimtalk', 'plan', '--date', date, '--student', '77001', '--out', outPath, '--store-dir', storeDir],
+      overrides,
+    );
+    expect(saved.stdout).not.toContain('000-0000-0000');
+    expect(JSON.parse(readFileSync(outPath, 'utf8')).sendPayload.targetData[0].parent_phone).toBe('000-0000-0000');
+  });
+
+  test('a student or record key as --target refuses alimtalk_target_not_found (invalid_input)', async () => {
+    const storeDir = makeTempStore();
+    const { overrides } = base(storeDir);
+    const res = await runCli(['alimtalk', 'plan', '--date', date, '--target', '5501', '--store-dir', storeDir], overrides);
+    expect(res.exitCode).toBe(EXIT_REFUSED);
+    const json = JSON.parse(res.stdout);
+    expect(json.reasonCode).toBe('alimtalk_target_not_found');
+    expect(json.causeClass).toBe('invalid_input');
+  });
+
+  test('report_seq 0 refuses study_report_not_created before any Alimtalk read', async () => {
+    const storeDir = makeTempStore();
+    const { overrides, alim } = base(storeDir, '0');
+    const res = await runCli(['alimtalk', 'plan', '--date', date, '--student', '77001', '--store-dir', storeDir], overrides);
+    expect(res.exitCode).toBe(EXIT_UNAVAILABLE);
+    const json = JSON.parse(res.stdout);
+    expect(json.ok).toBe(false);
+    expect(json.causeClass).toBe('no_data');
+    expect(json.reasonCode).toBe('study_report_not_created');
+    expect(alim.paths).toHaveLength(0);
+  });
+
+  test('a send page naming another student, or none, refuses before any --out file is written', async () => {
+    for (const pageStudent of [77009, null]) {
+      const storeDir = makeTempStore();
+      const { overrides } = base(storeDir, undefined, 0, pageStudent);
+      const outPath = join(storeDir, 'plan.json');
+      const res = await runCli(
+        ['alimtalk', 'plan', '--date', date, '--student', '77001', '--out', outPath, '--store-dir', storeDir],
+        overrides,
+      );
+      expect(res.exitCode).toBe(EXIT_UNAVAILABLE);
+      expect(JSON.parse(res.stdout).reasonCode).toBe('report_target_student_mismatch');
+      expect(existsSync(outPath)).toBe(false);
+    }
+  });
+
+  test('an already sent report refuses alimtalk_already_sent', async () => {
+    const storeDir = makeTempStore();
+    const { overrides } = base(storeDir, undefined, 70001);
+    const res = await runCli(['alimtalk', 'plan', '--date', date, '--student', '77001', '--store-dir', storeDir], overrides);
+    expect(res.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(res.stdout).reasonCode).toBe('alimtalk_already_sent');
+  });
+
+  test('--student with --target, or without --date, refuses alimtalk_plan_invalid', async () => {
+    const storeDir = makeTempStore();
+    const { overrides, alim } = base(storeDir);
+    const both = await runCli(
+      ['alimtalk', 'plan', '--date', date, '--student', '77001', '--target', '6601', '--store-dir', storeDir],
+      overrides,
+    );
+    expect(JSON.parse(both.stdout).reasonCode).toBe('alimtalk_plan_invalid');
+    const noDate = await runCli(['alimtalk', 'plan', '--student', '77001', '--store-dir', storeDir], overrides);
+    expect(JSON.parse(noDate.stdout).reasonCode).toBe('alimtalk_plan_invalid');
+    expect(alim.paths).toHaveLength(0);
   });
 });

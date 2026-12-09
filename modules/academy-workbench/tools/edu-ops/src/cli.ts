@@ -20,6 +20,7 @@ import type { TextbookSchoolLevel } from '../../../../../apps/academy/dc-gang-a/
 import {
   runAlimtalkCancel,
   runAlimtalkPlan,
+  selectReportTarget,
   runAlimtalkSend,
   type AlimtalkCommandRuntime,
 } from './alimtalk.ts';
@@ -251,7 +252,7 @@ Direct-API Read Commands (strictly read-only, 0 writes; pass --teacher <teacherK
   report official --view <v>            Direct JSON ReportViewServlet read
 
 Parent StudyReport & Alimtalk Dispatch Commands (single-gate --dry-run -> --approve):
-  alimtalk plan --date <d> --target <s> [--reserve "YYYY-MM-DD HH:mm"] [--allow-resend]
+  alimtalk plan --date <d> (--student <name|key> | --target <report_seq>) [--reserve "YYYY-MM-DD HH:mm"] [--allow-resend]
                                         Dry-run plan + dedup check -> emits planSha256 (0 writes; refuses alimtalk_already_sent without --allow-resend)
   alimtalk send --plan <f> --approve <sha256> [--allow-resend]
                                         SetDailyReportData (opt.) + sendMultiStudyReport (immediate/scheduled/batch; 0 auto-retries)
@@ -862,7 +863,7 @@ export async function runCli(
         if (sub === 'plan') {
           const parsed = parseFlagsStrict(subRest, {
             booleans: new Set(['dry-run', 'allow-resend']),
-            values: new Set(['date', 'target', 'targets', 'all-seq', 'all-seqs', 'reserve', 'report-input', 'out']),
+            values: new Set(['date', 'student', 'target', 'targets', 'all-seq', 'all-seqs', 'reserve', 'report-input', 'out']),
             repeatable: new Set(['target', 'targets', 'all-seq', 'all-seqs']),
           });
           format = resolveOutputFormat(parsed.flags);
@@ -871,20 +872,56 @@ export async function runCli(
             ...(Array.isArray(parsed.flags.target) ? (parsed.flags.target as string[]) : []),
             ...(Array.isArray(parsed.flags.targets) ? (parsed.flags.targets as string[]) : []),
           ];
+          // --student resolves the report_seq from that date's DailyRecord row (fresh read, 0 writes).
+          const student = strFlag(parsed.flags, 'student');
+          let targetSource: Record<string, unknown> | undefined;
+          let reportDate = strFlag(parsed.flags, 'date') ?? '';
+          if (student !== undefined) {
+            if (targets.length > 0 || !reportDate) {
+              refuse(
+                'invalid_input',
+                'alimtalk_plan_invalid',
+                ['alimtalk plan'],
+                'Pass --student <name|key> with --date YYYY-MM-DD, and no --target/--targets.',
+              );
+            }
+            const sel = parseStudentSelectorArg(student);
+            const dr = await readDailyRecord(buildRuntime(parsed.flags), { ...sel, date: reportDate, forWrite: true });
+            const records = Array.isArray(dr.data.records) ? (dr.data.records as Record<string, unknown>[]) : [];
+            const picked = selectReportTarget(records, ['alimtalk plan', 'dailyrecord get']);
+            const resolved = (dr.data.student ?? {}) as Record<string, unknown>;
+            // The plan uses the date the DailyRecord read resolved ('today' and the like), never the raw flag.
+            const dates = Array.isArray(dr.data.dates) ? (dr.data.dates as string[]) : [];
+            reportDate = dates[0] ?? reportDate;
+            targets.push(picked.reportSeq);
+            targetSource = {
+              from: 'dailyrecord get',
+              studentKey: typeof resolved.studentKey === 'string' ? resolved.studentKey : null,
+              recordKeys: picked.recordKeys,
+              reportSeq: picked.reportSeq,
+            };
+          }
           const allSeqs = [
             ...(Array.isArray(parsed.flags['all-seq']) ? (parsed.flags['all-seq'] as string[]) : []),
             ...(Array.isArray(parsed.flags['all-seqs']) ? (parsed.flags['all-seqs'] as string[]) : []),
           ];
           const data = await runAlimtalkPlan(buildAlimtalkRuntime(parsed.flags), {
-            reportDate: strFlag(parsed.flags, 'date') ?? '',
+            reportDate,
             targetReportSeqs: targets,
             allReportSeqs: allSeqs.length > 0 ? allSeqs : undefined,
             reserveDateTime: strFlag(parsed.flags, 'reserve'),
             allowResend: boolFlag(parsed.flags, 'allow-resend'),
             reportInputPath: strFlag(parsed.flags, 'report-input'),
             outPath: strFlag(parsed.flags, 'out'),
+            // An unresolved student key ('') can never match the page, so --student always gets the check.
+            ...(targetSource
+              ? { expectedStudentKey: typeof targetSource.studentKey === 'string' ? targetSource.studentKey : '' }
+              : {}),
           });
-          return finish('alimtalk plan', data as unknown as Record<string, unknown>);
+          return finish('alimtalk plan', {
+            ...(data as unknown as Record<string, unknown>),
+            ...(targetSource ? { targetSource } : {}),
+          });
         }
 
         if (sub === 'send') {

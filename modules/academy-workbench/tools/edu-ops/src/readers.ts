@@ -1605,7 +1605,8 @@ export async function readDailyRecord(
   const tier = includesToday ? 'tier2_live' : 'tier1_watermark';
   const bypassCache = rt.fresh === true || input.forWrite === true;
   const scopeKey = `${input.studentKey ?? input.studentName ?? ''}:${requestedTeacher}:${dates.join(',')}`;
-  const cacheKey = `dailyrecord:${scopeKey}`;
+  // v2: envelopes carry records[].reportSeq/reportState; older envelopes lack them and are not served.
+  const cacheKey = `dailyrecord:v2:${scopeKey}`;
 
   if (!bypassCache) {
     const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
@@ -1689,6 +1690,9 @@ export async function readDailyRecord(
           courseKey: row.courseKey,
           membershipKey: row.membershipKey,
           recordKey: row.recordKey,
+          // StudyReport key for `alimtalk plan --target`; null until the report is created (report_seq 0 on the page).
+          reportSeq: row.reportState === 'created' ? (row.reportSeq ?? null) : null,
+          reportState: row.reportState ?? 'no_control',
           fields: row.fields,
         });
 

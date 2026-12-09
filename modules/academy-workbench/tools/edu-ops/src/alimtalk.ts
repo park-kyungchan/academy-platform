@@ -53,6 +53,7 @@ const INVALID_INPUT_CODES = new Set([
   'daily_report_form_invalid',
   'alimtalk_reserve_datetime_invalid',
   'alimtalk_plan_invalid',
+  'alimtalk_target_not_found',
 ]);
 
 const PERMISSION_BLOCK_CODES = new Set([
@@ -95,6 +96,8 @@ export function mapAlimtalkRefusal(error: unknown, checked: readonly string[]): 
             ? 'Plan approval expired (>15m); generate a fresh --dry-run plan and obtain approval again.'
             : error.code === 'alimtalk_already_sent'
               ? 'Target report was already sent or scheduled; inspect alimtalk list or pass --allow-resend with explicit teacher approval.'
+              : error.code === 'alimtalk_target_not_found'
+                ? 'No StudyReport with that report_seq on this date. --target takes a report_seq (records[].reportSeq of edu-ops dailyrecord get), not a student or record key; or pass --student <name|key>.'
               : error.code === 'alimtalk_not_cancellable'
                 ? 'Only scheduled (reserved) Alimtalk dispatches can be cancelled; already-delivered messages cannot be cancelled.'
                 : `Alimtalk protocol refused with ${error.code}; inspect target state before retrying.`;
@@ -254,6 +257,63 @@ async function withAlimtalkTransport<T>(
   );
 }
 
+/**
+ * Picks the StudyReport target of one student's DailyRecord rows on one date (`readDailyRecord` records): every observed row
+ * must carry the same created report (rows of one student and date may share it), else a refusal that says why.
+ */
+export function selectReportTarget(
+  records: readonly Record<string, unknown>[],
+  checked: readonly string[],
+): { reportSeq: string; recordKeys: string[] } {
+  const observed = records.filter((r) => r.recordStatus === 'observed');
+  if (observed.length === 0) {
+    const reason = typeof records[0]?.reasonCode === 'string' ? (records[0].reasonCode as string) : 'no_record_on_date';
+    refuse(
+      reason === 'prior_teacher_scope_forbidden' ? 'permission_block' : 'no_data',
+      reason,
+      checked,
+      'The student has no DailyRecord row on this date for this teacher; check the date and student.',
+    );
+  }
+  const recordKeys = observed.map((r) => String(r.recordKey ?? ''));
+  if (observed.some((r) => r.reportState === 'drift')) {
+    refuse(
+      'parser_drift',
+      'report_target_drift',
+      checked,
+      'A StudyReport control on the DayRecord page does not match its row; open the report from the LMS DayRecord page.',
+    );
+  }
+  const seqs = [...new Set(observed.map((r) => (r.reportState === 'created' && typeof r.reportSeq === 'string' ? r.reportSeq : null)))];
+  if (seqs.length === 1 && seqs[0] !== null && /^[1-9][0-9]{0,15}$/.test(seqs[0])) {
+    return { reportSeq: seqs[0], recordKeys };
+  }
+  const states = new Set(observed.map((r) => r.reportState));
+  if (observed.length > 1 && !(states.size === 1 && (states.has('not_created') || states.has('no_control')))) {
+    const keys = observed.map((r) => `recordKey ${String(r.recordKey)} reportSeq ${String(r.reportSeq ?? 'none')}`);
+    refuse(
+      'invalid_input',
+      'report_target_ambiguous',
+      checked,
+      `The student has ${observed.length} DailyRecord rows on this date with different reports (${keys.join('; ')}); pass --target <reportSeq> for one of them.`,
+    );
+  }
+  if (states.size === 1 && states.has('not_created')) {
+    refuse(
+      'no_data',
+      'study_report_not_created',
+      checked,
+      'The StudyReport of this DailyRecord is not created yet (report_seq 0); create it in the LMS StudyReport window first, then plan again.',
+    );
+  }
+  refuse(
+    'parser_drift',
+    'report_control_missing',
+    checked,
+    'The DailyRecord row has no StudyReport control on the DayRecord page; check the row in the LMS.',
+  );
+}
+
 export interface AlimtalkPlanCommandInput {
   reportDate: string;
   targetReportSeqs: readonly string[];
@@ -262,6 +322,8 @@ export interface AlimtalkPlanCommandInput {
   allowResend?: boolean;
   reportInputPath?: string;
   outPath?: string;
+  /** Set by `--student`: the send page must name this student for the target, checked before any --out file is written. */
+  expectedStudentKey?: string;
 }
 
 export interface AlimtalkPlanCommandOutput {
@@ -320,6 +382,19 @@ export async function runAlimtalkPlan(
         now: rt.now?.(),
       }),
     );
+
+    if (input.expectedStudentKey !== undefined) {
+      // A wrong row match must never leave an approvable plan behind: refuse before the --out write.
+      const pageStudents = plan.targetSummary.map((t) => t.studentKey);
+      if (pageStudents.length !== 1 || pageStudents[0] !== input.expectedStudentKey) {
+        refuse(
+          'parser_drift',
+          'report_target_student_mismatch',
+          [...checked, 'send_studyreport_alimtalk.jsp'],
+          'The send page does not name the same student for this report_seq; do not send, check the report in the LMS.',
+        );
+      }
+    }
 
     if (input.outPath) {
       writeFileSync(input.outPath, JSON.stringify(plan, null, 2) + '\n', { mode: 0o600 });

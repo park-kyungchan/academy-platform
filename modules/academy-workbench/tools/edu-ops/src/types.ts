@@ -212,7 +212,7 @@ export function resolveDateInput(value: string | undefined, nowMs: number, fallb
 }
 
 const SENSITIVE_KEY =
-  /^(user_jumin|jsessionid|cookie|set-cookie|password|passwd|userpwd|webuserpass|token|secret|access_token|auth_token|api_key|archive_key|file_path)$/i;
+  /^(user_jumin|jsessionid|cookie|set-cookie|password|passwd|userpwd|webuserpass|token|secret|access_token|auth_token|api_key|archive_key|file_path|parent_?(?:phone|hp|mobile|tel))$/i;
 
 /** Strips credential-like and private fields recursively without mutating input. */
 export function redactSensitive<T>(value: T): T {

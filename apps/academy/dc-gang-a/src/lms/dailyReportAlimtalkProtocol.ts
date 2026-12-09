@@ -62,6 +62,7 @@ export type AlimtalkRefusalCode =
   | 'alimtalk_send_failed'
   | 'alimtalk_reserve_datetime_invalid'
   | 'alimtalk_plan_invalid'
+  | 'alimtalk_target_not_found'
   | 'user_approval_required'
   | 'approval_plan_mismatch'
   | 'approval_expired'
@@ -575,7 +576,9 @@ export function parseSendStudyReportAlimtalkPage(html: string): SendStudyReportA
       ? normalizePositiveKey(item.stu_pri_no)
       : item.student_pri_no !== undefined && item.student_pri_no !== null && item.student_pri_no !== ''
         ? normalizePositiveKey(item.student_pri_no)
-        : null;
+        : item.student_key !== undefined && item.student_key !== null && item.student_key !== ''
+          ? normalizePositiveKey(item.student_key)
+          : null;
     const studentName = typeof item.student_name === 'string' && item.student_name.trim()
       ? item.student_name.trim()
       : null;
@@ -893,7 +896,8 @@ export async function planAlimtalkDispatch(
   for (const seq of normalizedTargets) {
     const found = bySeq.get(seq);
     if (!found) {
-      throw new DailyReportAlimtalkRefusal('alimtalk_plan_invalid', {missingReportSeq: seq});
+      // The page lists only the reports of all_report_seq_list on that date; a student or record key lands here.
+      throw new DailyReportAlimtalkRefusal('alimtalk_target_not_found', {missingReportSeq: seq});
     }
     selectedTargets.push(found);
   }
