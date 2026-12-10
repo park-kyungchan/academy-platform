@@ -589,6 +589,8 @@ describe('edu-ops Wave 1 CLI & 3-Tier academy_read@3 Cache', () => {
     expect(docJson.data.isolation.lockExists).toBe(true);
     expect(docJson.data.store.sqliteExists).toBe(true);
     expect(Array.isArray(docJson.data.sqlCacheTierHealth)).toBe(true);
+    // doctor names the installed release it runs; a test run is no release.
+    expect(docJson.data.release).toMatchObject({ release: null, sourceCommit: null });
 
     // Strict fail-closed on unknown flag -> exit 2
     const badFlag = await runCli(['doctor', '--totally-unknown-flag', '--store-dir', storeDir]);

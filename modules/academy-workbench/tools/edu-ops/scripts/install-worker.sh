@@ -39,6 +39,8 @@ partial="$base/releases/.$rev.partial"
 rm -rf "$partial"
 install -d -o root -g root -m 0755 "$partial"
 install -o root -g root -m 0644 "$work/edu-ops.mjs" "$partial/edu-ops.mjs"
+printf '{"sourceCommit":"%s","builtAt":"%s"}\n' "$(git -C "$repo" rev-parse HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$work/provenance.json"
+install -o root -g root -m 0644 "$work/provenance.json" "$partial/provenance.json"
 cp -a "$work/node_modules" "$partial/node_modules"
 chown -R root:root "$partial/node_modules"
 chmod -R u+rwX,go+rX,go-w "$partial/node_modules"
@@ -52,5 +54,11 @@ rm -rf "$base"/releases/.*.partial
 { ls -1t "$base/releases" | grep -vx "$(basename "$active")" || true; } | tail -n +3 | while read -r old; do
   rm -rf "${base:?}/releases/$old"
 done
+# The root front runs the same bundle as the worker, so one install moves both halves together
+# (a checkout's git pull never changes the CLI). EDU_OPS_FRONT_BIN="" skips it (tests, staging bases).
+front=${EDU_OPS_FRONT_BIN-/usr/local/bin/edu-ops}
+if [ -n "$front" ]; then
+  "$repo/scripts/install-edu-ops.sh" "$front" "$base/current/edu-ops.mjs" >/dev/null
+fi
 printf '{"installed":"%s","sha256":"%s","storeDir":"%s"}\n' "$base/releases/$rev/edu-ops.mjs" \
   "$(sha256sum "$base/releases/$rev/edu-ops.mjs" | cut -d' ' -f1)" "$store"
