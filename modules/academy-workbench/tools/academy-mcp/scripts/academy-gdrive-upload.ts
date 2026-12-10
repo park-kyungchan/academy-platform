@@ -9,7 +9,10 @@
  * - The target folder ID of each `--kind` (`course_book`, `cism`) is NOT in the source: it is read from the host-owned JSON file
  *   `/root/.config/academy-mcp/gdrive-folders.json` (`{"book_report":"<drive folder id>","cism":"<drive folder id>"[,"student_paper_root":"<path>"]}`,
  *   a regular file, owner = this user or root, mode `0600` or stricter). Refusals: `gdrive_folders_config_missing`, `_insecure`, `_invalid`, `_override_forbidden`.
- *   `--folders-config <path>` / `ACADEMY_GDRIVE_FOLDERS_CONFIG` replace the path in tests only. `student_paper` is the path `04-학생별/<student>` and, with `--date`, `04-학생별/<student>/<YYYY-MM-DD>` (the folders are made first, `rclone mkdir`, which keeps what exists).
+ *   `--folders-config <path>` / `ACADEMY_GDRIVE_FOLDERS_CONFIG` replace the path in tests only. `student_paper` is the path `<student_paper_root>/<student>` and, with `--date`, `<student_paper_root>/<student>/<YYYY-MM-DD>`
+ *   (default root `04-학생별`), relative to the root of the remote `gdrive-academy:`, which is its `root_folder_id` when rclone.conf sets one (the folders are made first, `rclone mkdir`, which keeps what exists).
+ * - A failed rclone run answers a fixed code read from its stderr (classifyRcloneError): `drive_quota_exceeded`, `drive_rate_limited`, `drive_auth_failed`,
+ *   `drive_not_found`, else `rclone_failed`; the stderr and the paths are never put into the answer.
  * - The Drive file name is built here from the parts given, never taken from the source path.
  * - After `rclone copyto`, `rclone lsjson` of the folder must list that name once with `Size` equal to the local byte count.
  * Output: one JSON line `{status:'uploaded',driveFileId,fileName,folderId,bytes,sha256}` or `{status:'failed',reasonCode,...}` (exit 1).
@@ -126,9 +129,19 @@ export function qualifiedSource(file:string,roots:readonly string[]):{path:strin
   }finally{closeSync(fd);}
 }
 
+/** The fixed reason code of a failed rclone run, read from its stderr (rclone retries a failed operation 3 times by default, so the
+ * stderr can hold several attempts; the first rule that matches any line wins). The stderr itself (file names, paths, Drive messages)
+ * is never put into a result: only the code. Order matters: a quota refusal is also a 403, so it is tested before the rate limits. */
+export function classifyRcloneError(stderr:string):string{
+  if(/storageQuotaExceeded|quotaExceeded\b|storage quota has been exceeded/i.test(stderr))return 'drive_quota_exceeded';
+  if(/invalid_grant|invalid_client|unauthorized_client|oauth2: cannot fetch token|couldn't fetch token|failed to (?:get|refresh) token|token (?:has been )?(?:expired|revoked)|Error 401\b|\b401 Unauthorized|authError/i.test(stderr))return 'drive_auth_failed';
+  if(/userRateLimitExceeded|rateLimitExceeded|dailyLimitExceeded|sharingRateLimitExceeded|Error 429\b|\b429 Too Many Requests|too many requests/i.test(stderr))return 'drive_rate_limited';
+  if(/directory not found|object not found|file not found|notFound\b|Error 404\b|\b404 Not Found/i.test(stderr))return 'drive_not_found';
+  return 'rclone_failed';
+}
 function run(bin:string,args:readonly string[],env:NodeJS.ProcessEnv,timeoutMs:number):Promise<string>{
   return new Promise((resolve,reject)=>execFile(bin,[...args],{encoding:'utf8',timeout:timeoutMs,maxBuffer:8*1024*1024,env},
-    (error,stdout)=>error?reject(new UploadRefusal('rclone_failed')):resolve(stdout)));
+    (error,stdout,stderr)=>error?reject(new UploadRefusal(error.killed===true?'rclone_failed':classifyRcloneError(String(stderr??'')))):resolve(stdout)));
 }
 type Listing={Name?:unknown;Size?:unknown;ID?:unknown;IsDir?:unknown};
 function listing(text:string):Listing[]{
