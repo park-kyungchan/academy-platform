@@ -27,7 +27,9 @@ import {parseItemMetadata} from './itemMetadataRead';
 import {selectSourceFunction} from './sourceFunctionText';
 import {inspectAssessmentSearchMetadata,inspectStudentNameSearch,parseScoreView} from './assessmentReadProtocol';
 import {PAPER_EXAM_LIST_PATH,paperExamListForm,parsePaperExamList,paperPrintSourceForm,parsePaperPrintSource,resultPrintListForm,parseResultPrintList,type PaperExamRow,type PaperPrintCase} from './paperPrintRead';
-import {COURSE_BOOK_REPORT_PATH,isLoginOrSessionPage,readCourseBookReportEnvelope,verifyCourseBookReport,type CourseBookReport} from './courseBookReport';
+import {COURSE_BOOK_REPORT_PATH,readCourseBookReportEnvelope,verifyCourseBookReport,type CourseBookReport} from './courseBookReport';
+import {isLoginOrSessionPage,isStaleSessionText} from './lmsSessionText';
+export {isStaleSessionText} from './lmsSessionText';
 import {REPORT_VIEW_PATH,readReportViewEnvelope,reportViewForm} from './reportViewClient';
 import {validateReportViewName} from './reportViewRead';
 import {qualifyStudentPaperSearchPeriod,type StudentPaperSearchPeriod} from './studentPaperSearchPeriod';
@@ -63,16 +65,6 @@ export class AcademyHttpFailure extends Error {
 /** Stale-session / unauthenticated error whose message stays `authentication_required` for fail-closed callers. */
 export class StaleSessionError extends Error {
   constructor(readonly reason:string='authentication_required'){super('authentication_required');this.name='StaleSessionError';}
-}
-
-/** Detects login forms, session-error pages, DayRecord `/error/error.jsp` errform redirects, and inline JS login redirects (e.g. ObjectSelectServlet 162 B redirect). */
-export function isStaleSessionText(text:string):boolean{
-  if(isLoginOrSessionPage(text))return true;
-  if(/c_login\.jsp|SERVER_RET_SESSION_INVALID|SERVER_RET_SESSION_INACTIVE/i.test(text))return true;
-  if(/(?:top\.)?location(?:\.href)?\s*=\s*['"][^'"]*(?:login|session_error)/i.test(text))return true;
-  if(text.length<=512&&/<script\b/i.test(text)&&/\b(?:top\.)?location(?:\.href)?\s*=/i.test(text))return true;
-  if(text.length<=512&&/<form\b[^>]*\baction\s*=\s*['"]?\/error\/error\.jsp\b/i.test(text))return true;
-  return false;
 }
 
 /** Detects stale/unauthenticated LMS responses across HTTP 401/403, optional read-mode Tomcat HTTP 500 HttpSession.getAttribute null NPE, login redirects, 0 B HTML, text/html on JSON routes, and JS/errform redirects. */

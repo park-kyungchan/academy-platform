@@ -9,7 +9,7 @@ import {pcInputLimitFailure} from './official-report-pdf.ts';
 import {PUBLIC_PROJECTION_MAX_BYTES,STAGE1_ENVELOPE_MAX_BYTES,publicProjectionBytes,stage1EnvelopeBytes,toolResult} from './tool-result.ts';
 import {academyRoutingDescription} from './routing-context.ts';
 import {saveClinicReprint} from './clinic-reprint-cache.ts';
-import {isStaleSessionText} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient';
+import {isStaleSessionText} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsSessionText';
 import {
   GatedWriteLedger,GatedWriteRefusal,REVIEW_TOKEN_TTL_MS,changeSha256Of,openAttempts,reviewTokenOf,sha256Hex,stepsOf,verifyReviewToken,
   type AttemptRecord,type LedgerRecord,type LedgerLock,
