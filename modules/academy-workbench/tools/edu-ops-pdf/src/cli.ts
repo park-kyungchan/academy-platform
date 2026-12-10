@@ -275,6 +275,20 @@ function readJsonPayload(
   return parsed as Record<string, unknown>;
 }
 
+/**
+ * Accepts the stdout of `edu-ops report book --json` as the input of `report`: its envelope
+ * ({ok: true, command: 'report book', data: {raw}}) becomes the course_book input
+ * {reportType: 'course_book', keys: {}, blockData: data.raw}. Any other payload is returned as is.
+ */
+export function unwrapEduOpsReportEnvelope(payload: Record<string, unknown>): Record<string, unknown> {
+  if (payload.ok !== true || payload.command !== 'report book') return payload;
+  const data = payload.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new PdfRouterError('invalid_arguments');
+  const raw = (data as Record<string, unknown>).raw;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new PdfRouterError('invalid_arguments');
+  return { reportType: 'course_book', keys: {}, blockData: raw };
+}
+
 export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promise<CliResult> {
   try {
     const { command, flags } = parseArgv(argv);
@@ -310,7 +324,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
 
     if (command === 'report') {
       const target = parseTarget(strFlag(flags, 'target', 'backend'));
-      const payload = readJsonPayload(flags, deps);
+      const payload = unwrapEduOpsReportEnvelope(readJsonPayload(flags, deps));
       const reportTypeRaw =
         strFlag(flags, 'report-type') ??
         (typeof payload.reportType === 'string' ? payload.reportType : undefined);
