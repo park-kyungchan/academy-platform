@@ -95,7 +95,7 @@ start time identifies a process only within one host and one pid namespace: ever
 | --- | --- |
 | `pc_executor_not_configured` | R1 |
 | `pc_executor_arguments_invalid` | R1, at launch |
-| `pc_unreachable` | R4: a connection that fails or a step past its 30 s |
+| `pc_unreachable` | R4: a connection that fails, or a step past its own limit before the PC answered ready |
 | `pc_host_key_mismatch` | R4 |
 | `pc_executor_failed` | R6, R7: a remote program or a copy that fails, or a result of R7 |
 | `pc_executor_timeout` | R4, R6, R10 |

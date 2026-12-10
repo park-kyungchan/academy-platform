@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -891,7 +892,19 @@ describe('edu-ops Wave 1 CLI & 3-Tier academy_read@3 Cache', () => {
     expect(r2Json.cache.hit).toBe(true);
     expect(r2Json.cache.lmsCalls).toBe(0);
     // Rows cached before the o_questions fix carry a number there; a cache hit never reports it.
-    for (const row of r2Json.data.results as Array<{ correct_count: number | null }>) {
+    {
+      const db = new Database(join(storeDir, 'edu-ops-cache.sqlite'));
+      db.run('UPDATE object_assessment_result SET correct_count = 17');
+      db.close();
+    }
+    const r2b = await runCli(
+      ['assessments', '77001', '--start-date', '2026-10-01', '--end-date', '2026-10-15', '--store-dir', storeDir],
+      overrides,
+    );
+    const r2bJson = JSON.parse(r2b.stdout);
+    expect(r2bJson.cache.tier).toBe('tier1_watermark');
+    expect(r2bJson.data.results.length).toBeGreaterThan(0);
+    for (const row of r2bJson.data.results as Array<{ correct_count: number | null }>) {
       expect(row.correct_count).toBeNull();
     }
     expect(r2Json.cache.latencyMs).toBeLessThan(10);
