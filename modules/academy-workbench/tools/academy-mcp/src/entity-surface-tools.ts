@@ -21,6 +21,7 @@ import {needsReconciliation,studentExecutions} from './dailyrecord-workflow.ts';
 import {preResolvedBindingsSchema} from './book-key-resolver.ts';
 import type {OfficialReportPdfService} from './official-report-pdf.ts';
 import type {PaperPrintPdfService} from './paper-print-pdf.ts';
+import {paperPrintInputRefusal,savedClinicStudentKey} from './paper-print-input.ts';
 
 export interface EntityPorts {entity:EntityReadContext;html:HtmlReadPort}
 export interface SurfaceDeps {
@@ -177,17 +178,16 @@ export function registerEntitySurface(server:McpServer,deps:SurfaceDeps){
     paperPrintSchema,async input=>{
       try{
         const out=input.outputPath!==undefined?{outputPath:input.outputPath}:{};
-        // MJ-5: modes do not mix; neither member silently wins.
-        if(input.attemptId!==undefined&&(input.paperNo!==undefined||input.testingNo!==undefined)){
-          return invalid('paper_print_mode_conflict',['attemptId',...(input.paperNo!==undefined?['paperNo']:[]),...(input.testingNo!==undefined?['testingNo']:[])],'Give paperNo, testingNo with the student, or attemptId (clinic reprint), not more than one.').structuredContent;
-        }
-        if(input.testingNo!==undefined&&input.paperNo!==undefined)return invalid('paper_no_testing_no_conflict',['paperNo','testingNo'],'Give paperNo (print the paper) or testingNo with the student (print that attempt\'s score paper), not both.').structuredContent;
+        // MJ-5: modes do not mix; neither member silently wins (src/paper-print-input.ts, shared with the neutral bridge).
+        const refusal=paperPrintInputRefusal(input);
+        if(refusal)return invalid(refusal.reasonCode,refusal.checked,refusal.nextAction).structuredContent;
         if(input.savedClinic===true){
-          if(input.attemptId!==undefined||input.paperNo!==undefined||input.printCase!==undefined)return invalid('paper_print_mode_conflict',['savedClinic',...(input.attemptId!==undefined?['attemptId']:[]),...(input.paperNo!==undefined?['paperNo']:[]),...(input.printCase!==undefined?['printCase']:[])],'savedClinic takes testingNo (the source attempt) with the student only.').structuredContent;
-          if(input.testingNo===undefined)return invalid('required_member_missing:testingNo',['testingNo'],'savedClinic needs testingNo (the clinic\'s source attempt) with the student.').structuredContent;
-          if(!deps.ports)return unavailableData();
-          const s=await studentOf(deps.ports().entity,input);
-          return await deps.paperPrint.get({source:'clinic_saved',testingNo:input.testingNo,studentKey:s.studentKey,...out});
+          // R3a: a studentKey alone is used as given, with no roster read; a name is resolved through the roster.
+          if(!input.studentKey&&!input.studentName)return invalid('student_selector_required',['studentKey','studentName'],'Pass studentKey, studentName or both.').structuredContent;
+          if(!input.studentName&&!/^[1-9][0-9]{0,15}$/.test(input.studentKey))return invalid('student_key_invalid',['studentKey'],'studentKey is a decimal LMS key.').structuredContent;
+          if(input.studentName&&!deps.ports)return unavailableData();
+          const studentKey=await savedClinicStudentKey(input,async()=>await studentOf(deps.ports!().entity,input));
+          return await deps.paperPrint.get({source:'clinic_saved',testingNo:input.testingNo,studentKey,...out});
         }
         if(input.attemptId!==undefined){
           return await deps.paperPrint.get({source:'clinic_attempt',attemptId:input.attemptId,...out});
