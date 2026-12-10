@@ -2445,7 +2445,8 @@ export async function readPrintedReportWithClient(
   }
   const item = await client.readReportItem(input.testingNo, input.studentKey, student.studentName!);
   const reportType = VENDOR_REPORT_TYPES[item.reportType];
-  const raw = await client.readReportView(VENDOR_VIEWS[reportType], { testingNo: input.testingNo, studentKey: input.studentKey, classNo: input.classNo });
+  // The class key of the LMS item, not the caller's default: the attempt's view is read and keyed as the LMS prints it.
+  const raw = await client.readReportView(VENDOR_VIEWS[reportType], { testingNo: input.testingNo, studentKey: input.studentKey, classNo: item.classNo });
   return { item, reportType, raw };
 }
 
@@ -2467,7 +2468,7 @@ export async function readPrintedReport(
     try {
       writeFileSync(
         input.outPath,
-        JSON.stringify({ reportType: value.reportType, keys: { testingNo: input.testingNo, studentKey: input.studentKey, classNo }, blockData: value.raw }) + '\n',
+        JSON.stringify({ reportType: value.reportType, keys: { testingNo: input.testingNo, studentKey: input.studentKey, classNo: value.item.classNo }, blockData: value.raw }) + '\n',
         { mode: 0o600, flag: 'wx' },
       );
     } catch {
@@ -2478,6 +2479,7 @@ export async function readPrintedReport(
   return {
     data: {
       vendorReportType: value.item.reportType,
+      classNo: value.item.classNo,
       reportType: value.reportType,
       view: VENDOR_VIEWS[value.reportType],
       blocks: Object.keys(value.raw).filter((k) => /^block[0-9]+$/.test(k)).length,

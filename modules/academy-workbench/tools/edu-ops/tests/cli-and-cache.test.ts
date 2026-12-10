@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type {
@@ -390,7 +390,17 @@ function createFakeLmsTransport(options?: {
       }
     }
 
+    if (parsed.pathname === '/servlet/controller.common.ReportViewServlet' && pProcess === 'GaReportView') {
+      return new Response('<body>SERVER_RET = OK<BR>' + JSON.stringify({ block1: [{ '1': 'Synthetic unit summary', '2': '2031.01.01', '3': 'Student Alpha' }], block2: [{ '1': '1' }] }) + '<END_DATA></body>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
     if (parsed.pathname === '/servlet/controller.common.TestpageSelectExServlet') {
+      if (pProcess === 'getStudyResultSingleTestingSingleUser' && JSON.parse(form.get('condition') ?? '{}').report?.create === 1) {
+        // The vendor's report request: one item of keys (synthetic class key 4401).
+        return Response.json({ result: 'OK', print_list: [{ cls_no: 4401, report_type: 16, testing_no: '6101', paper_type: 'report', pri_no: '77001' }] });
+      }
       if (pProcess === 'getWrongAnswerNoteResult') {
         // The live contract: `answerNoteResult` with string-key lists answers `ok`; a `condition`
         // object or number lists answer `fail` (docs/designs/academy-mcp-v3-optimize.md P1-1).
@@ -1195,6 +1205,22 @@ describe('edu-ops Wave 1 CLI & 3-Tier academy_read@3 Cache', () => {
       }),
     ).toThrow('write_forbidden');
 
+    // The vendor's report request exactly as probed passes the guard; any bypass is refused (review 271 R1 findings 1-2).
+    const SELECT_EX = 'https://dc.gang-a.kr/servlet/controller.common.TestpageSelectExServlet';
+    const vendorCondition = (over: Record<string, unknown> = {}) =>
+      JSON.stringify({ testing_no: 6101, pri_no: 77001, student_name: 'Student Alpha', score: { create: 0 }, incorrect: { create: 0 }, similar: { create: 0 }, advance: { create: 0 }, report: { create: 1 }, ...over });
+    expect(() =>
+      guardReadOnlyRequest(SELECT_EX, { method: 'POST', body: new URLSearchParams({ p_process: 'getStudyResultSingleTestingSingleUser', condition: vendorCondition() }).toString() }),
+    ).not.toThrow();
+    for (const body of [
+      new URLSearchParams({ p_process: 'getStudyResultSingleTestingSingleUser', condition: vendorCondition({ similar: { create: 1 } }) }),
+      new URLSearchParams({ p_process: 'getStudyResultMultiTestingMultiUser', condition: vendorCondition() }),
+      new URLSearchParams({ p_process: 'getStudyResultSingleTestingSingleUser', condition: vendorCondition({ score: { create: 1 } }) }),
+      new URLSearchParams([['p_process', 'getStudyResultSingleTestingSingleUser'], ['condition', vendorCondition()], ['condition', vendorCondition({ similar: { create: 1 } })]]),
+    ]) {
+      expect(() => guardReadOnlyRequest(SELECT_EX, { method: 'POST', body: body.toString() })).toThrow('write_forbidden');
+    }
+
     // Google Drive URLs are forbidden on operational read paths (R11)
     expect(() => assertNoDriveOperationalRead('https://www.googleapis.com/drive/v3/files')).toThrow(
       'drive_read_forbidden',
@@ -1371,5 +1397,32 @@ describe('alimtalk plan --student resolves report_seq from the DailyRecord row',
     const noDate = await runCli(['alimtalk', 'plan', '--student', '77001', '--store-dir', storeDir], overrides);
     expect(JSON.parse(noDate.stdout).reasonCode).toBe('alimtalk_plan_invalid');
     expect(alim.paths).toHaveLength(0);
+  });
+});
+
+describe('edu-ops report formative through the read guard (review 271 R1 finding 2)', () => {
+  test('report formative sends the vendor report request as a read and writes the printed type input with the LMS class key', async () => {
+    const storeDir = makeTempStore();
+    const { transport, requests } = createFakeLmsTransport();
+    const out = join(storeDir, 'printed-input.json');
+    const res = await runCli(['report', 'formative', '77001', '--testing-no', '6101', '--out', out], {
+      storeDir,
+      principal: PRINCIPAL,
+      credential: syntheticCredential,
+      transport,
+    });
+    expect(res.exitCode).toBe(0);
+    const data = JSON.parse(res.stdout).data;
+    expect(data).toMatchObject({ vendorReportType: 16, reportType: 'ganga', view: 'GaReportView', classNo: '4401' });
+    expect(statSync(out).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(out, 'utf8'))).toMatchObject({ reportType: 'ganga', keys: { testingNo: '6101', studentKey: '77001', classNo: '4401' } });
+    const item = requests.find((r) => r.path.endsWith('TestpageSelectExServlet'));
+    expect(JSON.parse(new URLSearchParams(item!.body).get('condition')!)).toEqual({
+      testing_no: 6101, pri_no: 77001, student_name: 'Student Alpha', score: { create: 0 }, incorrect: { create: 0 }, similar: { create: 0 }, advance: { create: 0 }, report: { create: 1 },
+    });
+    expect(new URLSearchParams(requests.find((r) => r.path.endsWith('ReportViewServlet'))!.body).get('p_cls_no')).toBe('4401');
+    // An existing --out is refused (never overwritten).
+    const again = await runCli(['report', 'formative', '77001', '--testing-no', '6101', '--out', out], { storeDir, principal: PRINCIPAL, credential: syntheticCredential, transport });
+    expect(JSON.parse(again.stdout).reasonCode).toBe('output_exists_or_unwritable');
   });
 });

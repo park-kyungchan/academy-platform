@@ -288,11 +288,12 @@ export class OfficialReportPdfService {
       if(readItem){
         const item=await readItem({studentKey:keys.studentKey!,...(student?.displayName?{displayName:student.displayName}:{}),testingNo:params.testingNo!});
         vendorReportType=item.reportType;renderType=VENDOR_REPORT_TYPES[item.reportType];
-        if(renderType!=='formative'){
+        // The view of the printed type, read and keyed with the class key the LMS item names (not the caller's classNo).
+        if(renderType!=='formative'||item.classNo!==keys.classNo){
           const answer=await this.backend.readStudentReportView!({view:testingViews[renderType as TestingReportType],studentKey:keys.studentKey!,
-            testingNo:params.testingNo!,classNo:params.classNo!,...(params.limitDate!==undefined?{limitDate:params.limitDate}:{})});
+            testingNo:params.testingNo!,classNo:item.classNo,...(params.limitDate!==undefined?{limitDate:params.limitDate}:{})});
           if(answer.student.studentId!==keys.studentKey)throw Error('official_report_scope_conflict');
-          raw=answer.raw;
+          raw=answer.raw;keys={...keys,classNo:item.classNo};
         }
       }
       const printedAs=vendorReportType!==undefined?{printedAs:renderType,vendorReportType}:{};

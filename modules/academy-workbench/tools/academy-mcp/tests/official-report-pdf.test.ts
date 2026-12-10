@@ -345,6 +345,30 @@ describe('academy_official_report_get formative prints as the LMS report request
     expect(await h.service.get({reportType:'formative',studentKey:KEY,params:{testingNo:TESTING,classNo:'0'}})).toMatchObject({status:'observed'});
     expect(h.calls.items).toEqual([]);
   });
+  test('report_item_failures_keep_their_codes_and_the_lms_class_key_is_used',async()=>{
+    // Finding 3: the report-item codes are answered as such, not collapsed.
+    for(const code of ['report_item_unverified','report_item_type_unqualified','report_item_student_name_unresolved']){
+      const backend:CourseBookReportBackend={async readCourseBookReportByName(){throw Error('not_called');},
+        async readStudentReportView(){return {student:{studentId:KEY,displayName:STUDENT},raw:{block1:[{'1':'Invented'}]}};},
+        async readReportItem(){throw Error(code);}};
+      const pc=fakeExecutor();
+      const answer=await new OfficialReportPdfService(backend,pc.executor,resolve(base,'item-'+code,'official-reports'),now)
+        .get({reportType:'formative',studentKey:KEY,params:{testingNo:TESTING,classNo:'0'},renderPdf:true}) as any;
+      expect(answer).toMatchObject({status:'unavailable',reasonCode:code,failure:{code}});
+      expect(pc.calls).toEqual([]);
+    }
+    // Finding 4: the view is read and keyed with the cls_no of the LMS item.
+    const views:{view:string;classNo:string}[]=[];
+    const backend:CourseBookReportBackend={async readCourseBookReportByName(){throw Error('not_called');},
+      async readStudentReportView(input){views.push({view:input.view,classNo:input.classNo});return {student:{studentId:KEY,displayName:STUDENT},raw:gaRaw()};},
+      async readReportItem(){return {reportType:16,classNo:'4401'};}};
+    const pc=fakeExecutor();
+    await new OfficialReportPdfService(backend,pc.executor,resolve(base,'item-cls','official-reports'),now)
+      .get({reportType:'formative',studentKey:KEY,params:{testingNo:TESTING,classNo:'0'},renderPdf:true});
+    expect(views).toEqual([{view:'FaView',classNo:'0'},{view:'GaReportView',classNo:'4401'}]);
+    expect(pc.calls[0]).toMatchObject({reportType:'ganga',keys:{testingNo:TESTING,studentKey:KEY,classNo:'4401'}});
+  });
+
   test('report_item_form_and_answer_are_checked',()=>{
     const f=reportItemForm(TESTING,KEY,STUDENT);
     expect(JSON.parse(f.condition)).toEqual({testing_no:Number(TESTING),pri_no:Number(KEY),student_name:STUDENT,score:{create:0},incorrect:{create:0},similar:{create:0},advance:{create:0},report:{create:1}});
@@ -431,7 +455,7 @@ describe('academy_official_report_get report views',()=>{
     const guard=writeForbiddenTransport((url,init)=>{calls++;
       if(calls===1)return new Response(login);if(calls<=3)return new Response(principal);
       bodies.push(String(init?.body));
-      if(String(init?.body).startsWith('p_process=getStudyResultSingleTestingSingleUser'))return new Response(JSON.stringify({result:'OK',print_list:[{cls_no:0,report_type:17,testing_no:TESTING,paper_type:'report',pri_no:KEY}]}));
+      if(String(init?.body).startsWith('p_process=getStudyResultSingleTestingSingleUser'))return new Response(JSON.stringify({result:'OK',print_list:[{cls_no:Number(CLASS),report_type:17,testing_no:TESTING,paper_type:'report',pri_no:KEY}]}));
       return page!==undefined?new Response(page):envelope(raw);});
     const admission={teacherId:'90001',teacherLabel:'Fictional Teacher',date:'2040-01-04',students:[{studentId:KEY,displayName:STUDENT}],sourceBundleSha256:'b'.repeat(64)};
     const client=new AcademyHttpClient({teacherLabel:'Fictional Teacher',teacherKey:'90001',collegeKey:'88001'},guard.transport as never);
