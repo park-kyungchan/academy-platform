@@ -2374,6 +2374,15 @@ export async function readBrief(
 
 /** The PDF input of a course-book report for `edu-ops pdf report` (StudyQReport type 22): the server
  * answer verbatim as block data and no report-info keys, as academy_book_report_get renders it. */
+/** `report book --out`: the course_book PDF input, created new (`wx`, never through an existing file or symlink) with mode 0600. */
+export function writeBookReportPdfInput(outPath: string, raw: Record<string, unknown>): void {
+  try {
+    writeFileSync(outPath, JSON.stringify(bookReportPdfInput(raw)) + '\n', { mode: 0o600, flag: 'wx' });
+  } catch {
+    refuse('invalid_input', 'output_exists_or_unwritable', ['--out'], 'Pass a new --out path the worker can write.');
+  }
+}
+
 export function bookReportPdfInput(raw: Record<string, unknown>): {
   reportType: 'course_book';
   keys: Record<string, never>;
@@ -2431,11 +2440,7 @@ export async function readBookReport(
   const raw = value.report.raw;
   let pdfInputPath: string | undefined;
   if (input.outPath) {
-    try {
-      writeFileSync(input.outPath, JSON.stringify(bookReportPdfInput(raw)) + '\n', { mode: 0o600, flag: 'wx' });
-    } catch {
-      refuse('invalid_input', 'output_exists_or_unwritable', ['--out'], 'Pass a new --out path the worker can write.');
-    }
+    writeBookReportPdfInput(input.outPath, raw);
     pdfInputPath = input.outPath;
   }
   return {

@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unwrapEduOpsReportEnvelope } from '../../edu-ops-pdf/src/cli.ts';
-import { bookReportPdfInput, readBookReportWithClient } from '../src/readers.ts';
+import { bookReportPdfInput, readBookReportWithClient, writeBookReportPdfInput } from '../src/readers.ts';
 import { EduOpsError } from '../src/types.ts';
 import { verifyCourseBookReport } from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport.ts';
 
@@ -69,12 +69,31 @@ describe('edu-ops report book resolves the student name before the verified read
 });
 
 describe('report book output feeds edu-ops pdf report --report-type course_book', () => {
-  test('the --out file is the course_book PDF input', () => {
+  test('the --out file is the course_book PDF input, created new with mode 0600', () => {
     const dir = mkdtempSync(join(tmpdir(), 'edu-ops-book-'));
     try {
       const input = bookReportPdfInput(raw);
       expect(input).toEqual({ reportType: 'course_book', keys: {}, blockData: raw });
-      expect(unwrapEduOpsReportEnvelope(JSON.parse(JSON.stringify(input)))).toEqual(input);
+      const out = join(dir, 'book.json');
+      writeBookReportPdfInput(out, raw);
+      expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(input);
+      expect(statSync(out).mode & 0o777).toBe(0o600);
+      expect(unwrapEduOpsReportEnvelope(JSON.parse(readFileSync(out, 'utf8')))).toEqual(input);
+      // An existing file, or a symlink at the path, is refused and left as it was.
+      const existing = join(dir, 'existing.json');
+      writeFileSync(existing, 'kept');
+      const target = join(dir, 'target.json');
+      writeFileSync(target, 'target');
+      const link = join(dir, 'link.json');
+      symlinkSync(target, link);
+      for (const p of [existing, link, out]) {
+        let error: unknown = null;
+        try { writeBookReportPdfInput(p, raw); } catch (e) { error = e; }
+        expect(error).toBeInstanceOf(EduOpsError);
+        expect(error).toMatchObject({ reasonCode: 'output_exists_or_unwritable' });
+      }
+      expect(readFileSync(existing, 'utf8')).toBe('kept');
+      expect(readFileSync(target, 'utf8')).toBe('target');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
