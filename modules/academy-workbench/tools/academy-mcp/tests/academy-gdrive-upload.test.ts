@@ -27,6 +27,7 @@ beforeAll(()=>{
   writeFileSync(fake,`#!/bin/sh
 S=${state}
 printf '%s|%s|%s\\n' "$HOME" "$RCLONE_CONFIG" "$*" >> $S/calls.log
+if [ "$1" = copyto ] && [ -f $S/sleep ]; then cat $S/stderr >&2; sleep 5; exit 1; fi
 if [ "$1" = copyto ] && [ -f $S/stderr ]; then cat $S/stderr >&2; exit 1; fi
 case "$1" in
   mkdir) ;;
@@ -49,7 +50,7 @@ esac
   chmodSync(fake,0o755);
 });
 afterAll(()=>{rmSync(base,{recursive:true,force:true});for(const k of ENV_KEYS){if(savedEnv[k]===undefined)delete process.env[k];else process.env[k]=savedEnv[k];}});
-const reset=(mode='ok')=>{for(const f of ['calls.log','remote.json','stderr'])rmSync(join(state,f),{force:true});writeFileSync(join(state,'mode'),mode);};
+const reset=(mode='ok')=>{for(const f of ['calls.log','remote.json','stderr','sleep'])rmSync(join(state,f),{force:true});writeFileSync(join(state,'mode'),mode);};
 const calls=()=>existsSync(join(state,'calls.log'))?readFileSync(join(state,'calls.log'),'utf8').trim().split('\n'):[];
 const options=(over:Partial<UploadOptions>={}):UploadOptions=>({kind:'course_book',file:pdf,student:'Invented Student',book:'Invented Book 1-1',period:'2040.01-2040.03',version:'20400116',
   allowRoots:[root],rcloneBin:fake,foldersConfig:foldersPath,...over});
@@ -244,6 +245,9 @@ describe('academy-gdrive-upload Drive error codes (PC-R4)',()=>{
     ['googleapi: Error 403: The user\'s Drive storage quota has been exceeded., storageQuotaExceeded','drive_quota_exceeded'],
     ['googleapi: Error 403: User Rate Limit Exceeded. Rate of requests for user exceed configured project quota., userRateLimitExceeded','drive_rate_limited'],
     ['googleapi: Error 429: Too many requests, rateLimitExceeded','drive_rate_limited'],
+    // The API's per-minute query quota is a rate limit, not a full Drive.
+    ['googleapi: Error 403: Quota exceeded for quota metric \'Queries\' and limit \'Queries per minute\' of service \'drive.googleapis.com\', quotaExceeded','drive_rate_limited'],
+    ['googleapi: Error 429: Quota exceeded for quota metric \'Queries\', quotaExceeded','drive_rate_limited'],
     ['couldn\'t fetch token: invalid_grant: maybe token expired? - try refreshing with "rclone config reconnect gdrive-academy:"','drive_auth_failed'],
     ['googleapi: Error 401: Invalid Credentials, authError','drive_auth_failed'],
     ['directory not found','drive_not_found'],
@@ -262,5 +266,12 @@ describe('academy-gdrive-upload Drive error codes (PC-R4)',()=>{
       for(const leak of ['Invented file','ERROR','googleapi','Attempt',root,base,'rclone config'])expect(text).not.toContain(leak);
     }
     expect(classifyRcloneError('')).toBe('rclone_failed');
+  });
+
+  test('pc_executor_pcr4_a_killed_rclone_is_rclone_failed_whatever_its_stderr',async()=>{
+    reset();writeFileSync(join(state,'stderr'),LOG('googleapi: Error 429: Too many requests, rateLimitExceeded'));writeFileSync(join(state,'sleep'),'1');
+    const result=await uploadToDrive({...options(),timeoutMs:500});
+    expect(result).toMatchObject({status:'failed',reasonCode:'rclone_failed'});
+    expect(JSON.stringify(result)).not.toContain('googleapi');
   });
 });

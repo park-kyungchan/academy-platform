@@ -131,11 +131,12 @@ export function qualifiedSource(file:string,roots:readonly string[]):{path:strin
 
 /** The fixed reason code of a failed rclone run, read from its stderr (rclone retries a failed operation 3 times by default, so the
  * stderr can hold several attempts; the first rule that matches any line wins). The stderr itself (file names, paths, Drive messages)
- * is never put into a result: only the code. Order matters: a quota refusal is also a 403, so it is tested before the rate limits. */
+ * is never put into a result: only the code. Order matters: a storage-quota refusal is also a 403, so it is tested before the rate
+ * limits; the API's own `quotaExceeded` (a per-minute query quota, 403/429) is a rate limit, not a full Drive. */
 export function classifyRcloneError(stderr:string):string{
-  if(/storageQuotaExceeded|quotaExceeded\b|storage quota has been exceeded/i.test(stderr))return 'drive_quota_exceeded';
+  if(/storageQuotaExceeded|storage quota has been exceeded/i.test(stderr))return 'drive_quota_exceeded';
   if(/invalid_grant|invalid_client|unauthorized_client|oauth2: cannot fetch token|couldn't fetch token|failed to (?:get|refresh) token|token (?:has been )?(?:expired|revoked)|Error 401\b|\b401 Unauthorized|authError/i.test(stderr))return 'drive_auth_failed';
-  if(/userRateLimitExceeded|rateLimitExceeded|dailyLimitExceeded|sharingRateLimitExceeded|Error 429\b|\b429 Too Many Requests|too many requests/i.test(stderr))return 'drive_rate_limited';
+  if(/\bquotaExceeded\b|userRateLimitExceeded|rateLimitExceeded|dailyLimitExceeded|sharingRateLimitExceeded|Error 429\b|\b429 Too Many Requests|too many requests/i.test(stderr))return 'drive_rate_limited';
   if(/directory not found|object not found|file not found|notFound\b|Error 404\b|\b404 Not Found/i.test(stderr))return 'drive_not_found';
   return 'rclone_failed';
 }
