@@ -205,7 +205,12 @@ export function buildReportInfo(
   if (blockData === null || typeof blockData !== 'object' || Array.isArray(blockData)) {
     throw new PdfRouterError('pc_executor_arguments_invalid');
   }
-  const block = cp949JsonText(JSON.stringify(blockData));
+  // formative (FaView) answers JSON null cells; they are sent as "" exactly as academy-mcp does (pc-executor.ts reportInfo, spec R13).
+  const block = cp949JsonText(
+    reportType === 'formative'
+      ? JSON.stringify(blockData, (_k, v: unknown) => (v === null ? '' : v))
+      : JSON.stringify(blockData),
+  );
   const text =
     '{"testing_no":' +
     numberWord(keys.testingNo) +
