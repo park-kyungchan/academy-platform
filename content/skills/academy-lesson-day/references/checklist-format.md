@@ -6,11 +6,11 @@ Fill every bracketed field from a labelled source, or leave the line out. Do not
 
 ```text
 ======================================================================
- <학생> | <등원예정/상태> | 잔여리마인드: <OPEN 리마인더 또는 없음> | 미결 문의: <accepted·pending_approval 문의 또는 없음>
+ <학생> | <등원예정/상태> | 직전 수업: <YYYY-MM-DD (record N)> | 잔여리마인드: <OPEN 리마인더 또는 없음> | 미결 문의: <accepted·pending_approval 문의 또는 없음>
 ======================================================================
  [진도 게이지] <교재/대단원> [<12칸 바>] <관측/완료 현황> | DT/클리닉 요약
 ----------------------------------------------------------------------
- 오늘 흐름: 등원 -> 숙제 확인 -> 이월 활동 -> 계획 활동(PLANNED) -> 예습 상태
+ 오늘 흐름: 등원 -> 숙제 확인(직전 수업일의 숙제) -> 이월 활동 -> 계획 활동(PLANNED) -> 예습 상태
 ----------------------------------------------------------------------
 <교재> [S:서버 | C:클리닉/DT | T:교사판정]
 ├── [완료/이전 대단원] ── [S:... | C:... | T:...] (1줄 요약)
@@ -22,6 +22,7 @@ Fill every bracketed field from a labelled source, or leave the line out. Do not
 
 - `S` is what the server shows, with `observedAt`. `C` is the clinic or DailyTest record. `T` is the teacher's judgment: `TEACHER_CONFIRMED`, `UNCONFIRMED` or `PLANNED`.
 - A DailyTest attempt shows its level (`기본`, `발전`), score and question count.
+- `직전 수업` is the student's previous lesson as `academy-lesson-day` (`Previous lesson`) defines it, never the previous day file.
 - A line meant for a DailyRecord uses the form `- <교재>, <단원> <활동>`.
 - Put open reminders and open inquiries (`accepted`, `pending_approval`) above the first student block, and list any open inquiries beside open reminders and open items.
 

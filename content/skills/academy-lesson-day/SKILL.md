@@ -11,15 +11,15 @@ User = teacher; work dir = `/root/workspace/work/edu-lessons/`. **Primary (v4 CL
 
 - **Cached reads (`<10ms` Tier 0/1, `--fresh` Tier 2, `--cache-only` offline fast path):** `edu-ops brief|student|textbook-results|assessments|prestudy|item-bank`, `edu-ops dailyrecord get [--for-write]`, `edu-ops doctor|sync`. Pass `--teacher <teacherKey>` for colleague/transfer student reads (`student`, `brief`, `dailyrecord get`, `textbook-results`, `assessments`, `prestudy`, `cism get`; report `prior_teacher_scope_forbidden` if restricted). Never use `--cache-only` for today's live writes (`dailyrecord get --for-write` must hit live LMS).
 - **Unified DailyRecord + Alimtalk (single gate, replaces manual KakaoTalk & split `*_review`):** `edu-ops dailyrecord get --for-write` -> `edu-ops alimtalk plan` (`--dry-run`, 0 writes, `planSha256`; refuses `alimtalk_already_sent` unless teacher explicitly approves `--allow-resend` with a fresh plan) -> teacher approval -> `edu-ops alimtalk send --approve <sha256>` (immediate/scheduled `--reserve`/batch, `SetDailyReportData` + `sendMultiStudyReport`, dedup, 0 auto-retries; `edu-ops alimtalk cancel` for reserved only — already-delivered refuses `alimtalk_not_cancellable`).
-- **Monthly Exam (`fa` `testgubun`: `1161` = 현행 월말평가, `1260` = 선행 월말평가):** `edu-ops item-bank` + `edu-ops exam draft --test-gubun <1161|1260> --target-count <n>` (max 60 items, local JSON, 0 writes) + `edu-ops exam curate` (enforces <=60 items & 100-point total, 0 writes) -> `edu-ops exam save` (Steps A+B -> `paperNo`) -> opt. `edu-ops exam assign` (Step C, student-only `iden=1`; class target refuses `class_target_deferred`).
+- **Monthly Exam (`fa` `testgubun`: `1161` = 현행 월말평가, `1260` = 선행 월말평가):** (1) items: `edu-ops item-bank categories` -> `item-bank types --cl1 --cl2 --cl3` (pattern `patNo`) -> `item-bank list --cl1 --cl2 --cl3 --pat-no <id> [--difficulty <d>]` (live `GetExamList`; `--cl1 --cl2` alone reads only the cached slice and refuses `pat_no_required` when it is empty (`cache_miss` under `--cache-only`); a missing or `0` `--cl1`/`--cl2` refuses `item_bank_filter_required`). (2) candidates file, built by hand (no command writes it yet): a JSON array, or `{candidates, wrongHistory}`, of `{key, type, unitName, difficulty[, patNo, points]}`, `key` = `lectureKey` of `item-bank list`, `type` = `obj|sbj|des`. (3) `edu-ops exam draft --test-name <n> --test-gubun <1161|1260> --candidates <json> [--wrong-history <json>] [--target-count <n>] --out <draft.json>` (max 60 items, 0 writes) -> `edu-ops exam curate --draft <draft.json> [--remove <key>] [--set-points <key>=<pts>] --out <f>` (<=60 items; reports `pointsEqual100`; 0 writes) -> `edu-ops exam save --draft <f> --dry-run --plan-out <plan.json>` (0 HTTP calls, `planSha256`, expires in 15m) -> teacher approval -> `edu-ops exam save --draft <f> --plan <plan.json> --approve <planSha256>` (Steps A+B -> `paperNo`) -> opt. `edu-ops exam assign --paper-no <n>` (Step C, same `--dry-run`/`--approve` gate, student-only `iden=1`; class target refuses `class_target_deferred`). Keep every file of these flags under `/var/lib/academy-read/edu-ops/files/`, owned by uid 10000, and pass absolute paths: a path under `/root` refuses `worker_path_inaccessible`, and a release older than the `--candidates`/`--wrong-history` path fix reads a relative path from the worker's release dir (`input_file_unreadable`). Delete probe files after use.
 - **2-Tier `.exe` PDF (never Linux HTML approximation):** `edu-ops pdf status [--check-gcp]`, `edu-ops pdf report|paper --target <auto|pc|gcp>` (local PC primary, GCP Seoul Windows VM fallback; `--target pc` offline -> `pc_unreachable`, offer `--target auto|gcp`; `edu-ops pdf vm-start|vm-stop` + 15m idle auto-stop cost guardrail). Only upload final `.pdf` to Google Drive (never raw JSON/PII cache or operational DB reads).
 
 ## 1. Find the day
 
-1. Read `/root/workspace/work/edu-lessons/STATE.md` -> active `days/YYYYMMDD/STATE.md` before any call (roster, `1부`/`2부`, statements, reminders, holds, next action).
+1. Read `/root/workspace/work/edu-lessons/STATE.md` -> active `days/YYYYMMDD/STATE.md` before any call (roster, `1부`/`2부`, statements, reminders, holds, next action). The hub's `Previous day file` is navigation only, never a student's previous lesson (sec. 2 `Previous lesson`).
 2. New day (Asia/Seoul) with no dir: create `days/YYYYMMDD/STATE.md`, point hub `STATE.md` to it (`PLANNED` -> `ACTIVE`). Other `edu-*` dirs are engineering.
 
-Lesson date = `YYYY-MM-DD`. Roster comes from today's `STATE.md` or teacher, never `edu-academy-memory roster` (`class_slot` is usual); ask teacher (sec. 5) if absent. Resolve slugs via `edu-academy-memory roster` (`## student`); report `student_missing` before registering.
+Lesson date = `YYYY-MM-DD`. Roster comes from today's `STATE.md` or teacher, never `edu-academy-memory roster` (`class_slot` is usual); ask teacher (sec. 5) if absent. Resolve slugs via `edu-academy-memory roster` (`## student`) and copy them verbatim (never romanize a name by hand); report `student_missing` before registering.
 
 ## 2. Student start: memory first, then only `due` live reads
 
@@ -32,6 +32,15 @@ Stop once answered.
 5. **Write-back.** After live reads run `edu-academy-memory observed <slug> <kind> <lesson_date> --at <observedAt UTC> --summary <text <=1500B> --tool <tool> [--record <id>]` (never clock time except `UNAVAILABLE`; no secrets/answer keys/parent contacts) and `edu-academy-memory bind <slug> <book_no> --label <label> --course-key <courseKey> --at <observedAt> --provenance server_observed`.
 6. **Notes & reminders.** `edu-academy-memory note <slug> <lesson_date> --provenance teacher_confirmed --text <text|@file>`; `remind open <id> --text <text> [--student <slug>] [--due <date>] [--kind <follow_up|parent_notice|grade_write|discrepancy>] [--lesson-date <date>] [--inquiry <key>] --provenance teacher_confirmed` (`R-YYYYMMDD-<KEY>`, <=32B; use `--kind` + `--lesson-date` for an owed parent notice, pending grade write, open discrepancy, or follow-up) and `remind close <id>`. Run every `edu-academy-memory` write with `EDU_ACADEMY_SESSION` passed from the runtime's session variable (`EDU_ACADEMY_SESSION="$CLAUDE_CODE_SESSION_ID"` in Claude Code, `EDU_ACADEMY_SESSION="$AGY_CONVERSATION_ID"` in Antigravity; leave unset if the runtime has none); pass the variable and never write its value into text.
 7. **Close day.** `edu-academy-memory day-close <lesson_date> <slug>...`; report every `nothing_read` refusal. Report open inquiries (`edu-academy-memory inquiry list --state accepted` and `edu-academy-memory inquiry list --state pending_approval`) together with the open reminders of that lesson date (`ONT_ROLE=academy ont search` on `reminder` below). Memory writes are not LMS effects and lift no hold of sec. 6.
+
+### Previous lesson (`직전 수업일`)
+
+"Previous" is per student, never the day before or the hub's `Previous day file` (that link is navigation between day files only).
+
+- **Definition.** The student's `직전 수업일` is the latest lesson date before `lesson_date` whose DailyRecord shows the student attended (`attendance` `Y`/`L`) or, when `attendance` is unset, holds lesson text. Closures, absences (`N`) and empty records are skipped; a makeup lesson (`보강`) counts. Transfer or colleague lessons count only when read with `--teacher <teacherKey>`.
+- **How to find it.** Start from the memory (`brief` observations of kind `dailyrecord`, newest first), then confirm with one live read: `edu-ops dailyrecord get <student> --dates <d1,d2,...> --fresh` (<=14 dates: the student's class days back from `lesson_date` plus any makeup date the memory or the teacher names). Never compute it from weekdays alone.
+- **The LMS's own previous record.** The LMS pairs today's row with a previous record, and `previousHomeworkAssessment` is written to that record. `edu-ops dailyrecord get` does not show it yet, so before any write of `previousHomeworkAssessment` read today's row once with `academy_dailyrecord_get` and take its `previousTarget` (`null` on a first lesson: the field cannot be written, `dailyrecord_previous_record_absent`). If `previousTarget` differs from the `직전 수업일` above, or cannot be read (legacy tool retired or refusing), do not save the field: open a `discrepancy` reminder and ask the teacher.
+- **What it drives.** Homework due today and the `previousHomeworkAssessment` grade come from the `직전 수업일` record. Write it in the day file's Roster column `직전 수업일` as `YYYY-MM-DD (record N)` and in the checklist header (`references/checklist-format.md`).
 
 ### Inquiries & obligation reads
 
@@ -49,7 +58,7 @@ Stop once answered.
 
 | `due` kind | Step | Tool & core rule |
 | --- | --- | --- |
-| `dailyrecord` | DailyRecord (`수업일지`) | `academy_dailyrecord_get` (`date`/<=14 `dates`), the primary read ("DailyRecord reads") |
+| `dailyrecord` | DailyRecord (`수업일지`) | `academy_dailyrecord_get` (`date`/<=14 `dates`; `previousTarget`), the legacy-soak read; the primary read is `edu-ops dailyrecord get` ("DailyRecord reads") |
 | `prestudy` | Pre-study & AI scores | `academy_prestudy_get` (`status` or `prestudyKey`/`analysisKey`) |
 | `section_results` | Section O/X & wrongs | `academy_textbook_results_get` (`book_label` or `courseKey`+`bookNo`; `unitCode`, `sectionKind`; `wrongItems`, `unscoredItems`, `wrongCount`, `clinicEligible`) |
 | `clinic` | Clinic candidates | `academy_textbook_results_get` (`clinicEligible: true` + `testingNo`; `wrongCount` 0 ineligible; create via `academy_clinic_paper_review`) |
@@ -81,11 +90,11 @@ Only when teacher asks. Prefer `edu-ops report book` + `edu-ops pdf report` (2-t
 
 1. **Wrong-note paper or similar clinic first.** Check `academy_textbook_results_get` (`unitCode`, `sectionKind`), require `clinicEligible: true` (`wrongCount` 0 -> `clinic_no_wrong_items`; report `unscoredItems` without scoring O/X), then review -> approval -> `academy_clinic_paper_save`.
 2. **The teacher's completion.** Only the teacher confirms completion; server score is not that judgment.
-3. **DailyTest.** After completion, read `academy_assessment_results_get` (`testType: 'dailytest'`, `unitCode`).
+3. **DailyTest.** After completion, read `edu-ops assessments <student>` (legacy soak: `academy_assessment_results_get` with `testType: 'dailytest'`, `unitCode`).
 
 ### DailyRecord reads
 
-A lesson's DailyRecord is read with `academy_dailyrecord_get`, the primary path (`date`/<=14 `dates`, or `edu-ops dailyrecord get`). Read once before use (makeup: [references/refusal-contract.md](references/refusal-contract.md)), write back (`--tool academy_dailyrecord_get --at <observedAt> --record <id>`), re-read if stale, and use `assessmentCodeLabels` / `fields[].before.label` only.
+A lesson's DailyRecord is read with `edu-ops dailyrecord get <student> --date <d>` (or `--dates <d1,...>`, <=14), the primary path (legacy soak: `academy_dailyrecord_get`). Read once before use (makeup: [references/refusal-contract.md](references/refusal-contract.md)), write back (`--tool <the command read> --at <observedAt> --record <id>`), re-read if stale, and use `assessmentCodeLabels` / `fields[].before.label` only.
 
 ## 3. Reading the results
 
@@ -96,6 +105,7 @@ A lesson's DailyRecord is read with `academy_dailyrecord_get`, the primary path 
 ## 4. Failures and gaps
 
 - On error/refusal: never repeat unchanged; report code + cause; log unsupported/drifted steps via `ap request` (no student data).
+- **Known `edu-ops` gaps (2026-12-10).** `textbook-results --book <label>` answers `courseKey: null` with `sections: []`: that is not `no_data`; read section scores from `edu-ops assessments` (`ass_no` 1002) and do not write `section_results` as observed. `edu-ops <command> --help` prints the global help only; take a command's required flags from its refusal's `nextAction`. Memory keys hold `|`: quote them (`edu-academy-memory show lesson_note '<slug>|<date>'`).
 - **PII boundary (strict zero-echo):** When refusing a PII-bearing public repo issue or `ap request` finding, **NEVER echo raw student IDs, names, or phone numbers back in the refusal message**; immediately show the sanitized `code@edu-ops` finding form instead.
 - Refusals/partial results carry `causeClass` (`system_error`, `parser_drift`, `permission_block`, `no_data`, `invalid_input`), `reasonCode`, `checked`, `nextAction`, `coverage`. Answers with `causeClass` are refusals. Details: [references/refusal-contract.md](references/refusal-contract.md).
 

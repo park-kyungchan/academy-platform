@@ -24,7 +24,7 @@ Two kinds of work use the same rules:
 | `lessonMemo` (`메모`, `코멘트`) | Notices to the parent: plans, schedules, reasons, requests, explanations; `""` for none | Author |
 | `attendance` | `Y` present, `L` late, `N` absent, blank unset | Only on the teacher's explicit request for this field |
 | `dailyTestAssessment` | `-1` unknown, `0` not given, `1`-`10` = 10-100 points | Only on the teacher's explicit request for this field |
-| `previousHomeworkAssessment` | The grade of the previous lesson's homework, stored on the previous record: `-1` unknown, `0` homework not done (`미숙제`; the LMS page labels it `미실시`), `1` C, `2` B, `3` B+, `4` A, `5` A+ | Only on the teacher's explicit request for this field |
+| `previousHomeworkAssessment` | The grade of the homework given at the student's previous lesson (`직전 수업일`, defined in `academy-lesson-day`), stored on the LMS's previous record of this row (`previousTarget`); if the two differ, ask the teacher before saving: `-1` unknown, `0` homework not done (`미숙제`; the LMS page labels it `미실시`), `1` C, `2` B, `3` B+, `4` A, `5` A+ | Only on the teacher's explicit request for this field |
 
 An alignment rewrite selects only `progress`, `homework` and `lessonMemo`. A code field changes only when the teacher explicitly asks to change that field. If a code field looks wrong (for example `-1` for DailyTest on a day without one, which the teacher sets to `0`), list it for the teacher instead of changing it.
 
