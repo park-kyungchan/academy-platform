@@ -1,4 +1,5 @@
 import {describe,expect,test} from 'bun:test';
+import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {NativeDailyRecordBackend,runInSessionMode,type OwnerSessionBinding} from '../src/native-dailyrecord-backend.ts';
 
@@ -113,5 +114,36 @@ describe('the pinned client bundle',()=>{
     expect(source.split('from "jsdom"').length).toBe(2);
     const exported=/export\s*\{([^}]*)\}/.exec(source)?.[1]??'';
     for(const name of ['AcademyHttpClient','OwnerSessionCache'])expect(exported).toMatch(new RegExp('(^|[\\s,])(\\w+ as )?'+name+'([\\s,]|$)'));
+  });
+
+  test('endpoint_bundles_stay_under_pin_limit_and_never_bundle_jsdom',async()=>{
+    const installerPath=resolve(import.meta.dir,'../install/endpoint_install.py');
+    const installerSrc=readFileSync(installerPath,'utf8');
+    const pinMatch=/^PIN_LIMIT\s*=\s*([0-9]+(?:\s*\*\s*[0-9]+)*)\s*$/m.exec(installerSrc);
+    expect(pinMatch).not.toBeNull();
+    const pinLimit=pinMatch![1]!.split('*').reduce((acc,part)=>acc*Number(part.trim()),1);
+    expect(pinLimit).toBeGreaterThan(0);
+
+    // Allowed jsdom mentions in native-dailyrecord-backend.ts's external loader only (never bundled jsdom code).
+    const allowedExternalLoaderLine=(line:string)=>
+      line.includes('/opt/data/workspace/dc-gang-a/node_modules/jsdom/lib/api.js')
+      ||line.includes('resolve')&&line.includes('jsdom')&&line.includes('../../package.json')
+      ||line.includes('from "jsdom"');
+
+    for(const [label,relPath,allowExternalLoader] of [
+      ['dailyrecord','../src/dailyrecord-server.ts',true],
+      ['direct_probe','../src/direct-probe-server.ts',true],
+      ['pc_render','../src/pc-render-server.ts',false],
+    ] as const){
+      const built=await Bun.build({entrypoints:[resolve(import.meta.dir,relPath)],target:'bun'});
+      expect({label,success:built.success}).toEqual({label,success:true});
+      const source=await built.outputs[0]!.text();
+      const bytes=Buffer.byteLength(source,'utf8');
+      expect({label,withinLimit:bytes<=pinLimit,bytes,pinLimit}).toMatchObject({label,withinLimit:true});
+      const unexpectedJsdomLines=source.split('\n').filter(line=>/jsdom/i.test(line)&&(!allowExternalLoader||!allowedExternalLoaderLine(line)));
+      expect({label,unexpectedJsdomLines:unexpectedJsdomLines.slice(0,5)}).toEqual({label,unexpectedJsdomLines:[]});
+      expect({label,hasParse5:/node_modules\/parse5\b/.test(source),hasCssTree:/node_modules\/css-tree\b/.test(source)})
+        .toEqual({label,hasParse5:false,hasCssTree:false});
+    }
   });
 });

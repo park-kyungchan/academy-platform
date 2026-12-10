@@ -10,6 +10,8 @@
  * here (the book title, the student, the period and the two averages) serve the title check and the
  * report summary only. No error of this module holds a student name, a record text or a key value. */
 import {readInputRecord} from '../contracts/readInputRecord';
+import {isLoginOrSessionPage} from './lmsSessionText';
+export {isLoginOrSessionPage} from './lmsSessionText';
 
 export const COURSE_BOOK_REPORT_PATH='/servlet/controller.coursemanage.TextBookManageServlet' as const;
 export interface CourseBookReport {
@@ -19,10 +21,6 @@ export interface CourseBookReport {
   /** The JSON object of the answer exactly as the server sent it. */
   raw:Record<string,unknown>;
 }
-
-/** A login page, a session-error page or a password form: the session is not (or no longer) the teacher's. */
-const sessionPage=/webUserPass|세션이 만료|normal_session_error\.jsp|popup_session_error\.jsp|<input\b[^>]*\btype\s*=\s*["']?password\b|<form\b[^>]*\bname\s*=\s*["']?loginForm\b/i;
-export function isLoginOrSessionPage(text:string):boolean {return sessionPage.test(text);}
 
 /** The JSON object of a `SERVER_RET = OK` envelope. A login or session page refuses with
  * `authentication_required`; any other page, or an envelope without `SERVER_RET = OK`, with
