@@ -5,8 +5,8 @@
 #   ./check             every part: python, typescript, then rust over the default members
 #   ./check all         every part: python, typescript, then rust over the whole workspace; the default
 #                       members equal the workspace members, so it does what ./check does
-#   ./check python      offline teacher harness and lesson eval tests (needs python3; no build lock,
-#                       fixture directory, Cargo, or Bun)
+#   ./check python      offline teacher harness, lesson eval and academy-mcp Python tests (needs
+#                       python3; no build lock, fixture directory, Cargo, or Bun)
 #   ./check rust        format, clippy, i6, academy-mcp install scripts, deliver-host script test,
 #                       build, tests: the default members
 #   ./check typescript  `bun install --frozen-lockfile --ignore-scripts` in the directory of every
@@ -226,7 +226,7 @@ check_typescript() {
 check_python() {
   command -v python3 >/dev/null || { echo "python_missing@check:$LINENO: python3 is not on PATH" >&2; return 4; }
   local failed=0 rc suite
-  for suite in crates/edu-academy-teacher/harness evals/lesson/tests; do
+  for suite in crates/edu-academy-teacher/harness evals/lesson/tests modules/academy-workbench/tools/academy-mcp/tests; do
     rc=0
     python3 -B -m unittest discover -s "$suite" </dev/null || rc=$?
     if [ "$rc" -eq 0 ]; then
