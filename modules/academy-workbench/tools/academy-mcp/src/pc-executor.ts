@@ -111,9 +111,9 @@ const numberWord=(value:string|undefined)=>value!==undefined&&/^[0-9]{1,64}$/.te
  */
 export function formativeInputGaps(blockData:Record<string,unknown>):string[]{
   const gaps:string[]=[];
-  for(let n=1;n<=13;n++){const rows=blockData['block'+n];if(!Array.isArray(rows)||rows.length===0||rows[0]===null||typeof rows[0]!=='object')gaps.push('block'+n);}
+  for(let n=1;n<=13;n++){const rows=blockData['block'+n];if(!Array.isArray(rows)||rows.length===0||rows[0]===null||typeof rows[0]!=='object'||Array.isArray(rows[0]))gaps.push('block'+n);}
   const first=Array.isArray(blockData.block1)?blockData.block1[0] as Record<string,unknown>|undefined:undefined;
-  if(first&&typeof first==='object')for(const c of ['2','3','4'])if(typeof first[c]!=='string'||first[c]==='')gaps.push('block1.'+c);
+  if(first&&typeof first==='object'&&!Array.isArray(first))for(const c of ['2','3','4'])if(typeof first[c]!=='string'||(first[c] as string).trim()==='')gaps.push('block1.'+c);
   return gaps;
 }
 

@@ -322,17 +322,36 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
         pcCleanup: transportResult.pcCleanup,
       });
     }
+    // A refusal of the local check (bad producer, checksum, size, output_exists) keeps the PC's cleanup state of the transport.
+    const withCleanup = <T>(commit: () => T): T => {
+      try {
+        return commit();
+      } catch (err) {
+        if (err instanceof PdfRouterError && err.pcCleanup === undefined && transportResult.pcCleanup !== undefined) {
+          throw new PdfRouterError(err.reasonCode, {
+            executor: err.executor ?? executor,
+            pcCleanup: transportResult.pcCleanup,
+            pcDiagnostic: err.pcDiagnostic,
+            httpStatus: err.httpStatus,
+            evidenceLocator: err.evidenceLocator,
+          });
+        }
+        throw err;
+      }
+    };
     if (transportResult.pdfBytes !== undefined) {
-      return writeVerifiedPdfAtomically(outputPath, transportResult.pdfBytes, {
+      const pdfBytes = transportResult.pdfBytes;
+      return withCleanup(() => writeVerifiedPdfAtomically(outputPath, pdfBytes, {
         expectedSha256: transportResult.expectedSha256,
         executor,
-      });
+      }));
     }
     if (transportResult.tempFilePath !== undefined) {
-      return commitVerifiedTempPdfAtomically(transportResult.tempFilePath, outputPath, {
+      const tempFilePath = transportResult.tempFilePath;
+      return withCleanup(() => commitVerifiedTempPdfAtomically(tempFilePath, outputPath, {
         expectedSha256: transportResult.expectedSha256,
         executor,
-      });
+      }));
     }
     throw new PdfRouterError('pc_output_invalid', {
       executor,

@@ -310,6 +310,9 @@ describe('academy_official_report_get formative input check (StudyQReport report
     // The executor refuses such an input too, before any PC step.
     expect(()=>reportInfoText('formative',{testingNo:TESTING},faView())).toThrow('formative_source_incomplete');
     expect(formativeInputGaps(viewRaw())).toEqual([]);
+    // An array as a first row and a whitespace-only block1 column are gaps too (review 270 R1 finding 3).
+    const padded={...viewRaw(),block2:[[]],block1:[{...viewRaw().block1[0],'4':'   '}]};
+    expect(formativeInputGaps(padded)).toEqual(['block2','block1.4']);
   });
 });
 

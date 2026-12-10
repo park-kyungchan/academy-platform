@@ -19,6 +19,7 @@ import {
   PdfRouterError,
   buildPdfInfo,
   buildReportInfo,
+  commitVerifiedTempPdfAtomically,
   cp949JsonText,
   encodeCp949,
   extractPdfProducer,
@@ -34,6 +35,7 @@ import {
   buildReportPowerShellScript,
   buildSshArgv,
   createSshPdfTransport,
+  pcPdfTypeWord,
   pcResultWord,
   type PaperRenderRequest,
   type PdfEndpointConfig,
@@ -581,6 +583,30 @@ describe('Task 3: the versioned Haru producer, the formative input check and the
     const complete: Record<string, unknown> = { block1: [{ '1': 'x', '2': '2040.01.16', '3': 'Invented', '4': 'https://storage.invalid/logo.png' }] };
     for (let n = 2; n <= 13; n++) complete['block' + n] = [{ '1': '1' }];
     expect(formativeInputGaps(complete)).toEqual([]);
+  });
+
+  test('review 270 R1: pdfTypes are fixed words; a local refusal keeps pcCleanup; the temp check names its own locator; padded inputs stay gaps', async () => {
+    // Finding 1: a free-text pdf_type never leaves as text.
+    expect(['report', 'Invented free text', 7, null, ['x']].map((t) => pcPdfTypeWord({ pdf_type: t }))).toEqual(['report', 'string', 'number', 'object', 'object']);
+    expect(pcPdfTypeWord('report')).toBe('non_object');
+    // Finding 2a: the PC cleaned up (done), then the local producer check refused: pcCleanup stays in the answer.
+    const transport = new FakeSshTransport(['reachable']);
+    transport.nextPdfBytes = Buffer.from('%PDF-1.4\n/Producer (Chromium)\n%%EOF\n', 'latin1');
+    const router = createPdfRouter(BASE_CONFIG, { transport, gcpVm: new FakeGcpVm('TERMINATED') });
+    await expect(router.renderReport({ reportType: 'course_book', keys: {}, blockData: {}, outputPath: join(tempDir, 'r1.pdf'), target: 'pc' }))
+      .rejects.toMatchObject({ reasonCode: 'pc_output_invalid', pcCleanup: 'done', evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:verifyPdfBytes' });
+    // Finding 2b: an empty streamed temp file is refused by commitVerifiedTempPdfAtomically under its own locator.
+    const tmp = join(tempDir, '.pc-executor-0011223344556677.tmp');
+    writeFileSync(tmp, '');
+    let caught: unknown;
+    try { commitVerifiedTempPdfAtomically(tmp, join(tempDir, 'r2.pdf')); } catch (e) { caught = e; }
+    expect(caught).toMatchObject({ reasonCode: 'pc_output_invalid', evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:commitVerifiedTempPdfAtomically' });
+    expect(existsSync(tmp)).toBe(false);
+    // Finding 3: an array as a row and a whitespace-only block1 column are gaps.
+    const padded = completeFormative();
+    padded.block2 = [[]];
+    (padded.block1 as Array<Record<string, unknown>>)[0]['4'] = '   ';
+    expect(formativeInputGaps(padded)).toEqual(['block2', 'block1.4']);
   });
 
   test('a PdfRouterError with a pcDiagnostic carries an evidenceLocator into the CLI answer', () => {

@@ -23,6 +23,10 @@ import {
 } from './pdf-verify.ts';
 
 /** The exe's `result` as a fixed word, never its text (as academy-mcp pcOutputDiagnostic): a short word, else its JS type. */
+/** A `pdf_list` entry's `pdf_type` as a fixed word (as academy-mcp pc-executor.ts does): free text becomes its type name. */
+export const pcPdfTypeWord = (e: unknown): string =>
+  e !== null && typeof e === 'object' && !Array.isArray(e) ? pcResultWord((e as { pdf_type?: unknown }).pdf_type) : 'non_object';
+
 export const pcResultWord = (v: unknown): string =>
   typeof v === 'string' && /^[A-Za-z0-9_]{1,24}$/.test(v) ? v : typeof v;
 
@@ -811,7 +815,7 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
           detailCode: state.streamBadChunk ? 'pc_stream_invalid' : 'pc_result_not_ok',
           resultStatus: res ? pcResultWord(res.result) : 'absent',
           pdfListCount: resList ? resList.length : null,
-          pdfTypes: (resList ?? []).slice(0, 8).map((e) => (typeof e?.pdf_type === 'string' ? e.pdf_type : 'unknown')),
+          pdfTypes: (resList ?? []).slice(0, 8).map(pcPdfTypeWord),
         },
       });
     }
@@ -826,7 +830,7 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
       detailCode,
       resultStatus: parsedResult ? pcResultWord(parsedResult.result) : 'absent',
       pdfListCount: list ? list.length : null,
-      pdfTypes: (list ?? []).slice(0, 8).map((e) => (typeof e?.pdf_type === 'string' ? e.pdf_type : 'unknown')),
+      pdfTypes: (list ?? []).slice(0, 8).map(pcPdfTypeWord),
     });
 
     if (!parsedResult || parsedResult.result !== 'ok') {

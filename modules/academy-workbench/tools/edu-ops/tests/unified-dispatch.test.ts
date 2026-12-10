@@ -899,6 +899,11 @@ describe('edu-ops v4.0.0 Unified CLI Dispatch (Waves 1 + 2 + 3 + 4)', () => {
       pcDiagnostic: { detailCode: 'pc_pdf_header_or_producer_invalid' }, evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:verifyPdfBytes' }), 'b.pdf');
     expect(JSON.parse(drift.stdout)).toMatchObject({ causeClass: 'parser_drift', pcDiagnostic: { detailCode: 'pc_pdf_header_or_producer_invalid' },
       evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:verifyPdfBytes' });
+    // Only the known members, each a fixed word or a count, pass (review 270 R1 finding 1).
+    const leaky = await run(new PdfRouterError('pc_executor_failed', { executor: 'pc_local', pcCleanup: 'done',
+      pcDiagnostic: { detailCode: 'pc_result_not_ok', resultStatus: 'Invented free text', pdfListCount: 2, pdfTypes: ['report', 'Invented Learner 77001'], extra: 'Invented' } as unknown as typeof diag }), 'd.pdf');
+    expect(JSON.parse(leaky.stdout).pcDiagnostic).toEqual({ detailCode: 'pc_result_not_ok', resultStatus: 'string', pdfListCount: 2, pdfTypes: ['report', 'string'] });
+    expect(leaky.stdout).not.toContain('Invented');
     const fa = await run(new PdfRouterError('formative_source_incomplete', { evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:formativeInputGaps' }), 'c.pdf');
     expect(fa.exitCode).toBe(EXIT_REFUSED);
     expect(JSON.parse(fa.stdout)).toMatchObject({ causeClass: 'invalid_input', reasonCode: 'formative_source_incomplete', evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:formativeInputGaps' });

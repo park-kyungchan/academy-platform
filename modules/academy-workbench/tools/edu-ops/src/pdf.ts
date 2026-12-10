@@ -88,6 +88,25 @@ export function buildPdfForwardArgv(
  * When `deps.env` is omitted, `edu-ops-pdf` automatically loads unset `EDU_OPS_PDF_*`
  * defaults from `/etc/agent-platform/edu-ops-pdf.env` (explicit env/CLI flags win).
  */
+/**
+ * The router's `pcDiagnostic` reduced to its known members, each a fixed word or a count (spec monthly-exam-and-pdf R10):
+ * `detailCode`, `resultStatus` and each of at most 8 `pdfTypes` match `^[A-Za-z0-9_]{1,40}$` (else the word is the value's type),
+ * `pdfListCount` and `bytes` are non-negative integers or null; any other member is dropped. Undefined without a `detailCode`.
+ */
+export function pcDiagnosticOf(v: unknown): Record<string, unknown> | undefined {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const d = v as Record<string, unknown>;
+  const fixed = (x: unknown) => (typeof x === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(x) ? x : x === null ? 'null' : typeof x);
+  const count = (x: unknown) => (x === null ? null : Number.isSafeInteger(x) && (x as number) >= 0 ? (x as number) : undefined);
+  if (typeof d.detailCode !== 'string' || !/^[A-Za-z0-9_]{1,40}$/.test(d.detailCode)) return undefined;
+  const out: Record<string, unknown> = { detailCode: d.detailCode };
+  if ('resultStatus' in d) out.resultStatus = fixed(d.resultStatus);
+  if ('pdfListCount' in d && count(d.pdfListCount) !== undefined) out.pdfListCount = count(d.pdfListCount);
+  if (Array.isArray(d.pdfTypes)) out.pdfTypes = d.pdfTypes.slice(0, 8).map(fixed);
+  if ('bytes' in d && count(d.bytes) !== undefined) out.bytes = count(d.bytes);
+  return out;
+}
+
 export async function runPdfSubcommand(
   subcommand: string | undefined,
   flags: Record<string, string | boolean | string[]>,
@@ -147,9 +166,7 @@ export async function runPdfSubcommand(
   const detail: ConstructorParameters<typeof EduOpsError>[5] = {
     ...(word(o.executor) ? { executor: word(o.executor) } : {}),
     ...(word(o.pcCleanup) ? { pcCleanup: word(o.pcCleanup) } : {}),
-    ...(o.pcDiagnostic && typeof o.pcDiagnostic === 'object' && !Array.isArray(o.pcDiagnostic)
-      ? { pcDiagnostic: o.pcDiagnostic as Record<string, unknown> }
-      : {}),
+    ...(pcDiagnosticOf(o.pcDiagnostic) ? { pcDiagnostic: pcDiagnosticOf(o.pcDiagnostic) } : {}),
     ...(word(o.evidenceLocator) ? { evidenceLocator: word(o.evidenceLocator) } : {}),
   };
   throw new EduOpsError(exitCode, causeClass, reasonCode, [`pdf ${sub}`], nextAction, detail);
