@@ -890,6 +890,10 @@ describe('edu-ops Wave 1 CLI & 3-Tier academy_read@3 Cache', () => {
     expect(r2Json.cache.tier).toBe('tier1_watermark');
     expect(r2Json.cache.hit).toBe(true);
     expect(r2Json.cache.lmsCalls).toBe(0);
+    // Rows cached before the o_questions fix carry a number there; a cache hit never reports it.
+    for (const row of r2Json.data.results as Array<{ correct_count: number | null }>) {
+      expect(row.correct_count).toBeNull();
+    }
     expect(r2Json.cache.latencyMs).toBeLessThan(10);
     expect(seenWindows).toHaveLength(1);
 
