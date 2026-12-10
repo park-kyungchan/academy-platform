@@ -70,9 +70,10 @@ runs the same steps on the host and in CI: no step depends on `CI`.
   file that imports it with bun's message naming it; bun does not install it (`--no-install`). (no
   test yet)
 - R16: When `./check python` is run, it shall run the python part only (`python3 -B -m unittest
-  discover -s crates/edu-academy-teacher/harness` and `python3 -B -m unittest discover -s
-  evals/lesson/tests`), without the host's build lock, the disk floor, a fixture directory, Cargo
-  or Bun, printing `check: python <suite>: ok` or `check: python <suite>: exit <n>` per suite; if any
+  discover -s crates/edu-academy-teacher/harness`, `python3 -B -m unittest discover -s
+  evals/lesson/tests` and `python3 -B -m unittest discover -s
+  modules/academy-workbench/tools/academy-mcp/tests`), without the host's build lock, the disk
+  floor, a fixture directory, Cargo or Bun, printing `check: python <suite>: ok` or `check: python <suite>: exit <n>` per suite; if any
   suite fails it shall print `check: python: failed` on standard error and exit 1. (no test yet)
 - R17: If `python3` is not on `PATH` when the python part runs, `./check` shall end non-zero with
   `python_missing@check:<line>` on standard error. (no test yet)
