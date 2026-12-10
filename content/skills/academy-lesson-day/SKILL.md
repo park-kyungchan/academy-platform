@@ -94,7 +94,7 @@ Only when teacher asks. Prefer `edu-ops report book` + `edu-ops pdf report` (2-t
 
 ### DailyRecord reads
 
-A lesson's DailyRecord is read with `edu-ops dailyrecord get <student> --date <d>` (or `--dates <d1,...>`, <=14), the primary path (legacy soak: `academy_dailyrecord_get`). Read once before use (makeup: [references/refusal-contract.md](references/refusal-contract.md)), write back (`--tool <the command read> --at <observedAt> --record <id>`), re-read if stale, and use `assessmentCodeLabels` / `fields[].before.label` only.
+A lesson's DailyRecord is read with `edu-ops dailyrecord get <student> --date <d>` (or `--dates <d1,...>`, <=14), the primary path (legacy soak: `academy_dailyrecord_get`). Read once before use (makeup: [references/refusal-contract.md](references/refusal-contract.md)), write back (`--tool <the command read> --at <observedAt> --record <id>`), re-read if stale, and take a code's label only from the read: `assessmentCodeLabels` and `fields[].label` (`edu-ops dailyrecord get`) or `fields[].before.label` (`academy_dailyrecord_get`).
 
 ## 3. Reading the results
 

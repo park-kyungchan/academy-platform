@@ -1621,7 +1621,8 @@ export async function readDailyRecord(
     const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
     if (cached && (tier === 'tier1_watermark' || rt.cache.isTier2Fresh(cached.syncedAtMs))) {
       return {
-        data: cached.payload,
+        // Envelopes cached before the labels existed get them here (a past-date envelope never expires).
+        data: withCodeLabels(cached.payload),
         cache: {
           tier,
           hit: true,
@@ -2547,10 +2548,22 @@ export const ASSESSMENT_CODE_LABELS: Readonly<Record<'dailyTestAssessment' | 'pr
   previousHomeworkAssessment: JOURNAL_HTTP_SOURCE_CONTRACT.assessmentLabels.homework_radio,
 };
 
-function withAssessmentLabel<T extends { field: string; value?: unknown; label?: unknown }>(f: T): T {
+export function withAssessmentLabel<T extends { field: string; value?: unknown; label?: unknown }>(f: T): T {
   if (f.field !== 'dailyTestAssessment' && f.field !== 'previousHomeworkAssessment') return f;
-  if (f.label !== undefined) return f;
-  const table = ASSESSMENT_CODE_LABELS[f.field] as Readonly<Record<string, string>>;
+  // A label the page itself gave is kept; a missing, null or empty one is filled from the table.
+  if (typeof f.label === 'string' && f.label.length > 0) return f;  const table = ASSESSMENT_CODE_LABELS[f.field] as Readonly<Record<string, string>>;
   const value = typeof f.value === 'string' ? f.value : '';
   return Object.hasOwn(table, value) ? { ...f, label: table[value] } : f;
+}
+
+/** A dailyrecord get payload with the code labels on (for payloads cached before they existed). */
+export function withCodeLabels(payload: Record<string, unknown>): Record<string, unknown> {
+  const records = Array.isArray(payload.records)
+    ? (payload.records as Array<Record<string, unknown>>).map((r) =>
+        Array.isArray(r.fields)
+          ? { ...r, fields: (r.fields as Array<{ field: string; value?: unknown; label?: unknown }>).map(withAssessmentLabel) }
+          : r,
+      )
+    : payload.records;
+  return { ...payload, records, assessmentCodeLabels: ASSESSMENT_CODE_LABELS };
 }
