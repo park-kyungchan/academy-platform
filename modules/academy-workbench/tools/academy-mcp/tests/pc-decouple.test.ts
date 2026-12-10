@@ -344,7 +344,7 @@ server.registerTool('academy_clinic_paper_save',{inputSchema:z.object({reviewTok
   if(c.clinicStage1AlreadyUnavailable){
     return toolResult({status:'saved',academyWrites:1,paperKeys:['7001'],pdf:{status:'unavailable',reasonCode:'pc_input_unencodable',pdfs:[],nextStep:'kept'}});
   }
-  return toolResult({status:'saved',academyWrites:1,paperKeys:['7001','7002'],...(input.printPdf?{_pcRenderJob:{operation:'render_paper',payload:{items:[{paper_type:'similar'},{paper_type:'advance'}],fromExamList:false,principal:{schoolKey:'88001',teacherKey:'90001'},name:'print-clinic',keyNo:'7001'}}}:{})});
+  return toolResult({status:'saved',academyWrites:1,paperKeys:['7001','7002'],attemptId:'attempt-synthetic-1',reprintCached:true,...(input.printPdf?{_pcRenderJob:{operation:'render_paper',payload:{items:[{paper_type:'similar'},{paper_type:'advance'}],fromExamList:false,principal:{schoolKey:'88001',teacherKey:'90001'},name:'print-clinic',keyNo:'7001'}}}:{})});
 });
 
 await server.connect(new StdioServerTransport());
@@ -556,6 +556,8 @@ if(req.operation==='render_paper'){
       const happy:any=await h.client.callTool({name:'academy_clinic_paper_save',arguments:{reviewToken:'tok',userApproved:true,change:{k:1},printPdf:true}});
       expect(happy.isError).not.toBe(true);
       expect(happy.structuredContent).toMatchObject({status:'saved',academyWrites:1,pdf:{status:'rendered',pdfs:[{paperType:'score'},{paperType:'incorrect'}]}});
+      // The reprint copy is kept after a rendered Stage 2 (R16): reprintCached stays in the answer.
+      expect(happy.structuredContent.reprintCached).toBe(true);
 
       await h.setCfg({stage2Fail:true});
       const err2:any=await h.client.callTool({name:'academy_clinic_paper_save',arguments:{reviewToken:'tok',userApproved:true,change:{k:1},printPdf:true}});

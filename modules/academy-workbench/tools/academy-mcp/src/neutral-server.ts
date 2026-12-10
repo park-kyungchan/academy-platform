@@ -472,8 +472,8 @@ async function call(req:any){
      if(run.timedOut)throw Error('pc_executor_timeout');
      if(!run.final)throw Error('pc_executor_failed');
      if(run.final.status==='rendered'){
-      const {reprintCached:_drop,...rest}=single.structuredContent;
-      single.structuredContent={...rest,pdf:run.final};
+      // The reprint copy is kept after a render (permanent cache, pc-paper-executor R16), so reprintCached stays in the answer.
+      single.structuredContent={...single.structuredContent,pdf:run.final};
      }else{
       const pdfs=Array.isArray(run.final.pdfs)&&run.final.pdfs.length?run.final.pdfs:completedPdfs;
       single.structuredContent={...single.structuredContent,pdf:{...run.final,pdfs,nextStep:clinicNextStep(paperKeys,reprintAttemptId)}};
