@@ -412,6 +412,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
           ...(err.executor ? { executor: err.executor } : {}),
           ...(err.pcCleanup ? { pcCleanup: err.pcCleanup } : {}),
           ...(err.pcDiagnostic ? { pcDiagnostic: err.pcDiagnostic } : {}),
+          ...(err.evidenceLocator ? { evidenceLocator: err.evidenceLocator } : {}),
           ...(err.httpStatus !== undefined ? { httpStatus: err.httpStatus } : {}),
         },
       };

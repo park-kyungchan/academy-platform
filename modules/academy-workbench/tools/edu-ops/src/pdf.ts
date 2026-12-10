@@ -22,6 +22,7 @@ const PDF_INVALID_INPUT_CODES = new Set([
   'output_exists',
   'pc_input_unencodable',
   'pc_payload_too_large',
+  'formative_source_incomplete',
 ]);
 
 const PDF_PERMISSION_CODES = new Set(['pc_host_key_mismatch']);
@@ -133,9 +134,23 @@ export async function runPdfSubcommand(
         ? 'Target Windows PDF executor unreachable; check Tailscale or retry with --target auto|gcp after "edu-ops pdf status --check-gcp".'
         : reasonCode === 'pc_host_key_mismatch'
           ? 'SSH host key mismatch detected; verify known_hosts pinning before retrying.'
+          : reasonCode === 'formative_source_incomplete'
+            ? 'The formative input lacks parts StudyQReport draws (FaView answers none for them); the PC was not used. Read it with "edu-ops report official --view FaView" instead.'
           : reasonCode === 'output_exists'
             ? 'Refused to overwrite existing PDF file; pass a new --output path.'
             : `PDF router failed (${reasonCode}); inspect "edu-ops pdf status" before retrying.`;
 
-  throw new EduOpsError(exitCode, causeClass, reasonCode, [`pdf ${sub}`], nextAction);
+  // The router's structural detail goes through unchanged (fixed words and counts only), like academy-mcp's pcDiagnostic and
+  // failure.evidenceLocator; anything else in its answer is dropped.
+  const o = res.output;
+  const word = (v: unknown) => (typeof v === 'string' && /^[A-Za-z0-9_./:-]{1,120}$/.test(v) ? v : undefined);
+  const detail: ConstructorParameters<typeof EduOpsError>[5] = {
+    ...(word(o.executor) ? { executor: word(o.executor) } : {}),
+    ...(word(o.pcCleanup) ? { pcCleanup: word(o.pcCleanup) } : {}),
+    ...(o.pcDiagnostic && typeof o.pcDiagnostic === 'object' && !Array.isArray(o.pcDiagnostic)
+      ? { pcDiagnostic: o.pcDiagnostic as Record<string, unknown> }
+      : {}),
+    ...(word(o.evidenceLocator) ? { evidenceLocator: word(o.evidenceLocator) } : {}),
+  };
+  throw new EduOpsError(exitCode, causeClass, reasonCode, [`pdf ${sub}`], nextAction, detail);
 }

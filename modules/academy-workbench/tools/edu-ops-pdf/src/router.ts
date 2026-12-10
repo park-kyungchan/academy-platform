@@ -11,6 +11,7 @@ import {
 import {
   PdfRouterError,
   assertValidNewOutputPath,
+  buildReportInfo,
   commitVerifiedTempPdfAtomically,
   writeVerifiedPdfAtomically,
   type PcCleanup,
@@ -342,6 +343,8 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
 
   async function renderReport(request: RouterReportRequest): Promise<RouterRenderResult> {
     assertValidNewOutputPath(request.outputPath);
+    // The input is checked before any tier is chosen (no probe, no VM start, no PC run on an input the exe cannot take).
+    buildReportInfo(request.reportType, request.keys, request.blockData);
     const target: PdfTarget = request.target ?? 'auto';
     const noFallbackOnBusy = request.noFallbackOnBusy ?? config.noFallbackOnBusy ?? false;
     const selected = await selectTier(target, noFallbackOnBusy);
