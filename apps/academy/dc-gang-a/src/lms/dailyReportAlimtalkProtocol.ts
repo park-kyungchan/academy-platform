@@ -120,7 +120,7 @@ const RESERVE_DATETIME = /^(20\d{2})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 // eslint-disable-next-line no-control-regex
 const NULL_OR_CTRL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
-const LOGIN_PAGE_RE = /normal_session_error\.jsp|세션이\s*만료|webUserPass|<input[^>]+type\s*=\s*["']?password["']?/i;
+const LOGIN_PAGE_RE = /normal_session_error\.jsp|세션이\s*만료|webUserPass|<input[^>]+type\s*=\s*["']?password["']?|action\s*=\s*['"]?\/error\/error\.jsp/i;
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const MAX_ALIMTALK_LIST_ROWS = 1000;
 const ALIMTALK_NO_DATA_RE = /^(?:조회된\s*데이터가\s*없습니다|데이터가\s*없습니다|검색\s*결과가\s*없습니다|내역이\s*없습니다|no\s*data)\.?$/i;

@@ -678,4 +678,17 @@ describe('U7b C: the report executor names the check of a pc_output_invalid',()=
     expect(pcDiagnosticOf(new PcExecutorError('pc_unreachable'))).toEqual({});
     expect(pcDiagnosticOf(Error('pc_output_invalid'))).toEqual({});
   });
+
+  test('pc_executor_bootstrap_uses_overlapped_aca_in_and_never_console_in_readline',()=>{
+    const boot=pcScripts.bootstrap();
+    const renderScript=pcScripts.render(EXE_DIR);
+    expect(boot).toContain('public static class AcaIn');
+    expect(boot).toContain('new FileStream(h,FileAccess.Read,4096,true)');
+    expect(boot).toContain('[AcaIn]::ReadLine()');
+    expect(boot).not.toContain('[Console]::In.ReadLine()');
+    expect(renderScript).toContain('[AcaIn]::ReadLine()');
+    expect(renderScript).not.toContain('[Console]::In.ReadLine()');
+    const words=sshOptionArgv({connectTimeoutSeconds:10,identityFile:'/opt/data/id',knownHostsFile:'/opt/data/kh',noConfig:true,serverAliveIntervalSeconds:15,serverAliveCountMax:3});
+    expect(assembledSshCommandLength('/usr/bin/ssh',words,TARGET,boot)).toBeLessThanOrEqual(MAX_SSH_COMMAND_CHARS);
+  });
 });

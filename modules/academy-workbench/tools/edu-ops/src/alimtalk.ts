@@ -2,7 +2,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import {
   ACADEMY_ORIGIN,
   AcademyHttpClient,
+  StaleSessionError,
   executeWithOwnerSession,
+  isStaleSessionResponse,
   runInRequestMode,
   type AcademyCredential,
   type AcademyPrincipal,
@@ -172,6 +174,10 @@ function buildClientBackedAlimtalkTransport(
       signal: init.signal ?? AbortSignal.timeout(20000),
     });
     const body = await resp.text();
+    if (isStaleSessionResponse(resp, body, { cookieRequired: true })) {
+      client.close();
+      throw new StaleSessionError('alimtalk_stale_session');
+    }
     return { status: resp.status, body };
   };
 

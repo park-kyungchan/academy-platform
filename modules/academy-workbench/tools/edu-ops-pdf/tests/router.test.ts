@@ -585,6 +585,8 @@ describe('PDF verification, CP949 encoding, and SSH argv helpers', () => {
       expect(script).toContain('__ACADEMY_END__');
       expect(script).toContain('__ACADEMY_CLEANUP__');
       expect(script).toContain('AcaStampIdle 15');
+      expect(script).toContain('[AcaIn]::ReadLine()');
+      expect(script).not.toContain('[Console]::In.ReadLine()');
       expect(script).not.toContain('$ack=[Console]::In.ReadLine()');
       expect(script).not.toContain('__ACADEMY_ACK_COMMIT__');
       expect(script).not.toContain('__ACADEMY_ACK_CLEANUP__');

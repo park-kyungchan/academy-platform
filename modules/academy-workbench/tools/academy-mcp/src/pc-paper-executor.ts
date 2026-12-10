@@ -126,7 +126,7 @@ export const pcPaperScripts={
       "  try{while(($n=$fs.Read($buf,0,49152)) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);AcaOut ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}",
       "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();$sha.Dispose();",
       "  AcaOut ('__ACADEMY_END__:'+$psh);",
-      "  $ack=[Console]::In.ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
+      "  $ack=[AcaIn]::ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
       "  if((AcaProc) -or -not [IO.File]::Exists($i) -or (AcaHash $i) -ne $ish -or -not [IO.File]::Exists($e) -or (AcaHash $e) -ne $esh -or ($rNew -and [IO.File]::Exists($r) -and (AcaHash $r) -ne $rm.sha256) -or ([IO.File]::Exists($pf) -and (AcaHash $pf) -ne $psh)){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}",
       "}",
       "if($rh){$rh.Close();$rh=$null}",

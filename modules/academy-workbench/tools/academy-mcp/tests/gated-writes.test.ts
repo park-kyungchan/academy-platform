@@ -61,13 +61,18 @@ describe('gated writes: pinned wire values and request classes',()=>{
     // Line ends are normalized, so a CRLF page and an LF page of one handler hash alike.
     expect(wireSha256OfPage('book_incorrect',bookPage().replaceAll('\r\n','\n'))).toBe(pageHashes().bookIncorrect);
   });
-  test('gated_writes_without_the_test_seam_a_synthetic_page_is_a_wire_hash_mismatch',async()=>{
-    const s=await scratch();
-    try{
-      const h=harness(s.ledger,{hashes:false});
-      for(const input of [bookInput(),clinicInput()])expect(await h.service.review(input)).toMatchObject({status:'refused',code:'wire_hash_mismatch',academyWrites:0});
-      expect(h.lms.writes()).toEqual([]);
-    }finally{await s.cleanup();}
+  test('gated_writes_wire_hash_helper_detects_drifted_or_missing_ui_handler',()=>{
+    // Offline UI-page drift verifier still hashes the named inline handler and rejects drifted, missing or duplicate handlers.
+    expect(wireSha256OfPage('book_incorrect',bookPage())).toBe(pageHashes().bookIncorrect);
+    expect(wireSha256OfPage('clinic',clinicPage())).toBe(pageHashes().clinic);
+    expect(wireSha256OfPage('book_incorrect',bookPage('var n = 2; return n + 1;'))).not.toBe(pageHashes().bookIncorrect);
+    expect(wireSha256OfPage('clinic',clinicPage('var m = 9; return m;'))).not.toBe(pageHashes().clinic);
+    expect(wireSha256OfPage('book_incorrect','<html>no handler</html>')).toBeNull();
+    expect(wireSha256OfPage('clinic',clinicPage().replace('externOnCreateOneClinicPaper','somethingElse'))).toBeNull();
+    expect(wireSha256OfPage('clinic',clinicPage()+clinicPage())).toBeNull();
+    // Without the test seam, the service uses the pinned production hashes directly and never fetches a UI page.
+    expect(expectedWireHash('book_incorrect')).toBe(BOOK_INCORRECT_WIRE_SHA256);
+    expect(expectedWireHash('clinic')).toBe(CLINIC_WIRE_SHA256);
   });
   test('gated_writes_route_classes_read_only_without_a_create_flag_and_write_otherwise',()=>{
     const form=(process:string,condition?:unknown)=>{const f=new URLSearchParams({p_process:process});if(condition!==undefined)f.set('condition',typeof condition==='string'?condition:JSON.stringify(condition));return f.toString();};
@@ -110,32 +115,39 @@ describe('gated writes: pinned wire values and request classes',()=>{
 
 // ---- R1, R2: review ----------------------------------------------------------------------------------
 describe('gated writes R1, R2: the review',()=>{
-  test('gated_writes_r1_review_sends_only_read_requests_and_reads_the_live_page',async()=>{
+  test('gated_writes_r1_review_sends_only_direct_api_read_requests_without_ui_page_fetch',async()=>{
     const s=await scratch();
     try{
       const lms=fixtureLms();lms.state.allowWrite=false;
+      // Even if both UI pages would fail with HTTP 500 or 0 bytes, the direct-API review never fetches them.
+      lms.state.pages.book_incorrect='';lms.state.pages.clinic='';
       const h=harness(s.ledger,{lms});
       const book:any=await h.service.review(bookInput());
       expect(book).toMatchObject({status:'reviewed',kind:'book_incorrect',wireSha256:pageHashes().bookIncorrect,academyWrites:0,
         change:{kind:'book_incorrect',studentKey:STUDENT,courseKey:COURSE,bookNo:BOOK,testingNos:[TESTING]}});
-      expect(sig(lms)).toEqual([`GET ${PAGE_BOOK} getTextBookMain read`,`POST ${SELECT} getWrongAnswerNoteResult read`]);
+      expect(sig(lms)).toEqual([`POST ${SELECT} getWrongAnswerNoteResult read`]);
       lms.requests.length=0;
       const clinic:any=await h.service.review(clinicInput());
       expect(clinic).toMatchObject({status:'reviewed',kind:'clinic',wireSha256:pageHashes().clinic,scopeKey:SAVE_SCOPE_CLINIC});
-      // The clinic review also reads the source attempt's score view (no creation), to refuse an attempt without a wrong item.
-      expect(sig(lms)).toEqual([`GET ${PAGE_CLINIC} Main read`,`POST ${SELECT} getStudyResultSingleTestingSingleUser read`]);
+      // The clinic review reads only the source attempt's score view on TestpageSelectExServlet (0 UI-page GETs, 0 writes).
+      expect(sig(lms)).toEqual([`POST ${SELECT} getStudyResultSingleTestingSingleUser read`]);
       expect(lms.writes()).toEqual([]);
     }finally{await s.cleanup();}
   });
-  test('gated_writes_r1_a_drifted_or_missing_handler_is_a_wire_hash_mismatch_with_0_write_requests',async()=>{
+  test('gated_writes_r1_drifted_or_failed_scope_readback_refuses_before_token_with_0_writes',async()=>{
     const s=await scratch();
     try{
-      for(const [kind,input,drift] of [['book_incorrect',bookInput(),bookPage('var n = 2; return n + 1;')],['clinic',clinicInput(),clinicPage('var m = 9; return m;')],
-        ['book_incorrect',bookInput(),'<html>no handler</html>'],['clinic',clinicInput(),clinicPage().replace('externOnCreateOneClinicPaper','somethingElse')],
-        ['clinic',clinicInput(),clinicPage()+clinicPage()]] as const){
-        const lms=fixtureLms();lms.state.allowWrite=false;lms.state.pages[kind]=drift;
+      for(const [label,input,setup,expectedCode] of [
+        ['book note drifted json',bookInput(),(lms:FixtureLms)=>{lms.state.noteAnswer=()=>'<html>broken</html>';},'clinic_scope_unresolved'],
+        ['book note http 500',bookInput(),(lms:FixtureLms)=>{lms.state.noteAnswer=()=>new Response('err',{status:500});},'clinic_scope_unresolved'],
+        ['clinic score result not OK',clinicInput(),(lms:FixtureLms)=>{lms.state.scoreAnswer=()=>JSON.stringify({result:'FAIL'});},'clinic_response_unverified'],
+        ['clinic score empty print_list',clinicInput(),(lms:FixtureLms)=>{lms.state.scoreAnswer=()=>JSON.stringify({result:'OK',print_list:[]});},'clinic_response_unverified'],
+        ['clinic score foreign student',clinicInput(),(lms:FixtureLms)=>{lms.state.scoreAnswer=()=>JSON.stringify({result:'OK',print_list:[{pri_no:78888,exam_list:[{exam_no:1}]}]});},'clinic_response_unverified'],
+        ['clinic score http 500',clinicInput(),(lms:FixtureLms)=>{lms.state.scoreAnswer=()=>new Response('err',{status:500});},'clinic_source_failed'],
+      ] as const){
+        const lms=fixtureLms();lms.state.allowWrite=false;setup(lms);
         const out:any=await harness(s.ledger,{lms}).service.review(input);
-        expect({kind,status:out.status,code:out.code,writes:lms.writes().length}).toEqual({kind,status:'refused',code:'wire_hash_mismatch',writes:0});
+        expect({label,status:out.status,code:out.code,writes:lms.writes().length}).toEqual({label,status:'refused',code:expectedCode,writes:0});
       }
       expect(readFileSync(s.ledger,'utf8')).toBe('');
     }finally{await s.cleanup();}
@@ -349,21 +361,41 @@ describe('gated writes R3 to R7: refusals before any request',()=>{
       expect(await h.service.save(h.approve(review))).toMatchObject({status:'saved'});
     }finally{await s.cleanup();}
   });
-  test('gated_writes_r6_a_wire_hash_that_drifted_since_the_review_refuses_before_the_write',async()=>{
+  test('gated_writes_r6_a_pinned_wire_hash_change_since_review_refuses_with_0_http_requests',async()=>{
     const s=await scratch();
     try{
-      for(const [input,kind,page] of [[clinicInput(),'clinic',clinicPage('var m = 3; return m;')],[bookInput(),'book_incorrect',bookPage('var n = 5; return n;')]] as const){
+      for(const [input,kind] of [[clinicInput(),'clinic'],[bookInput(),'book_incorrect']] as const){
         const h=harness(s.ledger),review=await h.reviewed(input);
-        h.lms.requests.length=0;h.lms.state.pages[kind]=page;
-        const out:any=await h.service.save(h.approve(review));
+        const lms2=fixtureLms();
+        // A save running with a different pinned hash (e.g. after a wire change) refuses before any HTTP request or ledger attempt.
+        const drifted=new ClinicPaperService(fixturePort(lms2),s.ledger,{now:()=>h.clock.t,expectedWireHashes:{bookIncorrect:'1'.repeat(64),clinic:'2'.repeat(64)}});
+        const out:any=await drifted.save(h.approve(review));
         expect({kind,status:out.status,code:out.code,academyWrites:out.academyWrites}).toEqual({kind,status:'refused',code:'wire_hash_mismatch',academyWrites:0});
-        expect(sig(h.lms)).toHaveLength(1);
-        expect(h.lms.requests[0]).toMatchObject({method:'GET',role:'read'});
-        expect(h.lms.writes()).toEqual([]);
-        // The token is consumed and the attempt is settled absent: nothing was written.
-        expect(stepsOf(h).slice(-2)).toEqual(['before_write:open','reconciled:absent']);
-        expect(await h.service.save(h.approve(review))).toMatchObject({code:'review_token_invalid'});
+        expect(lms2.requests).toEqual([]);
+        expect(h.attempts()).toEqual([]);
       }
+    }finally{await s.cleanup();}
+  });
+  test('gated_writes_r6_pre_write_readback_drift_refuses_before_write_and_settles_absent',async()=>{
+    const s=await scratch();
+    try{
+      // Clinic pre-write score readback drifted between review and save: 0 writes, attempt settled absent.
+      const h1=harness(s.ledger),r1=await h1.reviewed(clinicInput());
+      h1.lms.requests.length=0;h1.lms.state.scoreAnswer=()=>JSON.stringify({result:'FAIL'});
+      const o1:any=await h1.service.save(h1.approve(r1));
+      expect({status:o1.status,code:o1.code,academyWrites:o1.academyWrites}).toEqual({status:'refused',code:'clinic_response_unverified',academyWrites:0});
+      expect(sig(h1.lms)).toEqual([`POST ${SELECT} getStudyResultSingleTestingSingleUser read`]);
+      expect(h1.lms.writes()).toEqual([]);
+      expect(stepsOf(h1).slice(-2)).toEqual(['before_write:open','reconciled:absent']);
+      expect(await h1.service.save(h1.approve(r1))).toMatchObject({code:'review_token_invalid'});
+      // Book wrong-note pre-write readback lost the frozen testingNo between review and save: 0 writes, attempt settled absent.
+      const h2=harness(s.ledger),r2=await h2.reviewed(bookInput());
+      h2.lms.requests.length=0;h2.lms.state.noteTestingNos=[TESTING2];
+      const o2:any=await h2.service.save(h2.approve(r2));
+      expect({status:o2.status,code:o2.code,academyWrites:o2.academyWrites}).toEqual({status:'refused',code:'clinic_scope_unresolved',academyWrites:0});
+      expect(sig(h2.lms)).toEqual([`POST ${SELECT} getWrongAnswerNoteResult read`]);
+      expect(h2.lms.writes()).toEqual([]);
+      expect(stepsOf(h2).slice(-2)).toEqual(['before_write:open','reconciled:absent']);
     }finally{await s.cleanup();}
   });
   test('gated_writes_r7_a_key_that_number_cannot_carry_exactly_is_refused_at_review_and_save_with_0_http_requests',async()=>{
@@ -385,6 +417,7 @@ describe('gated writes R3 to R7: refusals before any request',()=>{
       expect(lms.requests).toEqual([]);
       // Every accepted key is posted as the same number: 15 digits convert exactly.
       const exact=harness(join(s.dir,'exact.jsonl'));
+      exact.lms.state.scoreAnswer=()=>JSON.stringify({result:'OK',print_list:[{p_no:Number(PAPER),pri_no:Number(ok15),exam_list:[{exam_no:1,lecture_key:5001,scoring_result:'X'}]}]});
       const {out}=await exact.saved(clinicInput({studentKey:ok15,testingNo:ok15}));
       expect(out.status==='saved'||out.status==='unverified').toBe(true);
       expect(String(write(exact.lms).condition!.pri_no)).toBe(ok15);expect(String(write(exact.lms).condition!.testing_no)).toBe(ok15);
@@ -427,12 +460,12 @@ describe('gated writes R8, R14: the save and its readback',()=>{
       const clinic=harness(s.ledger),c=await clinic.saved(clinicInput({createAdvance:true}));
       expect(c.out).toMatchObject({status:'saved',kind:'clinic',scopeKey:SAVE_SCOPE_CLINIC,academyWrites:1,parentSends:0,automaticRetryAllowed:false,readback:'scope_confirmed_by_read_only_request'});
       expect(c.out.printListSha256).toMatch(/^[a-f0-9]{64}$/);expect(c.out.paperKeys).toEqual(['99101']);
-      expect(sig(clinic.lms).slice(2)).toEqual([`GET ${PAGE_CLINIC} Main read`,`POST ${SELECT} getStudyResultSingleTestingSingleUser write`,`POST ${SELECT} getStudyResultSingleTestingSingleUser read`]);
+      expect(sig(clinic.lms).slice(1)).toEqual([`POST ${SELECT} getStudyResultSingleTestingSingleUser read`,`POST ${SELECT} getStudyResultSingleTestingSingleUser write`,`POST ${SELECT} getStudyResultSingleTestingSingleUser read`]);
       // The readback is the score view of the attempt: score.create 1 and no creation.
       expect(clinic.lms.requests.at(-1)!.condition).toEqual({testing_no:Number(TESTING),pri_no:Number(STUDENT),student_name:'',score:{create:1},incorrect:{create:0},similar:{create:0},advance:{create:0},report:{create:0}});
       const book=harness(join(s.dir,'book.jsonl')),b=await book.saved(bookInput());
       expect(b.out).toMatchObject({status:'saved',kind:'book_incorrect',scopeKey:SAVE_SCOPE_BOOK,academyWrites:1});
-      expect(sig(book.lms).slice(2)).toEqual([`GET ${PAGE_BOOK} getTextBookMain read`,`POST ${SELECT} getStudyResultSingleTestingSingleUser write`,`POST ${SELECT} getWrongAnswerNoteResult read`]);
+      expect(sig(book.lms).slice(1)).toEqual([`POST ${SELECT} getWrongAnswerNoteResult read`,`POST ${SELECT} getStudyResultSingleTestingSingleUser write`,`POST ${SELECT} getWrongAnswerNoteResult read`]);
       expect(stepsOf(book)).toEqual(['before_write:open','write_dispatched:open','response_received:open','reconciled:persisted']);
       const done=book.attempts().at(-1)!;
       expect(done).toMatchObject({tool:CLINIC_TOOL_FAMILY,studentKey:STUDENT,scopeKey:SAVE_SCOPE_BOOK,state:'persisted',paperKeys:['99101']});
@@ -451,9 +484,9 @@ describe('gated writes R8, R14: the save and its readback',()=>{
         ['exam item without a key',lms=>{lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:[{p_no:1,exam_list:[{lecture_key:1}]}]});},'clinic_response_unverified','response_unparsed'],
         ['another student paper',lms=>{lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:[{pri_no:78888,exam_list:[{exam_no:1}]}]});},'clinic_response_unverified','response_unparsed'],
         ['not json',lms=>{lms.state.writeAnswer=()=>'<html>error</html>';},'clinic_response_unverified','response_unparsed'],
-        ['readback refused',lms=>{lms.state.scoreAnswer=()=>new Response('denied',{status:403});},'clinic_readback_unverified','response_received'],
-        ['readback without papers',lms=>{lms.state.scoreAnswer=()=>JSON.stringify({result:'OK',print_list:[]});},'clinic_readback_unverified','response_received'],
-        ['readback result not OK',lms=>{lms.state.scoreAnswer=()=>JSON.stringify({result:'FAIL'});},'clinic_readback_unverified','response_received'],
+        ['readback refused',lms=>{lms.state.onRequest=r=>{if(r.role==='write')lms.state.scoreAnswer=()=>new Response('denied',{status:403});};},'clinic_readback_unverified','response_received'],
+        ['readback without papers',lms=>{lms.state.onRequest=r=>{if(r.role==='write')lms.state.scoreAnswer=()=>JSON.stringify({result:'OK',print_list:[]});};},'clinic_readback_unverified','response_received'],
+        ['readback result not OK',lms=>{lms.state.onRequest=r=>{if(r.role==='write')lms.state.scoreAnswer=()=>JSON.stringify({result:'FAIL'});};},'clinic_readback_unverified','response_received'],
       ];
       for(const [label,setup,code,step] of answers){
         const h=harness(s.ledger);setup(h.lms);
@@ -472,9 +505,10 @@ describe('gated writes R8, R14: the save and its readback',()=>{
         expect({label,second:second.status,code:second.code}).toEqual({label,second:'refused',code:'reconcile_blocks_retry'});
         await rm(s.ledger,{force:true});
       }
-      // A book readback that lost one reviewed testing number is unverified too.
+      // A book readback that lost one reviewed testing number after the write is unverified too.
       const book=harness(s.ledger);book.lms.state.noteTestingNos=[TESTING,TESTING2];
-      const review=await book.reviewed(bookInput());book.lms.state.noteTestingNos=[TESTING];
+      const review=await book.reviewed(bookInput());
+      book.lms.state.onRequest=r=>{if(r.role==='write')book.lms.state.noteTestingNos=[TESTING];};
       expect(await book.service.save(book.approve(review))).toMatchObject({status:'unverified',code:'clinic_readback_unverified'});
     }finally{await s.cleanup();}
   });
@@ -697,7 +731,7 @@ describe('gated writes R10: the private attempt ledger',()=>{
       const seen:string[][]=[];
       h.lms.state.onRequest=req=>{seen.push([req.method+' '+req.route,...(existsSync(s.ledger)?readFileSync(s.ledger,'utf8').split('\n').filter(Boolean).map(l=>{const r=JSON.parse(l);return r.kind==='attempt'?r.step+':'+r.state:r.kind;}):[])]);};
       expect(await h.service.save(h.approve(review))).toMatchObject({status:'saved'});
-      expect(seen.map(x=>x[0])).toEqual([`GET ${PAGE_BOOK} getTextBookMain`,`POST ${SELECT} getStudyResultSingleTestingSingleUser`,`POST ${SELECT} getWrongAnswerNoteResult`]);
+      expect(seen.map(x=>x[0])).toEqual([`POST ${SELECT} getWrongAnswerNoteResult`,`POST ${SELECT} getStudyResultSingleTestingSingleUser`,`POST ${SELECT} getWrongAnswerNoteResult`]);
       // The attempt is open before the pre-write read, and write_dispatched is on disk before the write request leaves.
       expect(seen[0]!.slice(1)).toEqual(['reviewed','before_write:open']);
       expect(seen[1]!.slice(1)).toEqual(['reviewed','before_write:open','write_dispatched:open']);
@@ -710,7 +744,7 @@ describe('gated writes R10: the private attempt ledger',()=>{
     try{
       const h=harness(s.ledger),review=await h.reviewed(clinicInput());
       // The ledger becomes group-readable while the pre-write read is in flight: write_dispatched cannot be recorded.
-      h.lms.state.onRequest=async req=>{if(req.method==='GET')await chmod(s.ledger,0o640);};
+      h.lms.state.onRequest=async req=>{if(req.role==='read')await chmod(s.ledger,0o640);};
       const out:any=await h.service.save(h.approve(review));
       expect(out).toMatchObject({status:'refused',code:'ledger_unavailable',academyWrites:0});
       expect(h.lms.writes()).toEqual([]);
@@ -886,8 +920,8 @@ describe('gated writes R12, R13: the review reconciles an unresolved attempt by 
   test('gated_writes_r12_r13_a_crashed_save_is_reconciled_end_to_end_through_the_review',async()=>{
     const s=await scratch();
     try{
-      // The write was answered but the readback failed: the attempt is open at response_received; the next review reads the scope back.
-      const h=harness(s.ledger);h.lms.state.scoreAnswer=()=>new Response('denied',{status:503});
+      // The write was answered but the post-write readback failed: the attempt is open at response_received; the next review reads the scope back.
+      const h=harness(s.ledger);h.lms.state.onRequest=r=>{if(r.role==='write')h.lms.state.scoreAnswer=()=>new Response('denied',{status:503});};
       const {out}=await h.saved(clinicInput());
       expect(out).toMatchObject({status:'unverified',code:'clinic_readback_unverified'});
       expect(await h.service.review(clinicInput())).toMatchObject({status:'refused',code:'reconcile_blocks_retry'});
@@ -967,8 +1001,8 @@ describe('review sources: testingSources beside the book_incorrect change',()=>{
       expect(Object.keys(all.change).sort()).toEqual(['bookNo','courseKey','kind','studentKey','testingNos']);
       expect(all.reviewToken).toBe(reviewTokenOf({tool:CLINIC_TOOL_FAMILY,change:all.change,studentKey:STUDENT,scopeKey:SAVE_SCOPE_BOOK,wireSha256:pageHashes().bookIncorrect,expiresAt:all.expiresAt}));
       expect(h.records().find((r:any)=>r.reviewToken===all.reviewToken)).toMatchObject({kind:'reviewed',changeSha256:changeSha256Of(all.change)});
-      // The review reads only the note it reads today (one wire page and one note read), and sends no write.
-      expect(sig(lms).slice(-2)).toEqual([`GET ${PAGE_BOOK} getTextBookMain read`,`POST ${SELECT} getWrongAnswerNoteResult read`]);
+      // The review reads only the direct-API wrong-answer note (0 UI-page GETs) and sends no write.
+      expect(sig(lms).slice(-1)).toEqual([`POST ${SELECT} getWrongAnswerNoteResult read`]);
       expect(lms.writes()).toEqual([]);
       // A clinic review has no review sources.
       expect((await h.reviewed(clinicInput())).testingSources).toBeUndefined();

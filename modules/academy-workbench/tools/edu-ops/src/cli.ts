@@ -227,7 +227,406 @@ function assertMaxPositionals(positionals: readonly string[], max: number, cmd: 
   }
 }
 
-export function renderHelp(topic?: string): string {
+const GLOBAL_FLAGS_SHORT = `Global Flags:
+  --json                 Structured JSON output (default)
+  --format json|table    Output format (json or compact Markdown table)
+  --fresh                Bypass cache and read live from LMS
+  --cache-only           Forbid LMS HTTP calls; answer from local academy_read@3 cache only
+  --store-dir <dir>      Override academy_read@3 store directory (default: /var/lib/academy-read)
+  --session-cache <path> Override owner session cache file path
+  --no-session-cache     Do not read/write owner session cache
+  -h, --help             Show help`;
+
+const COMMAND_HELP: Readonly<Record<string, string>> = {
+  doctor: `Usage: edu-ops doctor | status [global flags]
+
+Inspect the canonical LMS account lock, owner session cache, academy_read@3 SQLite store, release provenance, and sql_cache_tier_health watermarks. Runs strictly locally (0 LMS calls).`,
+  status: `Usage: edu-ops status | doctor [global flags]
+
+Alias for "edu-ops doctor". Inspects lock, session cache, academy_read@3 store, and watermark health (0 LMS calls).`,
+  sync: `Usage: edu-ops sync [--tier 0|1|2|all] [flags]
+
+Incremental watermark sync into academy_read@3 SQLite + atomic 0600 spool.
+
+Flags:
+  --tier <0|1|2|all>     Comma-list of tiers or "all" (default: all)
+  --student <key>        Limit sync to one student key
+  --since <YYYY-MM-DD>   Start date for incremental sync
+  --date <YYYY-MM-DD>    Target date
+  --school-level <lvl>   Catalog school level (elementary|middle|high)
+  --cl1..--cl3 <int>     Item-bank curriculum levels
+  --pat-no <n>           Item-bank pattern number`,
+  student: `Usage: edu-ops student [list|show] [<student>] [flags]
+
+Roster list (no student) or single student courses, workbooks, and class status (0 writes).
+
+Flags:
+  --student-key <key>    Explicit numeric student key
+  --student-name <name>  Explicit student name
+  --teacher <teacherKey> Colleague/transfer read scope
+  --course-key <key>     Filter/inspect a specific course
+  --branch-wide          Search across the whole branch
+  --reserved             Include reserved students
+  --units                Include course units`,
+  brief: `Usage: edu-ops brief <student> [flags]
+
+Composite student lesson brief (<10ms local cache fast path; 0 writes).
+
+Flags:
+  --student-key <key>    Explicit numeric student key
+  --student-name <name>  Explicit student name
+  --date <YYYY-MM-DD>    Lesson date (default: today)
+  --days <int>           Assessment lookback days
+  --book <label>         Include book report summary for matching book label
+  --teacher <teacherKey> Colleague/transfer read scope`,
+  'textbook-results': `Usage: edu-ops textbook-results <student> [flags]
+Alias: edu-ops textbook results <student> [flags]
+
+Textbook wrong-note and per-section O/X results (0 writes).
+
+Flags:
+  --student-key <key>    Explicit numeric student key
+  --student-name <name>  Explicit student name
+  --book <label>         Textbook label
+  --book-no <n>          Explicit numeric book_no
+  --course-key <key>     Explicit numeric course_key
+  --unit <code>          Unit filter (e.g. 4, 4-5)
+  --section-kind <kind>  Section kind filter
+  --teacher <teacherKey> Colleague/transfer read scope`,
+  textbook: `Usage: edu-ops textbook results <student> [flags]
+
+Subcommands:
+  results <student>      Textbook wrong-note and O/X section results (alias for textbook-results)
+
+Flags:
+  --book <label> | --book-no <n> | --course-key <key> | --unit <code> | --section-kind <k> | --teacher <k>`,
+  assessments: `Usage: edu-ops assessments [<student>] [flags]
+
+Assessment history (DA/FA/NA/DailyTest/NewDiag; 0 writes).
+
+Flags:
+  --student-key <key>    Explicit numeric student key
+  --student-name <name>  Explicit student name
+  --since / --start-date <YYYY-MM-DD>
+  --end-date <YYYY-MM-DD>
+  --type <all|da|fa|na|dailytest|new_diag>
+  --testing-no <n>       Filter by testing_no
+  --paper-no <n>         Filter by paper_no
+  --unit <code>          Filter by unit code
+  --teacher <teacherKey> Colleague/transfer read scope
+  --answers              Include per-item answer sheet`,
+  paper: `Usage: edu-ops paper [show] [<paperNo|#code>] [flags]
+
+Paper exam rows, score weights, and optional attempt score list (0 writes).
+
+Flags:
+  --paper-no <n>         Numeric paper number
+  --paper-code <#code>   Printed paper code (#...)
+  --print-case <case>    teacher_paper|student_paper|answer_paper (or 1|2|3)
+  --testing-no <n>       Include attempt score list
+  --student <key|name>   Student selector when querying --testing-no`,
+  items: `Usage: edu-ops items [info] <labels...> [global flags]
+Alias: edu-ops item info <labels...>
+
+Official answers, unit/pattern metadata, and direct storage.studyq.net preview URLs (0 writes).`,
+  item: `Usage: edu-ops item info <labels...> [global flags]
+
+Subcommands:
+  info <labels...>       Item metadata & storage.studyq.net preview URLs (alias for items)`,
+  catalog: `Usage: edu-ops catalog [flags]
+
+Tier 0 textbook PDF catalog and TOC lookup (0 writes).
+
+Flags:
+  --book <name>          Textbook name
+  --unit <code>          Unit code
+  --query <text>         Search query
+  --school-level <lvl>   elementary|middle|high
+  --kind <kind>          sample|answer|repair|daily|other|all`,
+  prestudy: `Usage: edu-ops prestudy [<student>] [flags]
+
+Tier 2 (10m TTL) pre-study videos and AI reports (0 writes).
+
+Flags:
+  --student-key <key>    Explicit numeric student key
+  --student-name <name>  Explicit student name
+  --status <all|waiting|completed>
+  --prestudy-key <k>     Specific pre-study record key
+  --analysis-key <k>     Specific AI analysis key
+  --teacher <teacherKey> Colleague/transfer read scope`,
+  dailyrecord: `Usage: edu-ops dailyrecord get <student> [flags]
+
+Subcommands:
+  get <student>          Read DailyRecord (Tier 1 past / Tier 2 today; 0 writes)
+
+Flags:
+  --student-key <key>    Explicit numeric student key
+  --student-name <name>  Explicit student name
+  --date <YYYY-MM-DD>    Single date (default: today)
+  --dates <d1,d2,...>    Comma-separated dates
+  --for-write            Bypass cache and read live authoritative state
+  --teacher <teacherKey> Colleague/transfer read scope`,
+  'dailyrecord get': `Usage: edu-ops dailyrecord get <student> [flags]
+
+Read DailyRecord for one student (0 writes).
+
+Flags:
+  --student-key <key>    Explicit numeric student key
+  --student-name <name>  Explicit student name
+  --date <YYYY-MM-DD>    Single date (default: today)
+  --dates <d1,d2,...>    Comma-separated dates
+  --for-write            Bypass cache and fetch live authoritative record + reportSeq
+  --teacher <teacherKey> Colleague/transfer read scope`,
+  cism: `Usage: edu-ops cism get [--date <d> | --month <YYYY-MM>] [--teacher <k>]
+
+Subcommands:
+  get                    Read Tier 1 weekly/monthly CISM report (0 writes)`,
+  'cism get': `Usage: edu-ops cism get [flags]
+
+Read Tier 1 weekly/monthly CISM report (0 writes).
+
+Flags:
+  --date <YYYY-MM-DD>    Date inside target week
+  --month <YYYY-MM>      Target month
+  --teacher <teacherKey> Colleague/transfer read scope`,
+  attendance: `Usage: edu-ops attendance [flags]
+
+Tier 2 (10m TTL) monthly/window attendance log (0 writes).
+
+Flags:
+  --date <YYYY-MM-DD>    Single date
+  --month <YYYY-MM>      Month selector
+  --start-date <d>       Window start date
+  --end-date <d>         Window end date
+  --group-key <key>      Filter by class/group key`,
+  alimtalk: `Usage: edu-ops alimtalk <list|plan|send|cancel> [flags]
+
+Subcommands:
+  list [<student>]       Read-only Alimtalk dispatch history (0 writes)
+  plan                   Dry-run plan + dedup check -> emits planSha256 (0 writes)
+  send                   Single-gate send (--plan <f> --approve <sha256>; 0 auto-retries)
+  cancel                 Cancel scheduled (reserved) Alimtalk (--dry-run | --approve <sha256>)
+
+Run "edu-ops alimtalk <subcommand> --help" for subcommand flags.`,
+  'alimtalk list': `Usage: edu-ops alimtalk list [<student>] [flags]
+
+Tier 1 read-only Alimtalk dispatch history (keys & status only; 0 writes).
+
+Flags:
+  --student-key <key>    Explicit numeric student key
+  --student-name <name>  Explicit student name
+  --since / --start-date <YYYY-MM-DD>
+  --end-date <YYYY-MM-DD>`,
+  'alimtalk plan': `Usage: edu-ops alimtalk plan --date <YYYY-MM-DD> (--student <name|key> | --target <report_seq>) [flags]
+
+Dry-run plan + live dedup check -> emits deterministic planSha256 (0 writes).
+
+Flags:
+  --date <YYYY-MM-DD>    Report date (required)
+  --student <name|key>   Resolve report_seq from DailyRecord (exclusive with --target/--targets)
+  --target <report_seq>  Target report_seq (repeatable)
+  --targets <s1,s2>      Comma-separated target report_seqs (repeatable)
+  --all-seq / --all-seqs Optional full report_seq list for send page
+  --reserve "YYYY-MM-DD HH:mm"  Schedule reserved send instead of immediate send
+  --allow-resend         Allow resending already-sent target (bound into planSha256)
+  --report-input <file>  Optional SetDailyReportData JSON to pre-validate
+  --out <file>           Save plan JSON (mode 0600)
+
+Refusal codes: alimtalk_already_sent, alimtalk_target_not_found, study_report_not_created.`,
+  'alimtalk send': `Usage: edu-ops alimtalk send --plan <file> --approve <planSha256> [flags]
+
+Single-gate StudyReport save (optional) + Alimtalk dispatch (0 auto-retries, mandatory readback).
+
+Flags:
+  --plan <file>          Saved plan JSON from "alimtalk plan --out"
+  --approve <sha256>     64-hex planSha256 approved by teacher (required unless --dry-run)
+  --dry-run              Preview/verify plan without writing (0 writes)
+  --date <YYYY-MM-DD>    Report date (when omitting --plan)
+  --target / --targets   Target report_seq(s) (when omitting --plan)
+  --all-seq / --all-seqs Full report_seq list (when omitting --plan)
+  --reserve "YYYY-MM-DD HH:mm"  Scheduled send datetime
+  --allow-resend         Allow resending already-sent target
+  --report-input <file>  Optional SetDailyReportData JSON (saved + verified before send)
+  --out <file>           Save dry-run plan JSON
+
+Refusal codes: user_approval_required, approval_plan_mismatch, approval_expired, alimtalk_already_sent.`,
+  'alimtalk cancel': `Usage: edu-ops alimtalk cancel --alim-key <key> (--dry-run | --approve <planSha256>) [flags]
+
+Cancel a scheduled (reserved) Alimtalk dispatch (0 auto-retries, mandatory readback).
+
+Flags:
+  --alim-key <key>       Numeric alim_key (or positional arg)
+  --dry-run              Compute deterministic planSha256 (0 HTTP calls)
+  --approve <sha256>     64-hex planSha256 approved by teacher
+  --date <YYYY-MM-DD>    Optional report date for page cross-check
+  --target / --targets   Optional report_seq(s)
+  --all-seq / --all-seqs Optional full report_seq list
+
+Refusal codes: alimtalk_not_cancellable, user_approval_required, approval_plan_mismatch.`,
+  exam: `Usage: edu-ops exam <draft|curate|save|assign> [flags]
+
+Interactive monthly exam workflow (fa testgubun: 1161=현행 월말평가, 1260=선행 월말평가; decoupled Save/Assign).
+
+Subcommands:
+  draft                  Create local JSON blueprint (max 60 items, 0 writes)
+  curate                 Apply add/remove/swap/reorder/set_points to blueprint (0 writes)
+  save                   Decoupled Steps A+B ONLY -> paperNo (0 TestHangServlet calls)
+  assign                 Decoupled Step C ONLY -> student-only iden=1 (0 TestPageRegServlet calls)
+
+Run "edu-ops exam <subcommand> --help" for subcommand flags.`,
+  'exam draft': `Usage: edu-ops exam draft --test-name <name> --test-gubun <id> --candidates <file> [flags]
+
+Create local monthly_exam_blueprint_v4 JSON with preview URLs & balance report (0 writes).
+
+Flags:
+  --test-name <name>     Exam title (required)
+  --test-gubun <id>      Pinned fa testgubun (1161, 1260, 1180, 1261, 1162, 1163, 1550, 1190, 2030)
+  --candidates <file>    Candidates JSON file (required)
+  --wrong-history <file> Optional wrong-history JSON array
+  --target-count <int>   Target item count
+  --max-items <int>      Item cap (default: 60)
+  --no-boost-wrong       Disable wrong-history prioritization
+  --preserve-order       Keep candidate input order instead of OMR grouping
+  --private-chk <1>      Must be 1 (private scope; 0 -> public_scope_forbidden)
+  --out <file>           Write blueprint JSON (mode 0600)`,
+  'exam curate': `Usage: edu-ops exam curate --draft <file> [flags]
+
+Deterministic blueprint curation (0 writes).
+
+Flags:
+  --draft / --blueprint <file>  Input blueprint JSON (required)
+  --ops <file>           JSON file of curation ops
+  --op-json <json>       Inline JSON curation op (repeatable)
+  --remove <itemKey>     Remove item by key (repeatable)
+  --set-points <k>=<pt>  Set points for item key (repeatable)
+  --reorder-omr          Sort items in obj -> sbj -> des OMR order
+  --out <file>           Output blueprint path
+  --in-place             Overwrite --draft in place`,
+  'exam save': `Usage: edu-ops exam save --draft <file> (--dry-run | --approve <planSha256>) [flags]
+
+Decoupled Steps A+B ONLY (Auto -> SaveMunhang -> CheckMunhang -> Save; 0 TestHangServlet calls).
+
+Flags:
+  --draft / --blueprint <file>  Blueprint JSON (required)
+  --dry-run              Emit deterministic planSha256 with 0 HTTP calls
+  --plan-out <file>      Save dry-run plan JSON
+  --plan <file>          Saved plan JSON to execute
+  --approve <sha256>     64-hex planSha256 approved by teacher
+  --allow-non-100-points Allow total points != 100`,
+  'exam assign': `Usage: edu-ops exam assign --paper-no <n> (--targets <file> | --target-json <json>) --start <dt> --end <dt> --minutes <n> (--dry-run | --approve <sha256>)
+
+Decoupled Step C ONLY (TestHangServlet Main -> Validate -> Save -> Validate readback; student-only iden=1).
+
+Flags:
+  --paper-no / --test-no <n>     Numeric paper number
+  --draft / --blueprint <file>   Optional blueprint for testName & munhangCount defaults
+  --test-name <name>             Exam title
+  --munhang-count <int>          Item count
+  --targets <file>               Student targets JSON file
+  --target-json <json>           Inline student target JSON (repeatable)
+  --start <YYYY-MM-DDTHH:MM>     Assignment start datetime
+  --end <YYYY-MM-DDTHH:MM>       Assignment end datetime
+  --minutes / --testing-minutes <int>  Duration in minutes (1..300)
+  --plan <file>                  Saved assign plan JSON
+  --plan-out <file>              Save dry-run plan JSON
+  --dry-run                      Emit deterministic planSha256 with 0 HTTP calls
+  --approve <sha256>             64-hex planSha256 approved by teacher
+
+Refusal codes: class_target_deferred, public_scope_forbidden, assign_duplicate.`,
+  pdf: `Usage: edu-ops pdf <status|report|paper|vm-start|vm-stop> [flags]
+
+2-Tier exact vendor .exe PDF router (local PC primary -> GCP Seoul Windows VM fallback; 0 LMS flock).
+
+Subcommands:
+  status [--check-gcp]           Probe local PC and optional GCP VM readiness
+  report --report-type <t> --input <json> --output <pdf> [--target auto|pc|gcp]
+  paper --input <json> --output <pdf> --school-key <k> --teacher-key <k> [--target auto|pc|gcp]
+  vm-start | vm-stop             Start or stop Tier 2 GCP Seoul Windows VM
+
+Run "edu-ops pdf <subcommand> --help" for subcommand flags.`,
+  'pdf status': `Usage: edu-ops pdf status [--check-gcp] [endpoint flags]
+
+Probe Tier 1 local Windows PC (3s SSH) and optionally Tier 2 GCP Seoul VM (--check-gcp).`,
+  'pdf report': `Usage: edu-ops pdf report --report-type <t> --input <json> --output <pdf> [flags]
+
+Render an official StudyQReport.exe PDF (Haru PDF verified, atomic write).
+
+Flags:
+  --report-type <type>   course_book|cism|diag|new_diag|formative|ganga|na_score|smart_book
+  --input <json>         Input JSON file with keys & blockData
+  --output / --output-path <pdf>  Destination PDF path (never overwritten)
+  --target / --backend <auto|pc|gcp>  Tier selector (default: auto)
+  --no-fallback-on-busy  Refuse pc_busy instead of falling back to GCP`,
+  'pdf paper': `Usage: edu-ops pdf paper --input <json> --output <pdf> --school-key <k> --teacher-key <k> [flags]
+
+Render a StudyQPdfManager.exe + ETestMaker.exe PDF (Haru PDF verified, atomic write).
+
+Flags:
+  --input <json>         Print item JSON file
+  --output / --output-path <pdf>  Destination PDF path (never overwritten)
+  --school-key <key>     Numeric school key (sk)
+  --teacher-key <key>    Numeric teacher key (uk)
+  --from-exam-list       Require add_incorrect_comment (getTestExamList shape)
+  --target / --backend <auto|pc|gcp>  Tier selector (default: auto)
+  --no-fallback-on-busy  Refuse pc_busy instead of falling back to GCP`,
+  'pdf vm-start': `Usage: edu-ops pdf vm-start [--gcp-project <p> --gcp-zone <z> --gcp-instance <i>]
+
+Explicitly start Tier 2 GCP Seoul Windows VM and wait for Tailscale SSH readiness.`,
+  'pdf vm-stop': `Usage: edu-ops pdf vm-stop [--gcp-project <p> --gcp-zone <z> --gcp-instance <i>]
+
+Explicitly stop Tier 2 GCP Seoul Windows VM.`,
+  report: `Usage: edu-ops report <book|official> [flags]
+
+Subcommands:
+  book <studentKey> --course-key <k> --book-no <n> [--student-name <name>]
+  official --view <viewName> [--param key=value ...]`,
+  'report book': `Usage: edu-ops report book <studentKey> --course-key <k> --book-no <n> [--student-name <name>]
+
+Direct JSON course book report (block1..12; 0 writes).`,
+  'report official': `Usage: edu-ops report official --view <viewName> [--param key=value ...]
+
+Direct JSON ReportViewServlet read (0 writes). --param is repeatable.`,
+  'item-bank': `Usage: edu-ops item-bank <categories|types|totals|list|lectures|usage> [flags]
+
+Direct-DB item bank commands (Tier 0 cached, 0 writes).
+
+Subcommands:
+  categories [--cl1..--cl4]                CategoryList curriculum tree
+  types | totals --cl1 --cl2 --cl3 [--cl4] GetTypeTotal pattern counts
+  list --cl1 --cl2 [filters]               GetExamList (50/page) + preview PNG URLs
+  lectures <keys...>                       GetLectureList selected item details
+  usage --date <d> --memo <m> <keys...>    GetLectureListLog usage history
+
+Run "edu-ops item-bank <subcommand> --help" for subcommand flags.`,
+  'item-bank categories': `Usage: edu-ops item-bank categories [--cl1 <n>] [--cl2 <n>] [--cl3 <n>] [--cl4 <n>]
+
+Fetch CategoryList curriculum tree (0 writes).`,
+  'item-bank types': `Usage: edu-ops item-bank types --cl1 <n> --cl2 <n> --cl3 <n> [--cl4 <n>]
+Alias: edu-ops item-bank totals
+
+Fetch GetTypeTotal pattern counts (0 writes).`,
+  'item-bank totals': `Usage: edu-ops item-bank totals --cl1 <n> --cl2 <n> --cl3 <n> [--cl4 <n>]
+
+Alias for "edu-ops item-bank types".`,
+  'item-bank list': `Usage: edu-ops item-bank list --cl1 <n> --cl2 <n> [--cl3 <n>] [--cl4 <n>] [flags]
+
+Fetch GetExamList items with storage.studyq.net PNG preview URLs (0 writes).
+
+Flags:
+  --pat-no / --pattern / --type <n>  Pattern filter
+  --difficulty <d>                   Difficulty filter
+  --page <int>                       Page number (50/page)
+  --limit <int>                      Result cap
+  --offset <int>                     Result offset`,
+  'item-bank lectures': `Usage: edu-ops item-bank lectures <lectureKeys...>
+
+Fetch GetLectureList details for selected item keys (0 writes).`,
+  'item-bank usage': `Usage: edu-ops item-bank usage --date <YYYY-MM-DD> --memo <text> <lectureKeys...>
+
+Fetch GetLectureListLog usage history for item keys (0 writes).`,
+};
+
+export function renderHelp(topic?: string, subtopic?: string): string {
   const general = `edu-ops v${EDU_OPS_VERSION} — CLI-agnostic Academy Operations & 3-Tier academy_read@3 Cache
 
 Usage:
@@ -299,8 +698,15 @@ Global Flags:
   -V, --version          Print version JSON
   -h, --help             Show help
 `;
-  if (!topic) return general;
-  return `Help for "edu-ops ${topic}":\n\n${general}`;
+  if (!topic || topic.startsWith('-')) return general;
+  const cleanSub = subtopic && !subtopic.startsWith('-') ? subtopic : undefined;
+  const subKey = cleanSub ? `${topic} ${cleanSub}` : undefined;
+  const specific = (subKey ? COMMAND_HELP[subKey] : undefined) ?? COMMAND_HELP[topic];
+  if (specific) {
+    const label = subKey && COMMAND_HELP[subKey] ? subKey : topic;
+    return `edu-ops ${label} — help\n\n${specific}\n\n${GLOBAL_FLAGS_SHORT}\n`;
+  }
+  return `Unknown command "${topic}".\n\n${general}`;
 }
 
 
@@ -336,7 +742,7 @@ export async function runCli(
   try {
     // Handle empty args or top-level --help / --version before opening SQLite store.
     if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') {
-      return { exitCode: EXIT_OK, stdout: renderHelp(argv[1]), stderr: '' };
+      return { exitCode: EXIT_OK, stdout: renderHelp(argv[1], argv[2]), stderr: '' };
     }
     if (argv.includes('--version') || argv.includes('-V')) {
       const payload: CliSuccess = {
@@ -352,7 +758,8 @@ export async function runCli(
     const cmd = argv[0]!;
     const rest = argv.slice(1);
     if (rest.includes('--help') || rest.includes('-h')) {
-      return { exitCode: EXIT_OK, stdout: renderHelp(cmd), stderr: '' };
+      const sub = rest.find((a) => !a.startsWith('-'));
+      return { exitCode: EXIT_OK, stdout: renderHelp(cmd, sub), stderr: '' };
     }
 
     // Extract global store/session paths early (validated strictly per command below).
@@ -517,6 +924,36 @@ export async function runCli(
           data,
         };
         return { exitCode: EXIT_OK, stdout: formatCliOutput(result, format), stderr: '' };
+      };
+
+      const finishWrite = (
+        commandName: string,
+        data: Record<string, unknown>,
+        uncertainReasonCode: string | null,
+      ): CliOutput => {
+        if (uncertainReasonCode === null) {
+          return finish(commandName, data);
+        }
+        const payload = {
+          ok: false as const,
+          status: 'unverified' as const,
+          schemaVersion: SCHEMA_VERSION,
+          exitCode: EXIT_UNAVAILABLE,
+          command: commandName,
+          causeClass: 'system_error' as const,
+          reasonCode: uncertainReasonCode,
+          effectStatus: 'uncertain' as const,
+          automaticRetryAllowed: false as const,
+          checked: [commandName],
+          nextAction:
+            'Write effect is uncertain; reconcile via read-only commands before taking further action. Never retry an uncertain write unchanged.',
+          data,
+        };
+        return {
+          exitCode: EXIT_UNAVAILABLE,
+          stdout: JSON.stringify(payload, null, 2) + '\n',
+          stderr: '',
+        };
       };
 
       // ---- doctor / status ----
@@ -989,7 +1426,13 @@ export async function runCli(
             approve: strFlag(parsed.flags, 'approve'),
             outPath: strFlag(parsed.flags, 'out'),
           });
-          return finish('alimtalk send', data as unknown as Record<string, unknown>);
+          const uncertainReason =
+            !data.dryRun && data.studyReport?.status === 'uncertain'
+              ? data.studyReport.reasonCode
+              : !data.dryRun && data.dispatch && data.dispatch.effectStatus === 'uncertain'
+                ? data.dispatch.reasonCode
+                : null;
+          return finishWrite('alimtalk send', data as unknown as Record<string, unknown>, uncertainReason);
         }
 
         if (sub === 'cancel') {
@@ -1017,7 +1460,11 @@ export async function runCli(
             dryRun: boolFlag(parsed.flags, 'dry-run'),
             approve: strFlag(parsed.flags, 'approve'),
           });
-          return finish('alimtalk cancel', data as unknown as Record<string, unknown>);
+          const uncertainReason =
+            !data.dryRun && data.cancel && data.cancel.effectStatus === 'uncertain'
+              ? data.cancel.reasonCode
+              : null;
+          return finishWrite('alimtalk cancel', data as unknown as Record<string, unknown>, uncertainReason);
         }
 
         refuse(
@@ -1100,7 +1547,11 @@ export async function runCli(
             dryRun: boolFlag(parsed.flags, 'dry-run'),
             approve: strFlag(parsed.flags, 'approve'),
           });
-          return finish('exam save', data as unknown as Record<string, unknown>);
+          const uncertainReason =
+            !data.dryRun && data.result && data.result.effectStatus === 'uncertain'
+              ? data.result.reasonCode
+              : null;
+          return finishWrite('exam save', data as unknown as Record<string, unknown>, uncertainReason);
         }
 
         if (sub === 'assign') {
@@ -1144,7 +1595,11 @@ export async function runCli(
             dryRun: boolFlag(parsed.flags, 'dry-run'),
             approve: strFlag(parsed.flags, 'approve'),
           });
-          return finish('exam assign', data as unknown as Record<string, unknown>);
+          const uncertainReason =
+            !data.dryRun && data.result && data.result.effectStatus === 'uncertain'
+              ? data.result.reasonCode
+              : null;
+          return finishWrite('exam assign', data as unknown as Record<string, unknown>, uncertainReason);
         }
 
         refuse(

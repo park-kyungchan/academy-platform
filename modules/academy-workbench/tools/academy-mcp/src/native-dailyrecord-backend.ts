@@ -226,7 +226,7 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     readonly textbookPdfDir:string=resolve(nativeOwnerArtifactsRoot,'textbook-pdfs')){
     if(sessionBinding&&typeof client.hydrateSession==='function'&&typeof client.exportSessionCookie==='function')this.client=this.#sessionAware(client);
   }
-  #hydrated=false;#reauthed=false;#readyCached:Promise<unknown>|undefined;
+  #hydrated=false;#hydratedRecord:{jsessionId:string}|null=null;#touchedHydrated=false;#reauthed=false;#readyCached:Promise<unknown>|undefined;
   /** Read-mode calls of the client retry once, after one fresh login, when a hydrated cached session turns out stale (DR-R5). Writes pass straight through. */
   #sessionAware(raw:SourcePort):SourcePort{
     const self=this;
@@ -241,9 +241,15 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
         // MJ-1: a call is replayed after the re-login only in `read` mode and only for a client method that is not a write; any other call (a `*_save` call, a call outside a
         // tool call, a write method) fails with its first answer. In `read` mode `#request` refuses a request that is not a read anyway.
         const replayable=sessionMode.getStore()==='read'&&!NON_REPLAYABLE_METHOD.test(String(prop));
-        return first.catch(async error=>{
+        return first.then(result=>{
+          if(replayable&&self.#hydrated&&!self.#touchedHydrated&&self.#hydratedRecord){
+            self.#touchedHydrated=true;
+            try{self.sessionBinding!.cache.touch(self.sessionBinding!.principal,self.#hydratedRecord as never);}catch{/* a failed sliding refresh never discards a valid session */}
+          }
+          return result;
+        },async error=>{
           if(!replayable||!self.#hydrated||self.#reauthed||!isAuthFailure(error))throw error;
-          self.#reauthed=true;self.#hydrated=false;
+          self.#reauthed=true;self.#hydrated=false;self.#hydratedRecord=null;self.#touchedHydrated=false;
           self.sessionBinding!.cache.clear();target.close();
           try{
             await target.authenticate(self.credential());
@@ -591,8 +597,7 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     if(sessionMode.getStore()==='write'||!binding||typeof this.client.hydrateSession!=='function')return this.#authenticateFresh();
     return this.#readyCached??=Promise.resolve().then(async()=>{
       const cached=binding.cache.read(binding.principal);
-      if(cached){this.client.hydrateSession!({jsessionId:cached.jsessionId,path:'/'},binding.principal);this.#hydrated=true;
-        try{binding.cache.touch(binding.principal,cached as never);}catch{/* a failed sliding refresh never discards a valid session */}
+      if(cached){this.client.hydrateSession!({jsessionId:cached.jsessionId,path:'/'},binding.principal);this.#hydrated=true;this.#hydratedRecord=cached;this.#touchedHydrated=false;
         return;}
       await this.client.authenticate(this.credential());
       const fresh=this.client.exportSessionCookie?.();

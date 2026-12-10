@@ -54,7 +54,7 @@ export const officialReportSchema=z.object({
   reportType:z.enum(['cism','diag','new_diag','formative','ganga','na_score','smart_book']),...student,
   testingNo:text.optional(),classNo:text.optional(),bookCode:text.optional(),paperNo:text.optional(),applyCode:text.optional(),date:text.optional(),renderPdf:z.boolean().optional(),outputPath:z.string().max(512).optional(),
 });
-export const paperPrintSchema=z.object({paperNo:text.optional(),printCase:z.enum(['teacher_paper','student_paper','answer_paper']).optional(),testingNo:text.optional(),...student,outputPath:z.string().max(512).optional()});
+export const paperPrintSchema=z.object({paperNo:text.optional(),printCase:z.enum(['teacher_paper','student_paper','answer_paper']).optional(),testingNo:text.optional(),attemptId:text.optional(),...student,outputPath:z.string().max(512).optional()});
 /** The review of a DailyRecord write, or (reconcile true / resolution given) the reconcile of uncertain dispatches. All members optional at the schema: the service names what is missing. */
 export const dailyRecordReviewToolSchema=z.object({
   ...dailyRecordReviewSchema.partial().shape,
@@ -172,19 +172,25 @@ export function registerEntitySurface(server:McpServer,deps:SurfaceDeps){
         return await deps.official.get({...base,...(name!==undefined?{displayName:name}:{}),...(studentKey!==undefined?{studentKey}:{}),params});
       }catch(error){return toEntityFailure(error,['academy_official_report_get']);}
     },{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true});
-  add(server,'academy_paper_print_pdf_get','Print PDFs of a paper or an attempt score paper',
-    'Native PDFs made on the PC. paperNo (+printCase, default teacher_paper) prints the paper; testingNo + student prints that attempt\'s score paper.',
+  add(server,'academy_paper_print_pdf_get','Print PDFs of a paper, score paper, or saved clinic attempt',
+    'Native PDFs made on the PC. paperNo (+printCase, default teacher_paper) prints the paper; testingNo + student prints that attempt\'s score paper; attemptId reprints a saved clinic paper (24h, read-only).',
     paperPrintSchema,async input=>{
       try{
         const out=input.outputPath!==undefined?{outputPath:input.outputPath}:{};
-        // MJ-5: the two modes do not mix; neither member silently wins.
+        // MJ-5: modes do not mix; neither member silently wins.
+        if(input.attemptId!==undefined&&(input.paperNo!==undefined||input.testingNo!==undefined)){
+          return invalid('paper_print_mode_conflict',['attemptId',...(input.paperNo!==undefined?['paperNo']:[]),...(input.testingNo!==undefined?['testingNo']:[])],'Give paperNo, testingNo with the student, or attemptId (clinic reprint), not more than one.').structuredContent;
+        }
         if(input.testingNo!==undefined&&input.paperNo!==undefined)return invalid('paper_no_testing_no_conflict',['paperNo','testingNo'],'Give paperNo (print the paper) or testingNo with the student (print that attempt\'s score paper), not both.').structuredContent;
+        if(input.attemptId!==undefined){
+          return await deps.paperPrint.get({source:'clinic_attempt',attemptId:input.attemptId,...out});
+        }
         if(input.testingNo!==undefined){
           if(!deps.ports)return unavailableData();
           const s=await studentOf(deps.ports().entity,input);
           return await deps.paperPrint.get({source:'result',testingNo:input.testingNo,studentKey:s.studentKey,...out});
         }
-        if(input.paperNo===undefined)return invalid('required_member_missing:paperNo',['paperNo','testingNo'],'Give paperNo, or testingNo with the student.').structuredContent;
+        if(input.paperNo===undefined)return invalid('required_member_missing:paperNo',['paperNo','testingNo','attemptId'],'Give paperNo, testingNo with the student, or attemptId.').structuredContent;
         return await deps.paperPrint.get({source:'paper',paperNo:input.paperNo,...(input.printCase?{printCase:input.printCase}:{}),...out});
       }catch(error){return toEntityFailure(error,['academy_paper_print_pdf_get']);}
     },{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true});

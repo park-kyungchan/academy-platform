@@ -65,22 +65,24 @@ export class StaleSessionError extends Error {
   constructor(readonly reason:string='authentication_required'){super('authentication_required');this.name='StaleSessionError';}
 }
 
-/** Detects login forms, session-error pages, and inline JS login redirects (e.g. ObjectSelectServlet 162 B redirect). */
+/** Detects login forms, session-error pages, DayRecord `/error/error.jsp` errform redirects, and inline JS login redirects (e.g. ObjectSelectServlet 162 B redirect). */
 export function isStaleSessionText(text:string):boolean{
   if(isLoginOrSessionPage(text))return true;
   if(/c_login\.jsp|SERVER_RET_SESSION_INVALID|SERVER_RET_SESSION_INACTIVE/i.test(text))return true;
   if(/(?:top\.)?location(?:\.href)?\s*=\s*['"][^'"]*(?:login|session_error)/i.test(text))return true;
   if(text.length<=512&&/<script\b/i.test(text)&&/\b(?:top\.)?location(?:\.href)?\s*=/i.test(text))return true;
+  if(text.length<=512&&/<form\b[^>]*\baction\s*=\s*['"]?\/error\/error\.jsp\b/i.test(text))return true;
   return false;
 }
 
-/** Detects stale/unauthenticated LMS responses across HTTP 401/403, login redirects, 0 B HTML, text/html on JSON routes, and JS redirects. */
+/** Detects stale/unauthenticated LMS responses across HTTP 401/403, Tomcat HTTP 500 HttpSession.getAttribute null NPE, login redirects, 0 B HTML, text/html on JSON routes, and JS/errform redirects. */
 export function isStaleSessionResponse(
   response:{status:number;headers:Headers},
   bodyText:string,
   options:{expectedFormat?:ExpectedResponseFormat;cookieRequired?:boolean}={},
 ):boolean{
   if(response.status===401||response.status===403)return true;
+  if(response.status===500&&/HttpSession\.getAttribute\b[\s\S]{0,160}\bnull\b/i.test(bodyText))return true;
   if(response.status>=300&&response.status<400){
     const location=response.headers.get('location')??'';
     if(/c_login\.jsp|LoginServlet|normal_session_error\.jsp|popup_session_error\.jsp/i.test(location))return true;
@@ -778,7 +780,31 @@ export class AcademyHttpClient {
       if(!followLoginRedirect)throw Error('source_redirect_rejected');
       return this.#request(next.href,{method:'GET'},false);
     }
-    if(!response.ok)throw new AcademyHttpFailure(response.status,sourceOperation??(url.pathname==='/c_login.jsp'?'login_document':url.pathname==='/servlet/controller.login.LoginServlet'?'login_submission':'owned_source_request'));
+    if(!response.ok){
+      if(response.status===500&&cookie){
+        let snippet='';
+        try{
+          const reader=response.body?.getReader();
+          if(reader){
+            const chunks:Uint8Array[]=[];let total=0;
+            try{
+              while(total<32768){
+                const part=await reader.read();
+                if(part.done)break;
+                chunks.push(part.value);total+=part.value.byteLength;
+              }
+              await reader.cancel().catch(()=>{});
+            }finally{reader.releaseLock();}
+            snippet=new TextDecoder().decode(Buffer.concat(chunks));
+          }else{snippet=(await response.text()).slice(0,32768);}
+        }catch{/* preserve AcademyHttpFailure */}
+        if(/HttpSession\.getAttribute\b[\s\S]{0,160}\bnull\b/i.test(snippet)){
+          this.close();
+          throw new StaleSessionError('http_500_session_attribute_null');
+        }
+      }
+      throw new AcademyHttpFailure(response.status,sourceOperation??(url.pathname==='/c_login.jsp'?'login_document':url.pathname==='/servlet/controller.login.LoginServlet'?'login_submission':'owned_source_request'));
+    }
     return response;
   }
   async authenticate(credential:AcademyCredential){
@@ -1447,8 +1473,8 @@ export class AcademyHttpClient {
       if(error instanceof AcademyHttpFailure&&[401,403].includes(error.httpStatus)||error instanceof Error&&['source_redirect_rejected','foreign_source_redirect_rejected','source_redirect_contract_rejected'].includes(error.message)){this.close();throw Error('authentication_required');}
       throw error instanceof LmsReadRefusal?Error(error.code):error;
     }
-    // Only a login form closes the session here: the page's own scripts may name a session-error page.
-    if(/<input\b[^>]*\btype\s*=\s*["']?password\b|<form\b[^>]*\bname\s*=\s*["']?loginForm\b/i.test(html)){this.close();throw Error('authentication_required');}
+    // A login form, 0-byte body, or errform redirect closes the session; the page's own scripts may still name a session-error URL.
+    if(html.length===0||/<input\b[^>]*\btype\s*=\s*["']?password\b|<form\b[^>]*\bname\s*=\s*["']?loginForm\b/i.test(html)||(html.length<=512&&/<form\b[^>]*\baction\s*=\s*['"]?\/error\/error\.jsp\b/i.test(html))){this.close();throw new StaleSessionError('clinic_wire_stale_session');}
     return html;
   }
   /** One POST form of `TestpageSelectExServlet` (the wrong-note read, a score view, or the paper creation of a reviewed clinic

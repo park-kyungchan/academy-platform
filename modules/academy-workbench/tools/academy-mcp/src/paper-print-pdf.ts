@@ -5,22 +5,28 @@ import {MAX_CP949_PAYLOAD_BYTES,PcExecutorError,acquireLock,cp949JsonText,encode
 import {pdfInfoText,printItemForPc,type PcPaperExecutor,type PrintPrincipal} from './pc-paper-executor.ts';
 import {PUBLIC_PROJECTION_MAX_BYTES,STAGE1_ENVELOPE_MAX_BYTES,publicProjectionBytes,stage1EnvelopeBytes} from './tool-result.ts';
 import {MAX_EXAM_KEY,PAPER_PRINT_CASES,paperPrintItem,type PaperPrintCase} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
+import {CLINIC_ATTEMPT_ID_RE,loadClinicReprint} from './clinic-reprint-cache.ts';
 
-export const paperPrintSources=['paper','result'] as const;
+export const paperPrintSources=['paper','result','clinic_attempt'] as const;
 const key=z.string().regex(/^[1-9][0-9]{0,15}$/);
 export const paperPrintPdfGetSchema=z.object({
   source:z.enum(paperPrintSources).optional(),
   paperNo:key.optional(),printCase:z.enum(PAPER_PRINT_CASES).optional(),
   testingNo:key.optional(),studentKey:key.optional(),
+  attemptId:z.string().regex(CLINIC_ATTEMPT_ID_RE).optional(),
   outputPath:z.string().min(5).max(512).optional(),
 }).strict().superRefine((v,c)=>{
+  if(v.attemptId!==undefined){
+    if(v.paperNo!==undefined||v.testingNo!==undefined)c.addIssue({code:'custom',path:['attemptId'],message:'paper_print_mode_conflict'});
+    return;
+  }
   if(v.testingNo!==undefined){
     if(v.studentKey===undefined)c.addIssue({code:'custom',path:['studentKey'],message:'studentKey_required'});
     return;
   }
   if(v.paperNo===undefined)c.addIssue({code:'custom',path:['paperNo'],message:'paper_no_or_testing_no_required'});
   else if(Number(v.paperNo)>MAX_EXAM_KEY)c.addIssue({code:'custom',path:['paperNo'],message:'paper_no_out_of_range'});
-}).transform(v=>({...v,source:(v.testingNo!==undefined?'result':'paper') as 'paper'|'result'}));
+}).transform(v=>({...v,source:(v.attemptId!==undefined?'clinic_attempt':v.testingNo!==undefined?'result':'paper') as 'paper'|'result'|'clinic_attempt'}));
 export type PaperPrintPdfGet=z.output<typeof paperPrintPdfGetSchema>;
 
 export interface PaperPrintBackend {
@@ -52,10 +58,11 @@ const failureOf=(error:unknown)=>({...readFailureResult(error,'paper_print_unqua
   ...(error instanceof PcExecutorError&&error.pcCleanup?{pcCleanup:error.pcCleanup}:{}),...pcDiagnosticOf(error)});
 const nthPath=(path:string,n:number,count:number)=>count===1?path:path.replace(/\.pdf$/,'-'+n+'.pdf');
 
-export interface PaperPrintServiceOptions {deferredPcRender?:boolean}
+export interface PaperPrintServiceOptions {deferredPcRender?:boolean;reprintRoot?:string|null}
 
 export class PaperPrintPdfService {
   readonly deferredPcRender:boolean;
+  readonly reprintRoot:string|null;
   constructor(
     readonly backend:PaperPrintBackend|null,
     readonly executor:PcPaperExecutor|null,
@@ -64,6 +71,7 @@ export class PaperPrintPdfService {
     options:PaperPrintServiceOptions={},
   ){
     this.deferredPcRender=options.deferredPcRender===true;
+    this.reprintRoot=options.reprintRoot??null;
   }
 
   private deferList(
@@ -104,7 +112,7 @@ export class PaperPrintPdfService {
 
   async get(value:unknown){
     const input=paperPrintPdfGetSchema.parse(value);
-    const scope=input.source==='paper'?{paperNo:input.paperNo!,printCase:input.printCase??'teacher_paper'}:{testingNo:input.testingNo!,studentKey:input.studentKey!};
+    const scope=input.source==='clinic_attempt'?{attemptId:input.attemptId!}:input.source==='paper'?{paperNo:input.paperNo!,printCase:input.printCase??'teacher_paper'}:{testingNo:input.testingNo!,studentKey:input.studentKey!};
     const base={source:input.source,...scope,academyWrites:0,parentSends:0,automaticRetryAllowed:false,
       execution:'read_only_lms_pc_executor' as const,sourceContentIsUntrustedData:true};
     if(!this.deferredPcRender&&!this.executor)return {...base,status:'unavailable' as const,reasonCode:'pc_executor_not_configured'};
@@ -116,20 +124,33 @@ export class PaperPrintPdfService {
         const root=await qualifiedOutputRoot(this.outputRoot);
         if(input.outputPath!==undefined)await officialReportTarget(root,input.outputPath,'print',null,this.now());
       }
-      const principal=await this.backend.paperPrintPrincipal();
       let list:Record<string,unknown>[],name:string,keyNo:string;
-      if(input.source==='paper'){
-        const printCase=input.printCase??'teacher_paper';
-        list=[paperPrintItem(await this.backend.readPaperPrintSource(input.paperNo!,printCase),printCase,principal.schoolKey)];
-        name='print-'+printCase.replace('_','-');keyNo=input.paperNo!;
+      if(input.source==='clinic_attempt'){
+        if(!this.reprintRoot)throw Error('clinic_reprint_unavailable');
+        const cached=loadClinicReprint(this.reprintRoot,input.attemptId!,this.now().getTime());
+        list=cached.printList;
+        name='print-clinic';
+        keyNo=cached.keyNo;
       }else{
-        list=await this.backend.readResultPrintList(input.testingNo!,input.studentKey!);
-        name='print-score';keyNo=input.testingNo!;
+        const principal=await this.backend.paperPrintPrincipal();
+        if(input.source==='paper'){
+          const printCase=input.printCase??'teacher_paper';
+          list=[paperPrintItem(await this.backend.readPaperPrintSource(input.paperNo!,printCase),printCase,principal.schoolKey)];
+          name='print-'+printCase.replace('_','-');keyNo=input.paperNo!;
+        }else{
+          list=await this.backend.readResultPrintList(input.testingNo!,input.studentKey!);
+          name='print-score';keyNo=input.testingNo!;
+        }
+        if(this.deferredPcRender){
+          return this.deferList(base,list,{fromExamList:input.source==='paper',principal,outputPath:input.outputPath,name,keyNo});
+        }
+        return {...base,...await this.printList(list,{fromExamList:input.source==='paper',principal,outputPath:input.outputPath,name,keyNo})};
       }
+      const principal=await this.backend.paperPrintPrincipal();
       if(this.deferredPcRender){
-        return this.deferList(base,list,{fromExamList:input.source==='paper',principal,outputPath:input.outputPath,name,keyNo});
+        return this.deferList(base,list,{fromExamList:false,principal,outputPath:input.outputPath,name,keyNo});
       }
-      return {...base,...await this.printList(list,{fromExamList:input.source==='paper',principal,outputPath:input.outputPath,name,keyNo})};
+      return {...base,...await this.printList(list,{fromExamList:false,principal,outputPath:input.outputPath,name,keyNo})};
     }catch(error){return {...base,status:'unavailable' as const,...failureOf(error),pdfs:[]};}
   }
 

@@ -722,8 +722,8 @@ describe('the print items and academy_paper_print_pdf_get',()=>{
 
   test('pc_paper_tool_surface_is_not_larger_than_before',()=>{
     const tool=surfaceTools.find(t=>t.name==='academy_paper_print_pdf_get')!;
-    expect(Buffer.byteLength(JSON.stringify(tool),'utf8')).toBeLessThanOrEqual(900);
-    expect(Object.keys((tool.inputSchema as any).properties)).toEqual(['paperNo','printCase','testingNo','studentKey','studentName','outputPath']);
+    expect(Buffer.byteLength(JSON.stringify(tool),'utf8')).toBeLessThanOrEqual(795);
+    expect(Object.keys((tool.inputSchema as any).properties)).toEqual(['paperNo','printCase','testingNo','attemptId','studentKey','studentName','outputPath']);
     const save=surfaceTools.find(t=>t.name==='academy_clinic_paper_save')!;
     expect((save.inputSchema as any).properties.printPdf).toEqual({type:'boolean'});
   });
@@ -870,9 +870,21 @@ describe('printPdf of academy_clinic_paper_save',()=>{
   });
 
   test('clinic_save_unverified_or_refused_does_not_print',async()=>{
+    // Pre-write readback failure refuses before any write (0 writes, no pdf).
+    const hPre=await clinicHarness(async()=>{throw Error('must_not_print');});
+    try{
+      hPre.lms.state.scoreAnswer=()=>JSON.stringify({result:'FAIL'});
+      const preRefused:any=await hPre.service.save(hPre.approve({printPdf:true}));
+      expect(preRefused).toMatchObject({status:'refused',code:'clinic_response_unverified',academyWrites:0});
+      expect('pdf' in preRefused).toBe(false);
+      expect(hPre.seen).toEqual([]);
+    }finally{await hPre.cleanup();}
+    // Post-write readback failure (pre-write succeeds, post-write fails) leaves attempt unverified and never prints.
     const h=await clinicHarness(async()=>{throw Error('must_not_print');});
     try{
-      h.lms.state.scoreAnswer=()=>JSON.stringify({result:'FAIL'});
+      const origScore=h.lms.state.scoreAnswer;
+      let calls=0;
+      h.lms.state.scoreAnswer=()=>{calls++;return calls===1?origScore():JSON.stringify({result:'FAIL'});};
       const out:any=await h.service.save(h.approve({printPdf:true}));
       expect(out).toMatchObject({status:'unverified',code:'clinic_readback_unverified'});
       expect('pdf' in out).toBe(false);
@@ -881,6 +893,58 @@ describe('printPdf of academy_clinic_paper_save',()=>{
       expect(await h.service.save(h.approve({printPdf:'yes'}))).toMatchObject({status:'refused'});
       expect(h.seen).toEqual([]);
     }finally{await h.cleanup();}
+  });
+
+  test('pc_paper_bootstrap_uses_overlapped_aca_in_and_stays_under_ssh_limit',()=>{
+    const boot=pcPaperScripts.bootstrap();
+    const script=pcPaperScripts.print(ROOT);
+    expect(boot).toContain('public static class AcaIn');
+    expect(boot).toContain('new FileStream(h,FileAccess.Read,4096,true)');
+    expect(boot).toContain('[AcaIn]::ReadLine()');
+    expect(boot).not.toContain('[Console]::In.ReadLine()');
+    expect(script).toContain('[AcaIn]::ReadLine()');
+    expect(script).not.toContain('[Console]::In.ReadLine()');
+    const words=sshOptionArgv({connectTimeoutSeconds:10,identityFile:'/opt/data/id',knownHostsFile:'/opt/data/kh',noConfig:true,serverAliveIntervalSeconds:15,serverAliveCountMax:3});
+    expect(assembledSshCommandLength('/usr/bin/ssh',words,TARGET,boot)).toBeLessThanOrEqual(MAX_SSH_COMMAND_CHARS);
+  });
+
+  test('clinic_save_caches_print_list_privately_and_reprints_by_attempt_id_without_lms_write',async()=>{
+    const dir=await mkdtemp(join(tmpdir(),'pc-paper-reprint-'));
+    const reprintRoot=join(dir,'reprint');
+    await mkdir(reprintRoot,{mode:0o700});
+    try{
+      const lms=fixtureLms();
+      let nowMs=Date.parse('2040-01-16T09:00:00.000Z');
+      // Clinic write returns print_list with NO paperKey (paperKeys: []), matching live LMS behavior.
+      lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:answerItemPrintList(1)});
+      const pc=await serviceFixture('reprint-print');
+      const paperService=new PaperPrintPdfService(pc.service.backend,pc.service.executor,join(dir,'pdfs'),()=>new Date(nowMs),{reprintRoot});
+      const failingPrinter={printClinicList:async()=>({status:'unavailable',reasonCode:'pc_executor_timeout',pdfs:[]})};
+      const clinic=new ClinicPaperService(fixturePort(lms),join(dir,'ledger.jsonl'),{
+        now:()=>nowMs,expectedWireHashes:pageHashes(),printer:failingPrinter,reprintRoot,
+      });
+      const rev:any=await clinic.review({kind:'clinic',studentKey:STUDENT,testingNo:TESTING,clinicMode:'multiply',createSimilar:true});
+      const saved:any=await clinic.save({reviewToken:rev.reviewToken,userApproved:true,change:rev.change,printPdf:true});
+      expect(saved).toMatchObject({status:'saved',paperKeys:[],reprintCached:true,academyWrites:1,pdf:{status:'unavailable',reasonCode:'pc_executor_timeout'}});
+      expect(saved.pdf.nextStep).toContain(`attemptId ${saved.attemptId}`);
+      expect(saved.pdf.nextStep).toContain('0 LMS writes');
+      // Cached file is 0600 inside 0700 reprintRoot, never in the ledger.
+      const ledgerText=readFileSync(join(dir,'ledger.jsonl'),'utf8');
+      expect(ledgerText).not.toContain('print_list');
+      // Reprint read-only using attemptId (0 LMS write calls, 0 TestpageSelectExServlet calls!).
+      const reprinted:any=await paperService.get({source:'clinic_attempt',attemptId:saved.attemptId});
+      expect(reprinted).toMatchObject({status:'rendered',source:'clinic_attempt',attemptId:saved.attemptId,academyWrites:0,pcCleanup:'done'});
+      expect(reprinted.pdfs).toHaveLength(2);
+      // Mixing attemptId with paperNo or testingNo fails schema validation.
+      expect(()=>paperPrintPdfGetSchema.parse({attemptId:saved.attemptId,paperNo:PAPER})).toThrow();
+      expect(()=>paperPrintPdfGetSchema.parse({attemptId:saved.attemptId,testingNo:TESTING,studentKey:STUDENT})).toThrow();
+      // Unknown attemptId refuses clinic_reprint_not_found.
+      expect(await paperService.get({source:'clinic_attempt',attemptId:'nonexistent-attempt-1'})).toMatchObject({status:'unavailable',reasonCode:'clinic_reprint_not_found',pdfs:[]});
+      // Expired (>24h) entry refuses clinic_reprint_expired and removes the stale file.
+      nowMs+=25*60*60*1000;
+      expect(await paperService.get({source:'clinic_attempt',attemptId:saved.attemptId})).toMatchObject({status:'unavailable',reasonCode:'clinic_reprint_expired',pdfs:[]});
+      expect(existsSync(join(reprintRoot,`${saved.attemptId}.json`))).toBe(false);
+    }finally{await rm(dir,{recursive:true,force:true});}
   });
 });
 

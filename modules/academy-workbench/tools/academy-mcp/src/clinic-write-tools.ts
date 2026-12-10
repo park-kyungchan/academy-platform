@@ -8,6 +8,7 @@ import {pcDiagnosticOf} from './pc-executor.ts';
 import {pcInputLimitFailure} from './official-report-pdf.ts';
 import {PUBLIC_PROJECTION_MAX_BYTES,STAGE1_ENVELOPE_MAX_BYTES,publicProjectionBytes,stage1EnvelopeBytes,toolResult} from './tool-result.ts';
 import {academyRoutingDescription} from './routing-context.ts';
+import {saveClinicReprint} from './clinic-reprint-cache.ts';
 import {
   GatedWriteLedger,GatedWriteRefusal,REVIEW_TOKEN_TTL_MS,changeSha256Of,openAttempts,reviewTokenOf,sha256Hex,stepsOf,verifyReviewToken,
   type AttemptRecord,type LedgerRecord,type LedgerLock,
@@ -22,16 +23,19 @@ import {
 export interface ClinicRawAnswer {contentType:string;raw:Uint8Array;sha256:string}
 /**
  * `academy_clinic_paper_review` and `academy_clinic_paper_save` (specs/academy-mcp/gated-writes.md): the wrong-note paper of a
- * book and the similar or advance clinic paper of one attempt, made in two phases. The review reads the live page, checks its
- * wire hash, reconciles an unresolved attempt by read-only requests, freezes one change and answers a `reviewToken`; the save
- * writes only that change, only with `userApproved: true`, records each step in the private attempt ledger before the request
- * it guards, and reads the scope back. Every refusal before the write sends 0 write requests (R15). With `printPdf: true` a saved
- * call hands the `print_list` of its own write answer to the paper printer (specs/academy-mcp/pc-paper-executor.md), after the
- * attempt is recorded persisted and outside the serialized section and the ledger lock; the list is never stored. A write answer
- * that `parseWriteResponse` cannot read is kept, raw, as one private evidence file (`keepClinicWriteEvidence`).
+ * book and the similar or advance clinic paper of one attempt, made in two phases. Both phases use direct-API requests to
+ * `TestpageSelectExServlet` only (no UI-page GET): the review binds the pinned wire hash in code (`expectedWireHash`), reconciles
+ * an unresolved attempt by read-only readback, verifies the live scope by a read-only readback, freezes one change and answers a
+ * `reviewToken`; the save verifies the pinned wire hash matches the token, requires `userApproved: true`, records each step in
+ * the private attempt ledger before the request it guards, runs a read-only pre-write readback, sends the one write, and reads
+ * the scope back. Every refusal before the write sends 0 write requests (R15). With `printPdf: true` a saved call hands the
+ * `print_list` of its own write answer to the paper printer (specs/academy-mcp/pc-paper-executor.md), after the attempt is
+ * recorded persisted and outside the serialized section and the ledger lock; the list is never stored. A write answer that
+ * `parseWriteResponse` cannot read is kept, raw, as one private evidence file (`keepClinicWriteEvidence`).
  */
 export interface ClinicPaperBackend {
-  readClinicWirePage(path:typeof BOOK_INCORRECT_PAGE|typeof CLINIC_PAGE):Promise<string>;
+  /** Legacy/offline UI-page reader; unused on the direct-API review/save hot path. */
+  readClinicWirePage?(path:typeof BOOK_INCORRECT_PAGE|typeof CLINIC_PAGE):Promise<string>;
   /** `onRawAnswer`, when given, receives the raw answer besides the text answered; only the save's one write passes it. */
   postTestpageSelectEx(fields:WireFields,onRawAnswer?:(value:ClinicRawAnswer)=>void|Promise<void>):Promise<string>;
 }
@@ -47,6 +51,11 @@ export interface ClinicPaperOptions {
    * tests: a mkdtemp directory of mode 0700). None: no file is written and an unparsed answer answers `evidence: 'unavailable'`.
    */
   evidenceRoot?:string|null;
+  /**
+   * Owner-private TTL-bounded directory (`0700`/`0600`) caching `print_list` by `attemptId` for read-only reprint via
+   * `academy_paper_print_pdf_get` (production: `<owner artifacts>/clinic-write/reprint`). None: no reprint cache written.
+   */
+  reprintRoot?:string|null;
 }
 
 const EVIDENCE_NAME=/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -103,10 +112,16 @@ export function inferClinicKind(raw:unknown):unknown{
   return {...rest,...(kind!==undefined?{kind}:{}),...(sourceTestingNo!==undefined&&rest.testingNo===undefined?{testingNo:sourceTestingNo}:{})};
 }
 
-export function clinicPdfNextStep(paperKeys:readonly string[]):string{
-  return paperKeys.length
-    ?'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper; never call the save again.'
-    :'The save stands; this PDF part cannot be repeated (the answer names no paperKey). Never call the save again.';
+export function clinicPdfNextStep(paperKeys:readonly string[],attemptId?:string):string{
+  if(paperKeys.length){
+    return 'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper'
+      +(attemptId?`, or with attemptId ${attemptId} (read-only, valid 24h)`:'')
+      +'; never call the save again.';
+  }
+  if(attemptId){
+    return `The save stands. Print again with academy_paper_print_pdf_get using attemptId ${attemptId} (read-only, valid 24h, 0 LMS writes); never call the save again.`;
+  }
+  return 'The save stands; this PDF part cannot be repeated (the answer names no paperKey). Never call the save again.';
 }
 
 function compactClinicAnswer(answer:Record<string,unknown>,extra:Record<string,unknown>={}){
@@ -143,29 +158,39 @@ export class ClinicPaperService {
     }catch(error){pdf={status:'unavailable',...readFailureResult(error,'paper_print_unqualified_no_automatic_retry'),...pcDiagnosticOf(error),pdfs:[]};}
     finally{delete carry.printList;}
     const paperKeys=Array.isArray((answer as {paperKeys?:unknown}).paperKeys)?(answer as {paperKeys:string[]}).paperKeys:[];
+    const reprintAttemptId=(answer as {reprintCached?:unknown}).reprintCached===true&&typeof (answer as {attemptId?:unknown}).attemptId==='string'?(answer as {attemptId:string}).attemptId:undefined;
     if(status==='saved'&&pdf.status==='pending_pc_render'&&pdf._pcRenderJob&&typeof pdf._pcRenderJob==='object'){
       const _pcRenderJob=pdf._pcRenderJob;
       const compacted=compactClinicAnswer(answer as Record<string,unknown>);
       const withJob={...compacted,_pcRenderJob};
       if(stage1EnvelopeBytes(withJob)<=STAGE1_ENVELOPE_MAX_BYTES)return withJob;
-      const overPdf={status:'unavailable' as const,...pcInputLimitFailure('8 MiB','paper_print_unqualified_no_automatic_retry'),pdfs:[],nextStep:clinicPdfNextStep(paperKeys)};
+      const overPdf={status:'unavailable' as const,...pcInputLimitFailure('8 MiB','paper_print_unqualified_no_automatic_retry'),pdfs:[],nextStep:clinicPdfNextStep(paperKeys,reprintAttemptId)};
       return {...compactClinicAnswer(answer as Record<string,unknown>,{pdf:overPdf}),pdf:overPdf};
     }
-    if(pdf.status!=='rendered')pdf={...pdf,nextStep:clinicPdfNextStep(paperKeys)};
+    if(pdf.status!=='rendered')pdf={...pdf,nextStep:clinicPdfNextStep(paperKeys,reprintAttemptId)};
     return {...compactClinicAnswer(answer as Record<string,unknown>,{pdf}),pdf};
   }
 
-  async #wire(kind:ClinicKind){
-    const html=await this.backend!.readClinicWirePage(CLINIC_WIRE[kind].page as typeof BOOK_INCORRECT_PAGE|typeof CLINIC_PAGE);
-    const observed=wireSha256OfPage(kind,html),expected=expectedWireHash(kind,this.options.expectedWireHashes);
-    if(observed===null||observed!==expected)throw new GatedWriteRefusal('wire_hash_mismatch');
-    return observed;
+  #pinnedWire(kind:ClinicKind):string{
+    return expectedWireHash(kind,this.options.expectedWireHashes);
   }
   /** A read-only readback of the scope (0 write requests): the wrong-note list of a book, or the score view of a clinic's attempt. */
   async #readScope(change:{kind:'book_incorrect';studentKey:string;courseKey:string;bookNo:string}|{kind:'clinic';studentKey:string;testingNo:string}):Promise<string[]>{
     if(change.kind==='book_incorrect')return parseWrongNoteResult(await this.backend!.postTestpageSelectEx(wrongNoteFields(change)),change);
     parseClinicReadback(await this.backend!.postTestpageSelectEx(clinicReadbackFields(change)),change.studentKey);
     return [];
+  }
+  /** Read-only pre-write check on `TestpageSelectExServlet` (R6, R8): verifies live scope and answer shape before `write_dispatched`. */
+  async #preWriteRead(change:ClinicChange):Promise<void>{
+    if(change.kind==='book_incorrect'){
+      const found=await this.#readScope(change);
+      if(!change.testingNos.every(n=>found.includes(n)))throw new GatedWriteRefusal('clinic_scope_unresolved');
+      return;
+    }
+    const text=await this.backend!.postTestpageSelectEx(clinicReadbackFields({studentKey:change.studentKey,testingNo:change.testingNo}));
+    parseClinicReadback(text,change.studentKey);
+    const scoring=clinicSourceScoring(text,change.studentKey);
+    if(scoring&&scoring.wrongCount===0&&scoring.unscoredCount===0&&scoring.correctCount>0)throw new GatedWriteRefusal('clinic_no_wrong_items');
   }
 
   /**
@@ -176,6 +201,11 @@ export class ClinicPaperService {
     const text=await this.backend!.postTestpageSelectEx(wrongNoteFields(change));
     return {found:parseWrongNoteResult(text,change),text};
   }
+  async #readClinicScore(change:{studentKey:string;testingNo:string}):Promise<string>{
+    const text=await this.backend!.postTestpageSelectEx(clinicReadbackFields(change));
+    parseClinicReadback(text,change.studentKey);
+    return text;
+  }
 
   async #review(raw:unknown){
     try{
@@ -185,15 +215,15 @@ export class ClinicPaperService {
       const runId=this.#id(),studentKey=request.studentKey,scopeKey=scopeKeyOf(request);
       const lock=this.ledger.acquireLock(runId,true,this.#now) as LedgerLock;
       try{
-        const wireSha256=await this.#wire(request.kind);              // R1: one read of the live page
-        let records=this.ledger.read(),scoped:string[]|null=null,noteText:string|null=null;
+        const wireSha256=this.#pinnedWire(request.kind);              // R1: pinned wire hash in code (no UI page GET)
+        let records=this.ledger.read(),scoped:string[]|null=null,noteText:string|null=null,clinicScoreText:string|null=null;
         const open=openAttempts(records,{tool:CLINIC_TOOL_FAMILY,studentKey,scopeKey});
         if(open.length){
           // R12: a read-only readback decides; a write_dispatched or response_unparsed attempt cannot be decided (the LMS lists no created clinic papers).
           let readable=true;
           try{
             if(request.kind==='book_incorrect')({found:scoped,text:noteText}=await this.#readBookNote(request));
-            else scoped=await this.#readScope({kind:'clinic',studentKey,testingNo:request.testingNo});
+            else clinicScoreText=await this.#readClinicScore({studentKey,testingNo:request.testingNo});
           }catch{readable=false;}
           const outcomes=open.map(a=>{
             const last=stepsOf(records,a.attemptId).at(-1)!;
@@ -211,9 +241,9 @@ export class ClinicPaperService {
         }
         let change:ClinicChange,testingSources:WrongNoteSource[]|null=null;
         if(request.kind==='clinic'){
-          // A source attempt without a wrong item (a 100-point attempt) makes no clinic paper: refused here, before a token exists.
-          let scoring:ReturnType<typeof clinicSourceScoring>=null;
-          try{scoring=clinicSourceScoring(await this.backend.postTestpageSelectEx(clinicReadbackFields({studentKey,testingNo:request.testingNo})),studentKey);}catch{scoring=null;}
+          // R1: direct-API pre-review readback on TestpageSelectExServlet must verify answer shape and student scope; a 100-point attempt with no wrong items is refused before a token exists.
+          const scoreText=clinicScoreText??await this.#readClinicScore({studentKey,testingNo:request.testingNo});
+          const scoring=clinicSourceScoring(scoreText,studentKey);
           if(scoring&&scoring.wrongCount===0&&scoring.unscoredCount===0&&scoring.correctCount>0)throw new GatedWriteRefusal('clinic_no_wrong_items');
           change=request;
         }
@@ -254,6 +284,7 @@ export class ClinicPaperService {
       this.ledger.assertAvailable();                                                             // R10: before any HTTP request
       const verify=()=>verifyReviewToken(this.ledger.read(),{tool:CLINIC_TOOL_FAMILY,token,change,studentKey,scopeKey,now:this.#now()});
       const reviewed=verify();                                                                    // R4, R5
+      if(reviewed.wireSha256!==this.#pinnedWire(change.kind))throw new GatedWriteRefusal('wire_hash_mismatch'); // R6: pinned wire hash must still match (0 HTTP requests)
       const runId=this.#id();
       const taken=this.ledger.acquireLock(runId,false,this.#now);                                 // R11
       if('stale' in taken){
@@ -270,8 +301,7 @@ export class ClinicPaperService {
       this.ledger.append(record('before_write','open'));                                         // R10: durable; consumes the token
       const markAbsent=()=>{try{this.ledger.append(record('reconciled','absent'));}catch{/* the attempt stays open; a review reconciles it by readback */}};
       try{
-        const observed=await this.#wire(change.kind);                                             // R6
-        if(observed!==reviewed.wireSha256)throw new GatedWriteRefusal('wire_hash_mismatch');
+        await this.#preWriteRead(change);                                                        // R6, R8: direct-API read-only scope & shape readback before write
         this.ledger.append(record('write_dispatched','open'));                                    // durable before the POST
       }catch(error){markAbsent();return refused(error,{attemptId});}
       // From here a failure leaves the attempt open at write_dispatched: the LMS may or may not have made the paper.
@@ -302,15 +332,27 @@ export class ClinicPaperService {
       }catch{return unverified('clinic_readback_unverified',{printListSha256:parsed.printListSha256,paperKeys:parsed.paperKeys});}
       try{this.ledger.append(record('reconciled','persisted',{responseSha256:parsed.responseSha256,paperKeys:parsed.paperKeys}));}
       catch{return unverified('ledger_unavailable',{printListSha256:parsed.printListSha256,paperKeys:parsed.paperKeys});}
-      if(input.printPdf===true){
-        // The print list of this write answer, held in memory for the PDF part of this call only; nothing here may throw past the write.
-        try{
-          const list=(JSON.parse(answer) as {print_list?:unknown}).print_list;
-          if(Array.isArray(list))carry.printList=list;
-          carry.keyNo=parsed.paperKeys[0]??(change.kind==='clinic'?change.testingNo:change.testingNos[0]!);
-        }catch{delete carry.printList;}
-      }
+      let reprintCached=false;
+      // Extract print_list after reconciled persisted: kept in memory for printPdf and cached privately by attemptId for read-only reprint (P6).
+      // Nothing here may throw past the committed write.
+      try{
+        const list=(JSON.parse(answer) as {print_list?:unknown}).print_list;
+        const keyNo=parsed.paperKeys[0]??(change.kind==='clinic'?change.testingNo:change.testingNos[0]!);
+        if(Array.isArray(list)&&list.length>0){
+          if(input.printPdf===true){
+            carry.printList=list;
+            carry.keyNo=keyNo;
+          }
+          if(this.options.reprintRoot){
+            try{
+              saveClinicReprint(this.options.reprintRoot,{attemptId,kind:change.kind,studentKey,scopeKey,keyNo,printList:list},this.#now());
+              reprintCached=true;
+            }catch{/* reprint cache failure never alters the committed save */}
+          }
+        }
+      }catch{delete carry.printList;}
       return {status:'saved' as const,kind:change.kind,studentKey,scopeKey,attemptId,paperKeys:parsed.paperKeys,paperCount:parsed.paperCount,printListSha256:parsed.printListSha256,
+        ...(reprintCached?{reprintCached:true}:{}),
         // No paper key in the answer: the member names (no values) of its papers show which member could carry it.
         ...(parsed.paperKeys.length===0?{printListKeys:parsed.printListKeys}:{}),
         readback:'scope_confirmed_by_read_only_request',academyWrites:1,...CLEAN};

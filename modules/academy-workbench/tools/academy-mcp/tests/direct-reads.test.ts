@@ -538,8 +538,8 @@ test('direct_reads_r10_a_run_from_a_work_tree_refuses',async()=>{
 
 // R11
 test('direct_reads_r11_tools_list_names_no_probe_and_the_surface_sha256_is_unchanged',async()=>{
- // release/surface.json carries no direct_probe tool (its sha256 matches the current committed surface; U7b: unitCode and sectionKind were added to two inputs; textbook structure: the academy_textbook_catalog_get description names structure and 2-4-5).
- expect(sha(join(MODULE,'release/surface.json'))).toBe('07449a153faadd0ba8d993e9a86a4ce89c71a74fabdd8407cd4b938fbc2660c3');
+ // release/surface.json carries no direct_probe tool (its sha256 matches the current committed surface; U7b: unitCode and sectionKind were added to two inputs; textbook structure: academy_textbook_catalog_get names structure and 2-4-5; P6: academy_paper_print_pdf_get adds attemptId for clinic reprint).
+ expect(sha(join(MODULE,'release/surface.json'))).toBe('a6cdf855a649cd6d4119d628c843958425223b9818aa3885b7f341200d70476d');
  const surface=JSON.parse(readFileSync(join(MODULE,'release/surface.json'),'utf8'));
  expect(surface.tools.filter((t:any)=>/probe|direct_read/i.test(t.name+' '+t.description))).toEqual([]);
  expect([...NON_MCP_ENDPOINTS]).toEqual(['direct_probe','pc_render']);
@@ -1123,6 +1123,31 @@ test('direct_reads_dr6_teacher_reads_do_not_require_mobile_redirect_roster_gate'
  expect(requests).toEqual(['/servlet/controller.coursemanage.CourseDManageServlet']);
  expect(requests).not.toContain(MOBILE_REDIRECT_PATH);
  expect(isStaleSessionResponse(new Response('',{status:200,headers:{'content-type':'text/html'}}),'',{expectedFormat:'html',cookieRequired:true})).toBe(true);
+ expect(isStaleSessionResponse(new Response('',{status:200,headers:{'content-type':'text/html'}}),"<html><body onload='javascript:document.errform.submit()'><form name=errform action='/error/error.jsp' method=post></body></html>",{expectedFormat:'html',cookieRequired:true})).toBe(true);
+ expect(isStaleSessionResponse(new Response('',{status:500,headers:{'content-type':'text/html'}}),'java.lang.NullPointerException: Cannot invoke "Object.toString()" because the return value of "javax.servlet.http.HttpSession.getAttribute(String)" is null',{expectedFormat:'html',cookieRequired:true})).toBe(true);
  expect(new StaleSessionError('custom_reason').message).toBe('authentication_required');
  client.close();
+});
+
+test('direct_reads_stale_session_detects_tomcat_500_session_npe_and_zero_byte_wire_page',async()=>{
+ const npeHtml='<html><title>에러 발생 안내</title><body>java.lang.NullPointerException: Cannot invoke "Object.toString()" because the return value of "javax.servlet.http.HttpSession.getAttribute(String)" is null</body></html>';
+ const client1=new AcademyHttpClient(FIXTURE_PRINCIPAL,async()=>new Response(npeHtml,{status:500,headers:{'content-type':'text/html;charset=utf-8'}}));
+ client1.hydrateSession({jsessionId:CANARY.cookie,path:'/'},FIXTURE_PRINCIPAL);
+ await expect(client1.readClinicWirePage('/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main')).rejects.toBeInstanceOf(StaleSessionError);
+ expect(client1.authenticated).toBe(false);
+
+ const client2=new AcademyHttpClient(FIXTURE_PRINCIPAL,async()=>new Response('',{status:200,headers:{'content-type':'text/html;charset=utf-8'}}));
+ client2.hydrateSession({jsessionId:CANARY.cookie,path:'/'},FIXTURE_PRINCIPAL);
+ await expect(client2.readClinicWirePage('/servlet/controller.coursemanage.TextBookManageServlet?reqCmd=getTextBookMain')).rejects.toBeInstanceOf(StaleSessionError);
+ expect(client2.authenticated).toBe(false);
+
+ const client3=new AcademyHttpClient(FIXTURE_PRINCIPAL,async()=>new Response("<html><body onload='javascript:document.errform.submit()'><form name=errform action='/error/error.jsp' method=post></body></html>",{status:200,headers:{'content-type':'text/html;charset=utf-8'}}));
+ client3.hydrateSession({jsessionId:CANARY.cookie,path:'/'},FIXTURE_PRINCIPAL);
+ await expect(client3.fetchReadPage({path:'/servlet/controller.cct.tutor.DayRecordServlet',method:'POST',body:'p_process=Main&std_ymd=20400116'})).rejects.toBeInstanceOf(StaleSessionError);
+ expect(client3.authenticated).toBe(false);
+
+ // A genuine HTTP 500 without HttpSession.getAttribute still throws AcademyHttpFailure ('source_http_failed').
+ const client4=new AcademyHttpClient(FIXTURE_PRINCIPAL,async()=>new Response('<html>500 database timeout</html>',{status:500,headers:{'content-type':'text/html'}}));
+ client4.hydrateSession({jsessionId:CANARY.cookie,path:'/'},FIXTURE_PRINCIPAL);
+ await expect(client4.readClinicWirePage('/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main')).rejects.toThrow('source_http_failed');
 });

@@ -167,7 +167,7 @@ function assessmentText(el: Element): string {
 /** Every DayRecord row of the page, keyed by the `(record_seq, cm_seq)` of its handlers. */
 export function parseDayRecordHistoryPage(html: string, parse: (html: string, mime: DOMParserSupportedType) => Document): DayRecordHistoryPage {
   if (Buffer.byteLength(html, 'utf8') > MAX_HISTORY_PAGE_BYTES) throw new DayRecordHistoryDrift('source_rejected');
-  if (/normal_session_error\.jsp|popup_session_error\.jsp|webUserPass|세션이 만료|<input\b[^>]*type\s*=\s*["']?password/i.test(html)) throw new DayRecordHistoryDrift('authentication_required');
+  if (/normal_session_error\.jsp|popup_session_error\.jsp|webUserPass|세션이 만료|<input\b[^>]*type\s*=\s*["']?password/i.test(html) || (html.length <= 512 && /<form\b[^>]*\baction\s*=\s*['"]?\/error\/error\.jsp\b/i.test(html))) throw new DayRecordHistoryDrift('authentication_required');
   const doc = parse(html, 'text/html');
   const value = (selector: string) => doc.querySelector<HTMLInputElement>(selector)?.value ?? null;
   const rows = new Map<string, DayRecordHistoryRow>();
