@@ -12,6 +12,8 @@ import {
   BOOK_INCORRECT_WIRE_SHA256,CLINIC_TOOL_FAMILY,CLINIC_WIRE_SHA256,expectedWireHash,parseWrongNoteSources,wireSha256OfPage,qualifyClinicRequest,writeFields,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts';
 import {GatedWriteLedger,changeSha256Of,ledgerRefusedRoot,gatedWriteLedgerConfiguration,reviewTokenOf,type AttemptRecord} from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger.ts';
+import {AcademyHttpClient,runInRequestMode} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
+import {LmsReadRefusal,MAX_LMS_PAGE_BYTES} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsScheduleRead.ts';
 import {clinicRequestEffect,testpageSelectExRequestEffect} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry.ts';
 import {
   BOOK,COOKIE_CANARY,COURSE,NAME_CANARY,PAPER,STUDENT,TESTING,TESTING2,answerItemPrintList,answerPaper,bookPage,clinicPage,fixtureLms,fixturePort,noteDate,noteSectionText,pageHashes,scoreAnswer,type FixtureLms,
@@ -147,6 +149,79 @@ describe('gated writes R1, R2: the review',()=>{
         expect({label,status:out.status,code:out.code,writes:lms.writes().length}).toEqual({label,status:'refused',code:'wire_hash_mismatch',writes:0});
       }
       expect(readFileSync(s.ledger,'utf8')).toBe('');
+    }finally{await s.cleanup();}
+  });
+  test('gated_writes_r1_drifted_page_containing_session_error_url_refuses_wire_hash_mismatch',async()=>{
+    const s=await scratch();
+    try{
+      // Real LMS UI pages contain session-error / login URL strings inside their own scripts (e.g. normal_session_error.jsp, popup_session_error.jsp, c_login.jsp).
+      const sessionScript='<script>function checkSession(){ location.href="/common/normal_session_error.jsp"; var alt="/common/popup_session_error.jsp"; var login="/c_login.jsp"; }</script>';
+      // 1) Intact handler + session-error script MUST be observed (wireObserved: true), NOT downgraded to wireObserved: false.
+      const lmsOk=fixtureLms();lmsOk.state.allowWrite=false;
+      lmsOk.state.pages.clinic=clinicPage()+sessionScript;
+      lmsOk.state.pages.book_incorrect=bookPage()+sessionScript;
+      const hOk=harness(s.ledger,{lms:lmsOk});
+      const revClinic:any=await hOk.service.review(clinicInput());
+      expect(revClinic).toMatchObject({status:'reviewed',wireObserved:true,wireSha256:pageHashes().clinic});
+      const revBook:any=await hOk.service.review(bookInput());
+      expect(revBook).toMatchObject({status:'reviewed',wireObserved:true,wireSha256:pageHashes().bookIncorrect});
+
+      // 2) Drifted handler + session-error script MUST refuse wire_hash_mismatch (0 writes) at BOTH review and save!
+      for(const [label,input,mutate] of [
+        ['clinic drifted + normal_session_error.jsp',clinicInput(),(lms:FixtureLms)=>{lms.state.pages.clinic=clinicPage('var m = 999; return m;')+sessionScript;}],
+        ['book drifted + c_login.jsp',bookInput(),(lms:FixtureLms)=>{lms.state.pages.book_incorrect=bookPage('var n = 999; return n;')+sessionScript;}],
+        ['large page (>512 B) missing handler + normal_session_error.jsp',clinicInput(),(lms:FixtureLms)=>{lms.state.pages.clinic='<html><body>'+sessionScript+'<!-- '+'a'.repeat(600)+' --></body></html>';}],
+      ] as const){
+        const lms=fixtureLms();lms.state.allowWrite=false;mutate(lms);
+        const out:any=await harness(join(s.dir,'drift.jsonl'),{lms}).service.review(input);
+        expect({label,status:out.status,code:out.code,writes:lms.writes().length}).toEqual({label,status:'refused',code:'wire_hash_mismatch',writes:0});
+      }
+      // Save-side check: page drifts after clean review while containing normal_session_error.jsp -> refuses wire_hash_mismatch, 0 writes, settles absent.
+      lmsOk.state.allowWrite=true;
+      lmsOk.state.pages.clinic=clinicPage('var m = 777; return m;')+sessionScript;
+      const saveOut:any=await hOk.service.save(hOk.approve(revClinic));
+      expect({status:saveOut.status,code:saveOut.code,writes:lmsOk.writes().length}).toEqual({status:'refused',code:'wire_hash_mismatch',writes:0});
+      expect(stepsOf(hOk).slice(-2)).toEqual(['before_write:open','reconciled:absent']);
+    }finally{await s.cleanup();}
+  });
+  test('gated_writes_r1_r6_oversized_wire_page_source_rejected_refuses_wire_hash_mismatch',async()=>{
+    const s=await scratch();
+    try{
+      // 1) Real AcademyHttpClient.readClinicWirePage receiving an HTTP 200 page > MAX_LMS_PAGE_BYTES throws Error('source_rejected'), which MUST refuse wire_hash_mismatch (never wireObserved: false).
+      const oversizedHtml='x'.repeat(MAX_LMS_PAGE_BYTES+64);
+      const client=new AcademyHttpClient({teacherLabel:'Invented Teacher',teacherKey:'99001',collegeKey:'88001'},async()=>new Response(oversizedHtml,{status:200,headers:{'content-type':'text/html'}}));
+      client.hydrateSession({jsessionId:'INVENTED-COOKIE',path:'/'},{teacherKey:'99001',collegeKey:'88001'});
+      const lms1=fixtureLms();lms1.state.allowWrite=false;
+      const basePort=fixturePort(lms1);
+      const oversizedService=new ClinicPaperService({
+        readClinicWirePage:path=>runInRequestMode('read',()=>client.readClinicWirePage(path)),
+        postTestpageSelectEx:basePort.postTestpageSelectEx,
+      },join(s.dir,'oversized-review.jsonl'),{expectedWireHashes:pageHashes()});
+      const revOut:any=await oversizedService.review(clinicInput());
+      expect({status:revOut.status,code:revOut.code,writes:lms1.writes().length}).toEqual({status:'refused',code:'wire_hash_mismatch',writes:0});
+
+      // 2) Direct LmsReadRefusal('source_rejected') or unexpected error at save MUST refuse wire_hash_mismatch with 0 writes and settle absent.
+      const h=harness(join(s.dir,'oversized-save.jsonl'));
+      const rev=await h.reviewed(bookInput());
+      const lms2=fixtureLms();
+      const basePort2=fixturePort(lms2);
+      for(const [label,err] of [
+        ['LmsReadRefusal source_rejected',new LmsReadRefusal('source_rejected')],
+        ['Error source_rejected',new Error('source_rejected')],
+        ['unexpected parser error',new Error('unexpected_drift_error')],
+      ] as const){
+        const ledgerPath=join(s.dir,`save-${label.replace(/\W+/g,'_')}.jsonl`);
+        const hCase=harness(ledgerPath);
+        const revCase=await hCase.reviewed(bookInput());
+        const saveSvc=new ClinicPaperService({
+          readClinicWirePage:async()=>{throw err;},
+          postTestpageSelectEx:basePort2.postTestpageSelectEx,
+        },ledgerPath,{now:()=>hCase.clock.t,expectedWireHashes:pageHashes()});
+        const saveOut:any=await saveSvc.save(hCase.approve(revCase));
+        expect({label,status:saveOut.status,code:saveOut.code,writes:lms2.writes().length}).toEqual({label,status:'refused',code:'wire_hash_mismatch',writes:0});
+        expect(hCase.attempts().map(a=>a.step+':'+a.state)).toEqual(['before_write:open','reconciled:absent']);
+      }
+      expect(rev.status).toBe('reviewed');
     }finally{await s.cleanup();}
   });
   test('gated_writes_r1_review_falls_back_to_pinned_wire_when_ui_page_fails_and_records_wire_observed_false',async()=>{

@@ -20,6 +20,30 @@ import {
   type ClinicChange,type ClinicKind,type ExpectedWireHashes,type WireFields,type WrongNoteSource,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite';
 
+const WIRE_FETCH_ERROR_MESSAGES=new Set([
+  'academy_transport_failed',
+  'source_http_failed',
+  'authentication_required',
+  'clinic_source_port_unavailable',
+]);
+const WIRE_FETCH_ERROR_NAMES=new Set([
+  'AcademyHttpFailure',
+  'StaleSessionError',
+  'TimeoutError',
+  'AbortError',
+]);
+const WIRE_FETCH_NET_CODES=new Set([
+  'ECONNRESET','ECONNREFUSED','ETIMEDOUT','ENOTFOUND','EAI_AGAIN','EPIPE','EHOSTUNREACH','ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET',
+]);
+function isWirePageFetchFailure(error:unknown):boolean{
+  if(!(error instanceof Error))return false;
+  if(WIRE_FETCH_ERROR_NAMES.has(error.name)||WIRE_FETCH_ERROR_NAMES.has(error.constructor?.name??''))return true;
+  if(WIRE_FETCH_ERROR_MESSAGES.has(error.message))return true;
+  const code=(error as NodeJS.ErrnoException).code;
+  return typeof code==='string'&&WIRE_FETCH_NET_CODES.has(code);
+}
+
 /** The raw answer of the write as the port received it: the Content-Type header, the body bytes and their SHA-256. */
 export interface ClinicRawAnswer {contentType:string;raw:Uint8Array;sha256:string}
 /**
@@ -193,19 +217,24 @@ export class ClinicPaperService {
 
   /**
    * Observe-when-observable wire drift check (R1, R6): tries the live UI-page GET once.
-   * - If the page answers non-empty non-stale HTML and the handler hash differs or is missing -> refuse `wire_hash_mismatch` (0 writes).
-   * - If the UI-page GET fails (HTTP error, empty, timeout, stale session after 1 re-login) -> fall back to pinned hash with `wireObserved: false`.
+   * - Hashes the served page FIRST: if the handler hash matches the pin -> `wireObserved: true`.
+   * - If the served page has a drifted handler, is missing the handler (except a <=512 B stale-session snippet), or exceeded `MAX_LMS_PAGE_BYTES` (`source_rejected`) / threw an unexpected error -> refuse `wire_hash_mismatch` (0 writes).
+   * - Falls back to `wireObserved: false` ONLY on fetch/transport/HTTP/timeout/stale-session failures (`isWirePageFetchFailure`), empty body, or a <=512 B stale-session snippet with no handler.
    */
   async #observeWire(kind:ClinicKind):Promise<{wireSha256:string;wireObserved:boolean}>{
     const pinned=expectedWireHash(kind,this.options.expectedWireHashes);
     if(!this.backend?.readClinicWirePage)return {wireSha256:pinned,wireObserved:false};
     let page:string;
     try{page=await this.backend.readClinicWirePage(CLINIC_WIRE[kind].page);}
-    catch{return {wireSha256:pinned,wireObserved:false};}
-    if(page.trim().length===0||isStaleSessionText(page))return {wireSha256:pinned,wireObserved:false};
+    catch(error){
+      if(isWirePageFetchFailure(error))return {wireSha256:pinned,wireObserved:false};
+      throw new GatedWriteRefusal('wire_hash_mismatch');
+    }
+    if(page.trim().length===0)return {wireSha256:pinned,wireObserved:false};
     const observed=wireSha256OfPage(kind,page);
-    if(observed===null||observed!==pinned)throw new GatedWriteRefusal('wire_hash_mismatch');
-    return {wireSha256:pinned,wireObserved:true};
+    if(observed===pinned)return {wireSha256:pinned,wireObserved:true};
+    if(observed===null&&page.length<=512&&isStaleSessionText(page))return {wireSha256:pinned,wireObserved:false};
+    throw new GatedWriteRefusal('wire_hash_mismatch');
   }
   /** A read-only readback of the scope (0 write requests): the wrong-note list of a book, or the score view of a clinic's attempt. */
   async #readScope(change:{kind:'book_incorrect';studentKey:string;courseKey:string;bookNo:string}|{kind:'clinic';studentKey:string;testingNo:string}):Promise<string[]>{
