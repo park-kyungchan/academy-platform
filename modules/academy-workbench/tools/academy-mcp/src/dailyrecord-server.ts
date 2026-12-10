@@ -9,6 +9,7 @@ import {textbookPdfReaderConfiguration} from './textbook-pdf-reader.ts';
 import {dailyRecordToolConfiguration,registerDailyRecordTools} from './dailyrecord-tools.ts';
 import {registerEntitySurface,clinicReviewPreparer} from './entity-surface-tools.ts';
 import {ClinicPaperService,registerClinicPaperTools} from './clinic-write-tools.ts';
+import {pruneExpiredClinicReprints} from './clinic-reprint-cache.ts';
 import {ExamPaperService,registerExamPaperTools} from './exam-write-tools.ts';
 import {gatedWriteLedgerConfiguration} from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger';
 import {droppedMemoryBindingArguments} from './historical-binding-reader.ts';
@@ -55,11 +56,13 @@ registerCismWeeklyTools(server,native?.backend??null,nativeOwnerArtifactsRoot+'c
 const daily=new DailyRecordService(native?.backend??null,config.parentSafeguard,Date.now,null,native?.backend??null,workflow);
 registerDailyRecordTools(server,daily);
 const official=new OfficialReportPdfService(native?.backend??null,null,officialReportsRoot,()=>new Date(),{deferredPcRender:true});
-const paperPrint=new PaperPrintPdfService(native?.backend??null,null,join(nativeOwnerArtifactsRoot,'print-pdfs'),()=>new Date(),{deferredPcRender:true});
+const clinicReprintRoot=nativeOwnerArtifactsRoot+'clinic-write/reprint';
+pruneExpiredClinicReprints(clinicReprintRoot);
+const paperPrint=new PaperPrintPdfService(native?.backend??null,null,join(nativeOwnerArtifactsRoot,'print-pdfs'),()=>new Date(),{deferredPcRender:true,reprintRoot:clinicReprintRoot});
 const ports=native?()=>native.backend.entityPorts():null;
 registerEntitySurface(server,{ports,daily,official,paperPrint});
 // An LMS write answer the clinic save cannot parse is kept here as private evidence (specs/academy-mcp/gated-writes.md, "Clinic and wrong-note papers").
-registerClinicPaperTools(server,new ClinicPaperService(native?.backend??null,gatedLedger.path,{printer:paperPrint,evidenceRoot:nativeOwnerArtifactsRoot+'clinic-write/http-ack'}),clinicReviewPreparer(ports));
+registerClinicPaperTools(server,new ClinicPaperService(native?.backend??null,gatedLedger.path,{printer:paperPrint,evidenceRoot:nativeOwnerArtifactsRoot+'clinic-write/http-ack',reprintRoot:clinicReprintRoot}),clinicReviewPreparer(ports));
 registerExamPaperTools(server,new ExamPaperService(native?.backend??null,gatedLedger.path));
 if(native)process.once('exit',native.close);
 installStdioDiagnostics(server.server);

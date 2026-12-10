@@ -57,9 +57,11 @@ function withAttribution(name:string,args:Record<string,unknown>):Record<string,
 }
 
 const outputPathSyntaxOk=(outputPath:string)=>outputPath.endsWith('.pdf')&&basename(outputPath)!=='.pdf'&&!outputPath.split(/[\\/]/).includes('..')&&!outputPath.includes('\0');
-const clinicNextStep=(paperKeys:readonly string[])=>paperKeys.length
- ?'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper; never call the save again.'
- :'The save stands; this PDF part cannot be repeated (the answer names no paperKey). Never call the save again.';
+const clinicNextStep=(paperKeys:readonly string[],attemptId?:string)=>paperKeys.length
+ ?'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper'+(attemptId?`, or with attemptId ${attemptId} (read-only, valid 24h)`:'')+'; never call the save again.'
+ :attemptId
+  ?`The save stands. Print again with academy_paper_print_pdf_get using attemptId ${attemptId} (read-only, valid 24h, 0 LMS writes); never call the save again.`
+  :'The save stands; this PDF part cannot be repeated (the answer names no paperKey). Never call the save again.';
 const pcNotConfigured=(locator='src/neutral-server.ts:call')=>({
  reasonCode:'pc_executor_not_configured' as const,
  failure:{category:'endpoint_absence' as const,causeClass:'system_error' as const,code:'pc_executor_not_configured',evidenceLocator:locator,checked:['pc_render'],nextAction:'Configure the pc_render endpoint with --pc-executor and retry.',automaticRetryAllowed:false as const},
@@ -351,7 +353,13 @@ async function call(req:any){
   phase='routing';
   const entry=registered;
 
-  // Pre-LMS check 1: paperNo + testingNo conflict returns status:'refused' directly via finish(...) with 0 LMS and 0 pc_render.
+  // Pre-LMS check 1: paperNo + testingNo (or attemptId mixed with either) returns status:'refused' directly via finish(...) with 0 LMS and 0 pc_render.
+  if(entry.upstreamName==='academy_paper_print_pdf_get'&&args.attemptId!==undefined&&(args.paperNo!==undefined||args.testingNo!==undefined)){
+   const checked=['attemptId',...(args.paperNo!==undefined?['paperNo']:[]),...(args.testingNo!==undefined?['testingNo']:[])];
+   const data={...structuredFailure({status:'refused',causeClass:'invalid_input',reasonCode:'paper_print_mode_conflict',checked,
+    nextAction:'Give paperNo, testingNo with the student, or attemptId (clinic reprint), not more than one.'}),contract:'academy.read-failure/1'};
+   return await finish(toolResult(data),entry);
+  }
   if(entry.upstreamName==='academy_paper_print_pdf_get'&&args.paperNo!==undefined&&args.testingNo!==undefined){
    const data={...structuredFailure({status:'refused',causeClass:'invalid_input',reasonCode:'paper_no_testing_no_conflict',checked:['paperNo','testingNo'],
     nextAction:'Give paperNo (print the paper) or testingNo with the student (print that attempt\'s score paper), not both.'}),contract:'academy.read-failure/1'};
@@ -452,6 +460,7 @@ async function call(req:any){
   if(renderIntent?.isClinic&&single.isError!==true&&single.structuredContent?.status==='saved'){
    const completedPdfs:unknown[]=[];
    const paperKeys=Array.isArray(single.structuredContent.paperKeys)?(single.structuredContent.paperKeys as string[]):[];
+   const reprintAttemptId=single.structuredContent.reprintCached===true&&typeof single.structuredContent.attemptId==='string'?single.structuredContent.attemptId:undefined;
    try{
     phase='pc_render';
     const preSwap=await activeRelease();
@@ -465,10 +474,11 @@ async function call(req:any){
      if(run.timedOut)throw Error('pc_executor_timeout');
      if(!run.final)throw Error('pc_executor_failed');
      if(run.final.status==='rendered'){
-      single.structuredContent={...single.structuredContent,pdf:run.final};
+      const {reprintCached:_drop,...rest}=single.structuredContent;
+      single.structuredContent={...rest,pdf:run.final};
      }else{
       const pdfs=Array.isArray(run.final.pdfs)&&run.final.pdfs.length?run.final.pdfs:completedPdfs;
-      single.structuredContent={...single.structuredContent,pdf:{...run.final,pdfs,nextStep:clinicNextStep(paperKeys)}};
+      single.structuredContent={...single.structuredContent,pdf:{...run.final,pdfs,nextStep:clinicNextStep(paperKeys,reprintAttemptId)}};
      }
     }
     const postSwap=await activeRelease();
@@ -476,7 +486,7 @@ async function call(req:any){
    }catch(err){
     if(stage2Matched||!single.structuredContent.pdf){
      const f=failurePayload(err,'paper_print_unqualified_no_automatic_retry');
-     single.structuredContent={...single.structuredContent,pdf:{status:'unavailable',...f,pdfs:completedPdfs,nextStep:clinicNextStep(paperKeys)}};
+     single.structuredContent={...single.structuredContent,pdf:{status:'unavailable',...f,pdfs:completedPdfs,nextStep:clinicNextStep(paperKeys,reprintAttemptId)}};
     }
    }
    syncResultText(single);

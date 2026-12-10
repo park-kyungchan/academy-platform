@@ -629,4 +629,19 @@ describe('dailyReportAlimtalkProtocol — Target Discovery, Dedup, Send/Schedule
     });
     expect(path).toBe('/alimtalk/send_studyreport_alimtalk.jsp?all_report_seq_list=551001%2C551002&target_report_seq_list=551001&report_date=2031-03-03');
   });
+
+  test('errform /error/error.jsp check is bounded to <= 512 bytes so full pages are not misclassified as login', () => {
+    const shortErrForm = "<html><body onload='document.errform.submit()'><form name=errform action='/error/error.jsp' method=post></form></body></html>";
+    expect(shortErrForm.length).toBeLessThanOrEqual(512);
+    expect(() => parseSendStudyReportAlimtalkPage(shortErrForm)).toThrow('authentication_required');
+
+    // A full valid page (>512 bytes) that happens to contain a form posting to /error/error.jsp parses normally.
+    const fullPage = buildSendPageHtml({
+      allList: [{report_seq: '551001', stu_pri_no: '9000001', student_name: 'Student A', sent_alim_key: 0}],
+    }) + '<!-- ' + 'x'.repeat(600) + ' --><form action="/error/error.jsp" method="post"></form>';
+    expect(fullPage.length).toBeGreaterThan(512);
+    const parsed = parseSendStudyReportAlimtalkPage(fullPage);
+    expect(parsed.allList).toHaveLength(1);
+    expect(parsed.allList[0]!.report_seq).toBe('551001');
+  });
 });

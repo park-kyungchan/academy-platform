@@ -40,7 +40,7 @@ export const scoreAnswer=()=>JSON.stringify({result:'OK',print_list:printList()}
 export function fixtureLms(){
   const requests:FixtureRequest[]=[];
   const state={
-    pages:{book_incorrect:bookPage(),clinic:clinicPage()} as Record<ClinicKind,string>,
+    pages:{book_incorrect:bookPage(),clinic:clinicPage()} as Record<ClinicKind,string|Response>,
     allowWrite:true,
     noteTestingNos:[TESTING] as string[],
     /** The live LMS sends cls_no 0 on every wrong-note row (specs/academy-mcp/gated-writes.md). */
@@ -58,8 +58,8 @@ export function fixtureLms(){
     requests.push(request);
     await state.onRequest?.(request);
     if(role==='write'&&!state.allowWrite)return new Response('write_forbidden',{status:403});
-    if(request.method==='GET'&&operation==='getTextBookMain')return new Response(state.pages.book_incorrect);
-    if(request.method==='GET'&&operation==='Main'&&path.endsWith('tutor.fa.TestPageListGrpServlet'))return new Response(state.pages.clinic);
+    if(request.method==='GET'&&operation==='getTextBookMain')return typeof state.pages.book_incorrect==='string'?new Response(state.pages.book_incorrect):state.pages.book_incorrect;
+    if(request.method==='GET'&&operation==='Main'&&path.endsWith('tutor.fa.TestPageListGrpServlet'))return typeof state.pages.clinic==='string'?new Response(state.pages.clinic):state.pages.clinic;
     if(request.method==='POST'&&path.endsWith('common.TestpageSelectExServlet')){
       const answer=(out:string|Response)=>typeof out==='string'?new Response(out):out;
       if(request.process==='getWrongAnswerNoteResult'){

@@ -50,6 +50,9 @@ export const WORKER_FILES_DIR = '/var/lib/academy-read/edu-ops/files' as const;
  */
 export function prepareWorkerArgs(argv: readonly string[], callerCwd: string): string[] {
   const out: string[] = [];
+  // `exam assign --targets <file>` takes a JSON file path, whereas `alimtalk --targets <csv>` takes report_seq IDs.
+  const isExamAssign = argv[0] === 'exam' && argv[1] === 'assign';
+  const isPathFlag = (name: string): boolean => PATH_FLAGS.has(name) || (isExamAssign && name === 'targets');
   const fix = (value: string): string => {
     const abs = isAbsolute(value) ? resolve(value) : resolve(callerCwd, value);
     if (abs === '/root' || abs.startsWith('/root/')) {
@@ -66,9 +69,9 @@ export function prepareWorkerArgs(argv: readonly string[], callerCwd: string): s
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
-    if (eq > 2 && PATH_FLAGS.has(arg.slice(2, eq))) {
+    if (eq > 2 && isPathFlag(arg.slice(2, eq))) {
       out.push(arg.slice(0, eq + 1) + fix(arg.slice(eq + 1)));
-    } else if (arg.startsWith('--') && PATH_FLAGS.has(arg.slice(2)) && i + 1 < argv.length) {
+    } else if (arg.startsWith('--') && isPathFlag(arg.slice(2)) && i + 1 < argv.length) {
       out.push(arg, fix(argv[i + 1]!));
       i++;
     } else {

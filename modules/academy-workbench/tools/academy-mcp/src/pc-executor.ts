@@ -8,9 +8,11 @@ import {sshOptionArgv} from './ssh-argv.ts';
 
 /** The PC executor (specs/academy-mcp/pc-executor.md): one official StudyQ report PDF made by the original
  * `StudyQReport.exe` on the user's Windows PC, reached over streaming `ssh -T` with fixed argv only (0 scp).
- * Inv#1 uses a fixed ~300-char `-EncodedCommand` bootstrap (~1,200 assembled SSH chars << cmd.exe 8,191) that emits
- * `__ACADEMY_READY__`, reads the fixed PowerShell program up to `__ACADEMY_SCRIPT_END__`, and shares `[Console]::In`
- * for the framed CP949 JSON payload (`__ACADEMY_PAYLOAD_END__`) and post-`__ACADEMY_END__` commit/cleanup ACK. */
+ * Inv#1 uses a fixed `-EncodedCommand` bootstrap (~2,000 assembled SSH chars << cmd.exe 8,191) that defines an
+ * overlapped-capable stdin reader (`AcaIn`, required because OpenSSH_for_Windows_9.5p2 opens child stdin with
+ * FILE_FLAG_OVERLAPPED where synchronous `[Console]::In.ReadLine()` hangs indefinitely), emits `__ACADEMY_READY__`,
+ * reads the fixed PowerShell program up to `__ACADEMY_SCRIPT_END__`, and shares `[AcaIn]` for the framed CP949 JSON
+ * payload (`__ACADEMY_PAYLOAD_END__`) and post-`__ACADEMY_END__` commit/cleanup ACK. */
 
 export const PC_REPORT_TYPES={course_book:22,cism:200,diag:20,new_diag:19,formative:17,ganga:16,na_score:18,smart_book:21} as const;
 export type PcReportType=keyof typeof PC_REPORT_TYPES;
@@ -69,13 +71,16 @@ export const MAX_SSH_COMMAND_CHARS=7500;
 const EXE_WAIT_MS_DEFAULT=120000,EXE_TIMEOUT_EXIT=124;
 const EXE_TIMEOUT_WORD='pc-executor-timeout',BUSY_WORD='pc-busy';
 
-/** Fixed ~300-char Inv#1 `-EncodedCommand` bootstrap: emits `__ACADEMY_READY__` (0 writes), reads full readable PS script
- * from `[Console]::In` until `__ACADEMY_SCRIPT_END__` (bad EOF -> exit 2, 0 writes), then invokes the script sharing `[Console]::In`. */
+/** Fixed Inv#1 `-EncodedCommand` bootstrap: defines `AcaIn` (overlapped-pipe `FileStream(h,Read,4096,true)` with sync
+ * fallback so `OpenSSH_for_Windows_9.5p2` overlapped stdin never deadlocks), emits `__ACADEMY_READY__` (0 writes),
+ * reads full readable PS script via `[AcaIn]::ReadLine()` until `__ACADEMY_SCRIPT_END__` (bad EOF -> exit 2, 0 writes),
+ * then invokes the script sharing `[AcaIn]`. */
 export const PS_BOOTSTRAP=
   "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
+  +"Add-Type -TypeDefinition 'using System;using System.IO;using System.Text;using System.Runtime.InteropServices;using Microsoft.Win32.SafeHandles;public static class AcaIn{[DllImport(\"kernel32.dll\")]static extern IntPtr GetStdHandle(int n);static StreamReader R;static AcaIn(){var h=new SafeFileHandle(GetStdHandle(-10),false);FileStream f;try{f=new FileStream(h,FileAccess.Read,4096,true);}catch{f=new FileStream(h,FileAccess.Read,4096,false);}R=new StreamReader(f,Encoding.UTF8,false,4096,true);}public static string ReadLine(){return R.ReadLine();}}';"
   +"[Console]::Out.WriteLine('__ACADEMY_READY__');[Console]::Out.Flush();"
   +"$b=[Text.StringBuilder]::new();$g=$false;"
-  +"while(($l=[Console]::In.ReadLine())-ne$null){if($l-eq'__ACADEMY_SCRIPT_END__'){$g=$true;break};[void]$b.AppendLine($l)};"
+  +"while(($l=[AcaIn]::ReadLine())-ne$null){if($l-eq'__ACADEMY_SCRIPT_END__'){$g=$true;break};[void]$b.AppendLine($l)};"
   +"if(-not$g){exit 2};&([scriptblock]::Create($b.ToString()))";
 
 const numberWord=(value:string|undefined)=>value!==undefined&&/^[0-9]{1,64}$/.test(value)?value.replace(/^0+(?=\d)/,''):'0';
@@ -160,7 +165,7 @@ export const PS_COMMON_HELPERS=[
   "function AcaMeta($p){$x=AcaReadMeta $p;@{exists=$x.exists;size=$x.size;mtime=$x.mtime;sha256=$x.sha256}}",
   "function AcaStream($tag,$bytes){$o=0;while($o -lt $bytes.Length){$n=[Math]::Min(49152,$bytes.Length-$o);AcaOut ($tag+'_CHUNK__:'+[Convert]::ToBase64String($bytes,$o,$n));$o+=$n};AcaOut ($tag+'__:ok')}",
   "function AcaDel($p,$sh){if(-not $p -or -not [IO.File]::Exists($p)){return 'ok'};if(-not $sh -or $sh.Length -ne 64){return 'interference'};if((AcaProc)){return 'interference'};try{if(([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) -ne 0){return 'interference'}}catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{return 'ok'}catch{return 'failed'};if(-not ('AcaFs' -as [type])){Add-Type -TypeDefinition $acaFsCs};$h=[AcaFs]::OpenEx($p);if($h.IsInvalid){$e=[Runtime.InteropServices.Marshal]::GetLastWin32Error();if($e -eq 2 -or $e -eq 3){return 'ok'};return 'failed'};$fs=$null;try{$fs=[IO.FileStream]::new($h,[IO.FileAccess]::Read,4096,$false);if((AcaProc)){return 'interference'};$sha=[Security.Cryptography.SHA256]::Create();try{$got=[BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()};if($got -ne $sh){return 'interference'};if((AcaProc)){return 'interference'};if([AcaFs]::MarkDelete($h)){return 'ok'}else{return 'failed'}}catch{return 'failed'}finally{if($fs){$fs.Dispose()}elseif($h){$h.Dispose()}}}",
-  "function AcaReadPayload{$pl=[Console]::In.ReadLine();if($pl -eq $null -or [Console]::In.ReadLine() -ne '__ACADEMY_PAYLOAD_END__'){exit 2};$po=$pl|ConvertFrom-Json;$raw=[Convert]::FromBase64String([string]$po.b64);if($raw.Length -gt 4194304){exit 2};$null=($e9.GetString($raw)|ConvertFrom-Json);return ,$raw}",
+  "function AcaReadPayload{$pl=[AcaIn]::ReadLine();if($pl -eq $null -or [AcaIn]::ReadLine() -ne '__ACADEMY_PAYLOAD_END__'){exit 2};$po=$pl|ConvertFrom-Json;$raw=[Convert]::FromBase64String([string]$po.b64);if($raw.Length -gt 4194304){exit 2};$null=($e9.GetString($raw)|ConvertFrom-Json);return ,$raw}",
 ].join('\n');
 
 export function psStopProofLock(stopProofMs:number,busyExit=4){
@@ -223,7 +228,7 @@ export const pcScripts={
       "  try{while(($n=$fs.Read($buf,0,49152)) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);AcaOut ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}",
       "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();$sha.Dispose();",
       "  AcaOut ('__ACADEMY_END__:'+$psh);",
-      "  $ack=[Console]::In.ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
+      "  $ack=[AcaIn]::ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
       "  if((AcaProc) -or ([IO.File]::Exists($i) -and (AcaHash $i) -ne $ish) -or ($rNew -and [IO.File]::Exists($r) -and (AcaHash $r) -ne $rm.sha256) -or ([IO.File]::Exists($pf) -and (AcaHash $pf) -ne $psh)){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}",
       "}",
       "if($rh){$rh.Close();$rh=$null}",

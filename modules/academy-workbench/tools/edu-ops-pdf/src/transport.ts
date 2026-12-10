@@ -169,9 +169,10 @@ export function powershellEncodedCommand(script: string): string {
 
 const PS_BOOTSTRAP =
   "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';" +
+  "Add-Type -TypeDefinition 'using System;using System.IO;using System.Text;using System.Runtime.InteropServices;using Microsoft.Win32.SafeHandles;public static class AcaIn{[DllImport(\"kernel32.dll\")]static extern IntPtr GetStdHandle(int n);static StreamReader R;static AcaIn(){var h=new SafeFileHandle(GetStdHandle(-10),false);FileStream f;try{f=new FileStream(h,FileAccess.Read,4096,true);}catch{f=new FileStream(h,FileAccess.Read,4096,false);}R=new StreamReader(f,Encoding.UTF8,false,4096,true);}public static string ReadLine(){return R.ReadLine();}}';" +
   "[Console]::Out.WriteLine('__ACADEMY_READY__');[Console]::Out.Flush();" +
   "$b=[Text.StringBuilder]::new();$g=$false;" +
-  "while(($l=[Console]::In.ReadLine())-ne$null){if($l-eq'__ACADEMY_SCRIPT_END__'){$g=$true;break};[void]$b.AppendLine($l)};" +
+  "while(($l=[AcaIn]::ReadLine())-ne$null){if($l-eq'__ACADEMY_SCRIPT_END__'){$g=$true;break};[void]$b.AppendLine($l)};" +
   "if(-not$g){exit 2};&([scriptblock]::Create($b.ToString()))";
 
 const PS_PROBE_SCRIPT =
@@ -210,7 +211,7 @@ const PS_COMMON_HELPERS = [
   "function AcaMeta($p){$x=AcaReadMeta $p;@{exists=$x.exists;size=$x.size;mtime=$x.mtime;sha256=$x.sha256}}",
   "function AcaStream($tag,$bytes){$o=0;while($o -lt $bytes.Length){$n=[Math]::Min(49152,$bytes.Length-$o);AcaOut ($tag+'_CHUNK__:'+[Convert]::ToBase64String($bytes,$o,$n));$o+=$n};AcaOut ($tag+'__:ok')}",
   "function AcaStampIdle($mins){if($mins -le 0){return};$dl=[DateTime]::UtcNow.AddMinutes($mins).ToString('o');$dir=Join-Path $env:ProgramData 'edu-ops-pdf';try{[IO.Directory]::CreateDirectory($dir)|Out-Null;[IO.File]::WriteAllText((Join-Path $dir 'idle-deadline.utc'),$dl,$e8)}catch{$fb=Join-Path $HOME 'AppData\\Roaming\\otwoline\\studyq';[IO.Directory]::CreateDirectory($fb)|Out-Null;[IO.File]::WriteAllText((Join-Path $fb '.idle-deadline.utc'),$dl,$e8)};AcaOut ('__ACADEMY_IDLE_DEADLINE__:'+$dl)}",
-  "function AcaReadPayload{$pl=[Console]::In.ReadLine();if($pl -eq $null -or [Console]::In.ReadLine() -ne '__ACADEMY_PAYLOAD_END__'){exit 2};$po=$pl|ConvertFrom-Json;$raw=[Convert]::FromBase64String([string]$po.b64);if($raw.Length -gt 4194304){exit 2};$null=($e9.GetString($raw)|ConvertFrom-Json);return ,$raw}",
+  "function AcaReadPayload{$pl=[AcaIn]::ReadLine();if($pl -eq $null -or [AcaIn]::ReadLine() -ne '__ACADEMY_PAYLOAD_END__'){exit 2};$po=$pl|ConvertFrom-Json;$raw=[Convert]::FromBase64String([string]$po.b64);if($raw.Length -gt 4194304){exit 2};$null=($e9.GetString($raw)|ConvertFrom-Json);return ,$raw}",
 ].join('\n');
 
 function psLockSnippet(stopProofMs = 5000): string {

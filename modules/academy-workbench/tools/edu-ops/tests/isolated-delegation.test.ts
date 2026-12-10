@@ -246,4 +246,17 @@ describe('edu_ops_r2_root_delegates_lms_reads_to_uid_10000_worker', () => {
     });
     expect(JSON.stringify(health)).not.toContain(syntheticPassword);
   });
+
+  test('prepareWorkerArgs resolves --targets as a file path for exam assign and leaves CSV untouched for alimtalk', () => {
+    expect(
+      prepareWorkerArgs(['exam', 'assign', '--paper-no', '123', '--targets', './targets.json'], '/var/lib/academy-read/work'),
+    ).toEqual(['exam', 'assign', '--paper-no', '123', '--targets', '/var/lib/academy-read/work/targets.json']);
+    expect(() =>
+      prepareWorkerArgs(['exam', 'assign', '--paper-no', '123', '--targets', '/root/targets.json'], '/var/lib/academy-read/work'),
+    ).toThrow('worker_path_inaccessible');
+    // For alimtalk, --targets is a comma-separated list of report_seq IDs, not a file path.
+    expect(
+      prepareWorkerArgs(['alimtalk', 'plan', '--date', '2031-03-10', '--targets', '501,502'], '/root'),
+    ).toEqual(['alimtalk', 'plan', '--date', '2031-03-10', '--targets', '501,502']);
+  });
 });

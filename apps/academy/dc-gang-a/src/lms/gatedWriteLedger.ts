@@ -56,11 +56,11 @@ export type AttemptState = 'open' | 'persisted' | 'partially_persisted' | 'absen
 export type ExamStep = 'A' | 'B' | 'C';
 export interface ReviewedRecord {
   kind: 'reviewed'; tool: string; reviewToken: string; changeSha256: string; studentKey?: string; targets?: string[]; scopeKey: string;
-  wireSha256: string; reviewedAt: string; expiresAt: string;
+  wireSha256: string; wireObserved?: boolean; reviewedAt: string; expiresAt: string;
 }
 export interface AttemptRecord {
   kind: 'attempt'; attemptId: string; tool: string; reviewToken: string; changeSha256: string; studentKey?: string; targets?: string[]; scopeKey: string;
-  step: AttemptStep; examStep?: ExamStep; testno?: string; responseSha256?: string; paperKeys?: string[]; state: AttemptState; at: string; runId: string;
+  step: AttemptStep; examStep?: ExamStep; testno?: string; wireObserved?: boolean; responseSha256?: string; paperKeys?: string[]; state: AttemptState; at: string; runId: string;
 }
 export type LedgerRecord = ReviewedRecord | AttemptRecord;
 
@@ -85,6 +85,7 @@ function validRecord(value: unknown): value is LedgerRecord {
   if (r.kind === 'reviewed') {
     return text(r.tool) && typeof r.reviewToken === 'string' && SHA256.test(r.reviewToken) && typeof r.changeSha256 === 'string' && SHA256.test(r.changeSha256)
       && validSubject(r) && r.examStep === undefined && r.testno === undefined && text(r.scopeKey) && typeof r.wireSha256 === 'string' && SHA256.test(r.wireSha256)
+      && (r.wireObserved === undefined || typeof r.wireObserved === 'boolean')
       && text(r.reviewedAt, 40) && text(r.expiresAt, 40);
   }
   if (r.kind === 'attempt') {
@@ -94,6 +95,7 @@ function validRecord(value: unknown): value is LedgerRecord {
       && typeof r.state === 'string' && STATES.has(r.state) && text(r.at, 40) && text(r.runId, 80)
       && (exam ? typeof r.examStep === 'string' && EXAM_STEPS.has(r.examStep) && (r.testno === undefined || (typeof r.testno === 'string' && KEY.test(r.testno)))
         : r.examStep === undefined && r.testno === undefined)
+      && (r.wireObserved === undefined || typeof r.wireObserved === 'boolean')
       && (r.responseSha256 === undefined || (typeof r.responseSha256 === 'string' && SHA256.test(r.responseSha256)))
       && (r.paperKeys === undefined || (Array.isArray(r.paperKeys) && r.paperKeys.length <= 200 && r.paperKeys.every(k => typeof k === 'string' && KEY.test(k))));
   }

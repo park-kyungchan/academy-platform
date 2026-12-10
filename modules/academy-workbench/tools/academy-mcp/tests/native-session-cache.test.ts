@@ -35,7 +35,25 @@ describe('owner session reuse in the native backend (DR-R5)',()=>{
  test('direct_reads_dr5_warm_session_skips_login',async()=>{
   const w=world({cached:true});
   expect(await w.call()).toEqual({result:'OK'});
-  expect(w.log).toEqual(['cache.read','hydrate:CACHED','cache.touch','call']);
+  expect(w.log).toEqual(['cache.read','hydrate:CACHED','call','cache.touch']);
+ });
+ test('direct_reads_dr5_failed_hydrated_call_does_not_touch_session_cache',async()=>{
+  const w=world({cached:true});
+  (w.client as any).callDirectServlet=async()=>{w.log.push('call');throw new Error('source_http_failed');};
+  await expect(w.call()).rejects.toThrow('source_http_failed');
+  expect(w.log).toEqual(['cache.read','hydrate:CACHED','call']);
+  expect(w.log).not.toContain('cache.touch');
+ });
+ test('direct_reads_dr5_post_testpage_select_ex_does_not_touch_session_cache',async()=>{
+  const w=world({cached:true});
+  (w.client as any).postTestpageSelectEx=async()=>{w.log.push('postTestpageSelectEx');return '{"result":"ok"}';};
+  const out=await runInSessionMode('read',()=>w.backend.postTestpageSelectEx({p_process:'getWrongAnswerNoteResult',answerNoteResult:'{}'}));
+  expect(out).toBe('{"result":"ok"}');
+  expect(w.log).toEqual(['cache.read','hydrate:CACHED','postTestpageSelectEx']);
+  expect(w.log).not.toContain('cache.touch');
+  // A subsequent session-checking read on the same hydrated session DOES touch.
+  expect(await w.call()).toEqual({result:'OK'});
+  expect(w.log).toEqual(['cache.read','hydrate:CACHED','postTestpageSelectEx','call','cache.touch']);
  });
  test('direct_reads_dr5_cold_cache_logs_in_once_and_stores_the_session',async()=>{
   const w=world();

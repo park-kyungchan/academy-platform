@@ -919,4 +919,174 @@ describe('edu-ops v4.0.0 Unified CLI Dispatch (Waves 1 + 2 + 3 + 4)', () => {
     // Explicit empty EDU_OPS_OWNER_CONFIG disables default fallback
     expect(loadPrincipalFromEnv({ EDU_OPS_OWNER_CONFIG: '' })).toBeNull();
   });
+
+  test('P10: per-command and per-subcommand --help prints command-specific flags instead of global dump', async () => {
+    const alimHelp = await runCli(['alimtalk', '--help']);
+    expect(alimHelp.exitCode).toBe(EXIT_OK);
+    expect(alimHelp.stdout).toContain('edu-ops alimtalk — help');
+    expect(alimHelp.stdout).toContain('list [<student>]');
+    expect(alimHelp.stdout).not.toContain('Core & Cache Commands:');
+
+    const alimPlanHelp = await runCli(['alimtalk', 'plan', '--help']);
+    expect(alimPlanHelp.exitCode).toBe(EXIT_OK);
+    expect(alimPlanHelp.stdout).toContain('edu-ops alimtalk plan — help');
+    expect(alimPlanHelp.stdout).toContain('--student <name|key>');
+    expect(alimPlanHelp.stdout).toContain('--reserve');
+    expect(alimPlanHelp.stdout).toContain('--allow-resend');
+    expect(alimPlanHelp.stdout).not.toContain('exam draft');
+
+    const examAssignHelp = await runCli(['exam', 'assign', '--help']);
+    expect(examAssignHelp.exitCode).toBe(EXIT_OK);
+    expect(examAssignHelp.stdout).toContain('edu-ops exam assign — help');
+    expect(examAssignHelp.stdout).toContain('--paper-no / --test-no');
+    expect(examAssignHelp.stdout).toContain('--target-json');
+    expect(examAssignHelp.stdout).not.toContain('alimtalk cancel');
+
+    const pdfPaperHelp = await runCli(['help', 'pdf', 'paper']);
+    expect(pdfPaperHelp.exitCode).toBe(EXIT_OK);
+    expect(pdfPaperHelp.stdout).toContain('edu-ops pdf paper — help');
+    expect(pdfPaperHelp.stdout).toContain('--school-key');
+    expect(pdfPaperHelp.stdout).toContain('--teacher-key');
+  });
+
+  test('alimtalk plan detects stale session (302 / 500 NPE / errform) and re-authenticates once in read mode', async () => {
+    const dir = makeTempDir();
+    const sessionPath = join(dir, 'lms-session.json');
+    const reportDate = '2031-03-10';
+    let loginCount = 0;
+    let alimtalkHits = 0;
+
+    // Seed an active cached session that the server has already expired.
+    const nowIso = new Date(BASE_TIME).toISOString();
+    const { createHash } = await import('node:crypto');
+    const { OwnerSessionCache } = await import('../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts');
+    const { runAlimtalkPlan } = await import('../src/alimtalk.ts');
+    const principalHash = createHash('sha256').update('99001:88001', 'utf8').digest('hex');
+    writeFileSync(
+      sessionPath,
+      JSON.stringify({
+        schemaVersion: 'academy.owner-session/1',
+        origin: 'https://dc.gang-a.kr',
+        principalHash,
+        jsessionId: 'EXPIRED_COOKIE_1',
+        issuedAt: nowIso,
+        lastUsedAt: nowIso,
+        ttlMs: 20 * 60 * 1000,
+      }) + '\n',
+      { mode: 0o600 },
+    );
+
+    const loginHtml =
+      '<form id="loginForm" name="loginForm" method="post">' +
+      '<input name="p_process"><input name="p_prino"><input name="p_groupno">' +
+      '<input name="userpwd"><input name="userid"><input name="cf_pc"><input name="cf_user">' +
+      '<input name="autoLoginCheck"><input name="autoLoginKey"></form>' +
+      '<script>document.loginForm.action = "/servlet/controller.login.LoginServlet"; document.loginForm.p_process.value = "c_login";</script>';
+    const principalHtml =
+      '<a href="/logout">Synthetic Teacher- [로그아웃]</a>' +
+      '<form name="userForm"><input name="pri_no" value="99001"></form>' +
+      '<form name="form1"><input name="g_pri_no" value="99001"><input name="g_clg_no" value="88001"><input name="g_mem_type" value="teacher"></form>';
+
+    const out = await runAlimtalkPlan(
+      {
+        principal: { teacherKey: '99001', collegeKey: '88001', teacherLabel: 'Synthetic Teacher' },
+        credential: () => ({ username: 'syn-user', password: ['syn', 'pw'].join('-') }),
+        sessionCache: new OwnerSessionCache({ sessionPath, now: () => BASE_TIME + 5000 }),
+        now: () => BASE_TIME + 5000,
+        transport: async (url, init) => {
+          const parsed = new URL(url);
+          const headers = new Headers(init.headers);
+          const cookie = headers.get('Cookie') ?? '';
+          if (parsed.pathname === '/c_login.jsp' || parsed.pathname === '/') {
+            return new Response(loginHtml, {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': 'JSESSIONID=FRESH_COOKIE_2; Path=/' },
+            });
+          }
+          if (parsed.pathname === '/servlet/controller.login.LoginServlet') {
+            loginCount++;
+            return new Response(principalHtml, {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': 'JSESSIONID=FRESH_COOKIE_2; Path=/' },
+            });
+          }
+          if (
+            parsed.pathname === '/common/main.jsp' ||
+            parsed.pathname.includes('MainFrame') ||
+            parsed.pathname === '/servlet/controller.coursemanage.CourseManageServlet'
+          ) {
+            return new Response(principalHtml, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+          }
+          if (parsed.pathname.startsWith('/alimtalk/send_studyreport_alimtalk.jsp') || parsed.pathname.includes('AlimtalkServlet')) {
+            alimtalkHits++;
+            if (cookie.includes('EXPIRED_COOKIE_1')) {
+              return new Response(
+                "<body onload='javascript:document.errform.submit()'><form name=errform action='/error/error.jsp' method=post></form></body>",
+                { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+              );
+            }
+            if (parsed.pathname.startsWith('/alimtalk/send_studyreport_alimtalk.jsp')) {
+              return new Response(
+                makeAlimtalkPageHtml({
+                  reportDate,
+                  entries: [{ report_seq: '501', stu_pri_no: '77001', student_name: 'Student One', sent_alim_key: 0, sent_is_reserve: 'N', sent_datetime: '' }],
+                }),
+                { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+              );
+            }
+            return new Response(makeAlimtalkListHtml([]), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+          }
+          return new Response('not found', { status: 404 });
+        },
+      },
+      { reportDate, targetReportSeqs: ['501'] },
+    );
+    expect(loginCount).toBe(1);
+    expect(alimtalkHits).toBeGreaterThanOrEqual(3);
+    expect(out.planSha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  test('uncertain alimtalk send and exam save exit non-zero (EXIT_UNAVAILABLE) with ok:false and preserved data', async () => {
+    const dir = makeTempDir();
+    const reportDate = '2031-03-10';
+    const planPath = join(dir, 'uncertain-plan.json');
+    const baseTransport: DailyReportAlimtalkTransport = {
+      async requireFreshAuth() {},
+      async get(path: string): Promise<HttpResponseLike> {
+        if (path.startsWith('/alimtalk/send_studyreport_alimtalk.jsp')) {
+          return {
+            status: 200,
+            body: makeAlimtalkPageHtml({
+              reportDate,
+              entries: [{ report_seq: '501', stu_pri_no: '77001', student_name: 'Student One', sent_alim_key: 0, sent_is_reserve: 'N', sent_datetime: '' }],
+            }),
+          };
+        }
+        return { status: 200, body: makeAlimtalkListHtml([]) };
+      },
+      async postForm(): Promise<HttpResponseLike> {
+        throw new Error('network_timeout');
+      },
+      async postJson(): Promise<HttpResponseLike> {
+        throw new Error('network_timeout');
+      },
+    };
+    const planned = await runCli(
+      ['alimtalk', 'plan', '--date', reportDate, '--target', '501', '--out', planPath],
+      { alimtalkTransport: baseTransport, now: () => BASE_TIME },
+    );
+    const sha = JSON.parse(planned.stdout).data.planSha256 as string;
+    const sendUncertain = await runCli(
+      ['alimtalk', 'send', '--plan', planPath, '--approve', sha],
+      { alimtalkTransport: baseTransport, now: () => BASE_TIME },
+    );
+    expect(sendUncertain.exitCode).toBe(EXIT_UNAVAILABLE);
+    const sendJson = JSON.parse(sendUncertain.stdout);
+    expect(sendJson.ok).toBe(false);
+    expect(sendJson.status).toBe('unverified');
+    expect(sendJson.effectStatus).toBe('uncertain');
+    expect(sendJson.reasonCode).toBe('transport_uncertain');
+    expect(sendJson.automaticRetryAllowed).toBe(false);
+    expect(sendJson.data.dispatch.status).toBe('uncertain');
+  });
 });
