@@ -40,6 +40,7 @@ export function shouldDelegateToWorker(argv: readonly string[], euid: number | n
 /** Flags whose value is a file path the worker (uid 10000, cwd = release dir) reads or writes. */
 const PATH_FLAGS: ReadonlySet<string> = new Set([
   'plan', 'draft', 'blueprint', 'ops', 'out', 'plan-out', 'report-input', 'output', 'store-dir', 'session-cache',
+  'candidates', 'wrong-history',
 ]);
 export const WORKER_FILES_DIR = '/var/lib/academy-read/edu-ops/files' as const;
 
