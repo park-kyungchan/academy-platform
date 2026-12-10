@@ -161,3 +161,33 @@ export function loadClinicReprint(root:string,attemptId:string,nowMs:number=Date
   pruneExpiredClinicReprints(root,nowMs);
   return parsed as unknown as ClinicReprintEntry;
 }
+
+/**
+ * The newest unexpired clinic reprint entry of one saved clinic paper, found by its scope (`clinic:<testingNo>`) and student,
+ * for `academy_paper_print_pdf_get` `savedClinic` (specs/academy-mcp/pc-paper-executor.md R3a). The LMS keeps no record of a
+ * created clinic paper: the save answer's `print_list` names no paper key, and the page's own "printed" mark lives in the
+ * browser's 14-day page cache (`PAGE_CACHE.printedMap` of `externSetPrintedCheck`); the only LMS route that answers the
+ * clinic `print_list` is the creating request (`similar.create`/`advance.create` 1), a write. So this cache is the one
+ * read-only source; with no entry it refuses `clinic_paper_not_retained`.
+ */
+export function findClinicReprintByScope(root:string,scope:{testingNo:string;studentKey:string},nowMs:number=Date.now()):ClinicReprintEntry{
+  if(!/^[1-9][0-9]{0,15}$/.test(scope.testingNo)||!/^[1-9][0-9]{0,15}$/.test(scope.studentKey))throw Error('clinic_paper_not_retained');
+  try{assertQualifiedRoot(root,false);}
+  catch(error){
+    if(error instanceof Error&&error.message==='clinic_reprint_not_found')throw Error('clinic_paper_not_retained');
+    throw error;
+  }
+  const scopeKey='clinic:'+scope.testingNo;
+  let best:ClinicReprintEntry|null=null;
+  for(const name of readdirSync(root)){
+    if(!name.endsWith('.json'))continue;
+    const attemptId=name.slice(0,-5);
+    if(!CLINIC_ATTEMPT_ID_RE.test(attemptId))continue;
+    let entry:ClinicReprintEntry;
+    try{entry=loadClinicReprint(root,attemptId,nowMs);}catch{continue;}
+    if(entry.kind!=='clinic'||entry.scopeKey!==scopeKey||entry.studentKey!==scope.studentKey)continue;
+    if(!best||Date.parse(entry.savedAt)>Date.parse(best.savedAt))best=entry;
+  }
+  if(!best)throw Error('clinic_paper_not_retained');
+  return best;
+}

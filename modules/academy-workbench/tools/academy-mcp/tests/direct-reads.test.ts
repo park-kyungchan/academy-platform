@@ -538,8 +538,8 @@ test('direct_reads_r10_a_run_from_a_work_tree_refuses',async()=>{
 
 // R11
 test('direct_reads_r11_tools_list_names_no_probe_and_the_surface_sha256_is_unchanged',async()=>{
- // release/surface.json carries no direct_probe tool (its sha256 matches the current committed surface; U7b: unitCode and sectionKind were added to two inputs; textbook structure: academy_textbook_catalog_get names structure and 2-4-5; P6: academy_paper_print_pdf_get adds attemptId for clinic reprint).
- expect(sha(join(MODULE,'release/surface.json'))).toBe('a6cdf855a649cd6d4119d628c843958425223b9818aa3885b7f341200d70476d');
+ // release/surface.json carries no direct_probe tool (its sha256 matches the current committed surface; U7b: unitCode and sectionKind were added to two inputs; textbook structure: academy_textbook_catalog_get names structure and 2-4-5; P6: academy_paper_print_pdf_get adds attemptId for clinic reprint; savedClinic for a saved clinic paper by its source attempt).
+ expect(sha(join(MODULE,'release/surface.json'))).toBe('dc9efe01519a3c57802276bfc248523ae512a53cec5d94ebfe7d7a9a2634e26f');
  const surface=JSON.parse(readFileSync(join(MODULE,'release/surface.json'),'utf8'));
  expect(surface.tools.filter((t:any)=>/probe|direct_read/i.test(t.name+' '+t.description))).toEqual([]);
  expect([...NON_MCP_ENDPOINTS]).toEqual(['direct_probe','pc_render']);

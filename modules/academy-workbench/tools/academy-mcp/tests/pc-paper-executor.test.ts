@@ -11,7 +11,7 @@ import {PRINT_ITEM_MEMBERS,pcPaperExecutor,pcPaperScripts,pdfInfoText,printItemF
 import {sshOptionArgv} from '../src/ssh-argv.ts';
 import {PaperPrintPdfService,paperPrintPdfGetSchema,withoutRetiredStudyqRunnerArguments,type PaperPrintBackend} from '../src/paper-print-pdf.ts';
 import {ClinicPaperService} from '../src/clinic-write-tools.ts';
-import {loadClinicReprint,pruneExpiredClinicReprints,saveClinicReprint} from '../src/clinic-reprint-cache.ts';
+import {findClinicReprintByScope,loadClinicReprint,pruneExpiredClinicReprints,saveClinicReprint} from '../src/clinic-reprint-cache.ts';
 import {executePcRenderOperation} from '../src/pc-render-server.ts';
 import {surfaceTools} from '../src/consolidated-tools.ts';
 import {writeForbiddenTransport} from './network-deny.ts';
@@ -778,7 +778,7 @@ describe('the print items and academy_paper_print_pdf_get',()=>{
   test('pc_paper_tool_surface_is_not_larger_than_before',()=>{
     const tool=surfaceTools.find(t=>t.name==='academy_paper_print_pdf_get')!;
     expect(Buffer.byteLength(JSON.stringify(tool),'utf8')).toBeLessThanOrEqual(795);
-    expect(Object.keys((tool.inputSchema as any).properties)).toEqual(['paperNo','printCase','testingNo','attemptId','studentKey','studentName','outputPath']);
+    expect(Object.keys((tool.inputSchema as any).properties)).toEqual(['paperNo','printCase','testingNo','attemptId','savedClinic','studentKey','studentName','outputPath']);
     const save=surfaceTools.find(t=>t.name==='academy_clinic_paper_save')!;
     expect((save.inputSchema as any).properties.printPdf).toEqual({type:'boolean'});
   });
@@ -1118,6 +1118,25 @@ describe('printPdf of academy_clinic_paper_save',()=>{
         {paperType:'similar',pageCount:2,outputPath:resolve(dir,'reprint-pdfs','reprinted-clinic.pdf'),sha256:sha(HARU_SIMILAR)},
         {paperType:'answer',pageCount:1,outputPath:resolve(dir,'reprint-pdfs','reprinted-clinic-2.pdf'),sha256:sha(HARU_ANSWER)},
       ]);
+
+      // 3b) R3a: a saved clinic paper by its source testing + student (source 'clinic_saved'), newest entry of that scope, same 1..8 PDF path.
+      saveClinicReprint(reprintRoot,{attemptId:'saved-scope-old',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:'+TESTING,keyNo:TESTING,printList:[{...clinicItem,sub_title:'old'}]},now().getTime()-60_000);
+      saveClinicReprint(reprintRoot,{attemptId:'saved-scope-new',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:'+TESTING,keyNo:TESTING,printList:[clinicItem]},now().getTime());
+      saveClinicReprint(reprintRoot,{attemptId:'saved-scope-other-student',kind:'clinic',studentKey:'990001',scopeKey:'clinic:'+TESTING,keyNo:TESTING,printList:[clinicItem]},now().getTime()+1);
+      expect(findClinicReprintByScope(reprintRoot,{testingNo:TESTING,studentKey:STUDENT},now().getTime()).attemptId).toBe('saved-scope-new');
+      const f3b=await fixture(twoPdfScenario);
+      const savedSvc=new PaperPrintPdfService(backend,f3b.executor,join(dir,'saved-pdfs'),now,{reprintRoot});
+      const savedOut:any=await savedSvc.get({source:'clinic_saved',testingNo:TESTING,studentKey:STUDENT,outputPath:'saved-clinic.pdf'});
+      expect(savedOut).toMatchObject({status:'rendered',source:'clinic_saved',testingNo:TESTING,studentKey:STUDENT,academyWrites:0,pcCleanup:'done'});
+      expect(savedOut.pdfs.map((p:any)=>p.paperType)).toEqual(['similar','answer']);
+      // No copy held (the LMS keeps none): a precise refusal, never a guess and never a write.
+      const none:any=await savedSvc.get({source:'clinic_saved',testingNo:'2999999',studentKey:STUDENT});
+      expect(none).toMatchObject({status:'unavailable',reasonCode:'clinic_paper_not_retained',pdfs:[]});
+      expect(none.failure.nextAction).toContain('no paper key');
+      expect(await new PaperPrintPdfService(backend,f3b.executor,join(dir,'saved-pdfs'),now,{reprintRoot:null}).get({source:'clinic_saved',testingNo:TESTING,studentKey:STUDENT}))
+        .toMatchObject({status:'unavailable',reasonCode:'clinic_paper_not_retained'});
+      expect(()=>paperPrintPdfGetSchema.parse({source:'clinic_saved',testingNo:TESTING})).toThrow();
+      expect(()=>paperPrintPdfGetSchema.parse({source:'clinic_saved',testingNo:TESTING,studentKey:STUDENT,attemptId:'x1'})).toThrow();
 
       // 4) 2-item clinic list (similar + advance) where EACH item yields 2 PDFs -> 4 distinct non-colliding paths (-1, -1-2, -2, -2-2).
       const f4=await fixture(twoPdfScenario);

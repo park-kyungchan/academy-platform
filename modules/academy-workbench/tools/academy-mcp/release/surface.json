@@ -636,7 +636,7 @@
   {
    "name": "academy_paper_print_pdf_get",
    "title": "시험지·채점지 인쇄 PDF",
-   "description": "Native print PDFs on the PC: paperNo (+printCase, default teacher_paper) for a paper; testingNo + student for score paper; attemptId to reprint a saved clinic paper (24h). Saved in owner root: pdfs[]. pc_busy: retry later.",
+   "description": "Native print PDFs on the PC: paperNo (+printCase, default teacher_paper) for a paper; testingNo + student for score paper; attemptId, or savedClinic + testingNo + student, reprints a saved clinic paper (24h copy). pdfs[] in owner root. pc_busy: retry later.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -656,6 +656,9 @@
      },
      "attemptId": {
       "type": "string"
+     },
+     "savedClinic": {
+      "type": "boolean"
      },
      "studentKey": {
       "type": "string"
