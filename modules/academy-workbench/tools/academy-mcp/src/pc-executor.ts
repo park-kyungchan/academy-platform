@@ -32,7 +32,7 @@ export class PcExecutorError extends Error {
   }
 }
 
-export const PC_OUTPUT_DETAIL_CODES=['pc_result_not_ok','pc_pdf_not_named','pc_page_count_invalid','pc_pdf_size_exceeded','pc_pdf_header_or_producer_invalid'] as const;
+export const PC_OUTPUT_DETAIL_CODES=['pc_result_not_ok','pc_pdf_not_named','pc_page_count_invalid','pc_pdf_size_exceeded','pc_pdf_header_or_producer_invalid','pc_stream_invalid','pc_pdf_not_streamed'] as const;
 export interface PcOutputDiagnostic {detailCode:typeof PC_OUTPUT_DETAIL_CODES[number];resultStatus:string;pdfListCount:number|null;pdfTypes:string[]}
 export interface PcBusyDiagnostic {detailCode:'pc_busy';busyReason:string}
 export type PcDiagnostic=PcOutputDiagnostic|PcBusyDiagnostic;
@@ -106,7 +106,9 @@ const numberWord=(value:string|undefined)=>value!==undefined&&/^[0-9]{1,64}$/.te
 export function reportInfo(reportType:PcReportType,keys:ReportInfoKeys,blockData:Record<string,unknown>):{text:string;escaped:number}{
   if(!Object.hasOwn(PC_REPORT_TYPES,reportType))throw new PcExecutorError('pc_executor_failed');
   if(blockData===null||typeof blockData!=='object'||Array.isArray(blockData))throw new PcExecutorError('pc_executor_failed');
-  const block=cp949JsonText(JSON.stringify(blockData));
+  // formative (FaView) answers JSON null cells (an item's unset column); StudyQReport reads every cell as a string, so a null
+  // becomes the empty string the LMS page shows for it. The other types stay verbatim (they render as answered).
+  const block=cp949JsonText(reportType==='formative'?JSON.stringify(blockData,(_k,v:unknown)=>v===null?'':v):JSON.stringify(blockData));
   return {text:'{"testing_no":'+numberWord(keys.testingNo)+',"book_code":'+numberWord(keys.bookCode)+',"p_no":'+numberWord(keys.paperNo)
     +',"pri_no":'+numberWord(keys.studentKey)+',"cls_no":'+numberWord(keys.classNo)+',"apply_code":'+numberWord(keys.applyCode)
     +',"report_type":'+PC_REPORT_TYPES[reportType]+',"block_data":'+block.text+'}',escaped:block.escaped};
@@ -852,18 +854,18 @@ export function pcReportExecutor(config:PcExecutorConfig,options:PcExecutorOptio
       throw new PcExecutorError('pc_executor_timeout',effectiveCleanup??'incomplete');
     }
     if(connErr==='pc_executor_failed'||ran.lineLimitExceeded||beforeAcc.exceeded||beforeAcc.invalid||resultAcc.exceeded||resultAcc.invalid){
-      throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
+      throw new PcExecutorError('pc_executor_failed',effectiveCleanup,pcOutputDiagnostic('pc_stream_invalid',st.resultObj),'src/pc-executor.ts:render');
     }
 
     if(!readyReceived){
-      throw new PcExecutorError('pc_executor_failed',undefined);
+      throw new PcExecutorError('pc_executor_failed',undefined,pcOutputDiagnostic('pc_stream_invalid',st.resultObj),'src/pc-executor.ts:render');
     }
 
     if(pdfCommittedSha!==null){
       const entry=(st.resultObj?.pdf_list as Record<string,unknown>[])?.[0];
       const pages=typeof entry?.page_cnt==='number'?entry.page_cnt:0;
       if(!Number.isInteger(pages)||pages<1){
-        throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
+        throw new PcExecutorError('pc_executor_failed',effectiveCleanup,pcOutputDiagnostic('pc_page_count_invalid',st.resultObj),'src/pc-executor.ts:render');
       }
       return {status:'rendered',pages,sha256:pdfCommittedSha,outputPath:input.outputPath,pcCleanup:effectiveCleanup??'uncertain',escapedCharacters:info.escaped};
     }
@@ -878,21 +880,20 @@ export function pcReportExecutor(config:PcExecutorConfig,options:PcExecutorOptio
     }
 
     if(ran.code!==0&&!resultReceived){
-      throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
+      throw new PcExecutorError('pc_executor_failed',effectiveCleanup,pcOutputDiagnostic('pc_result_not_ok',st.resultObj),'src/pc-executor.ts:render');
     }
 
-    if(!st.resultObj||st.resultObj.result!=='ok')throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
+    if(!st.resultObj||st.resultObj.result!=='ok')throw new PcExecutorError('pc_executor_failed',effectiveCleanup,pcOutputDiagnostic('pc_result_not_ok',st.resultObj),'src/pc-executor.ts:render');
     const list=st.resultObj.pdf_list;
     if(!Array.isArray(list)||list.length!==1||!list[0]||typeof list[0]!=='object'||(list[0] as Record<string,unknown>).pdf_type!=='report'){
       throw new PcExecutorError('pc_output_invalid',effectiveCleanup,pcOutputDiagnostic('pc_pdf_not_named',st.resultObj),'src/pc-executor.ts:render');
     }
     const entry=(list as Record<string,unknown>[])[0]!;
     const pages=entry.page_cnt;
-    if(typeof pages!=='number'||!Number.isInteger(pages)||pages<1)throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
+    if(typeof pages!=='number'||!Number.isInteger(pages)||pages<1)throw new PcExecutorError('pc_executor_failed',effectiveCleanup,pcOutputDiagnostic('pc_page_count_invalid',st.resultObj),'src/pc-executor.ts:render');
     const pdfFile=entry.pdf_file;
-    if(typeof pdfFile!=='string'||!PC_PDF_NAME.test(pdfFile)||st.listed.has(pdfFile))throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
-    if(!pdfStreamStarted)throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
-    throw new PcExecutorError('pc_executor_failed',effectiveCleanup);
+    if(typeof pdfFile!=='string'||!PC_PDF_NAME.test(pdfFile)||st.listed.has(pdfFile))throw new PcExecutorError('pc_executor_failed',effectiveCleanup,pcOutputDiagnostic('pc_pdf_not_named',st.resultObj),'src/pc-executor.ts:render');
+    throw new PcExecutorError('pc_executor_failed',effectiveCleanup,pcOutputDiagnostic('pc_pdf_not_streamed',st.resultObj),'src/pc-executor.ts:render');
   }
 
   return {

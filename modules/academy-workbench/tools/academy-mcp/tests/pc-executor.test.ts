@@ -679,6 +679,33 @@ describe('U7b C: the report executor names the check of a pc_output_invalid',()=
     expect(pcDiagnosticOf(Error('pc_output_invalid'))).toEqual({});
   });
 
+  test('pc_executor_failed_after_the_run_carries_a_detail_code_and_the_report_locator',async()=>{
+    const cases:[string,Scenario,Record<string,string>,string,Record<string,unknown>][]=[
+      ['no result',{result:null,made:[]},{},'pc_result_not_ok',{resultStatus:'absent',pdfListCount:null,pdfTypes:[]}],
+      ['result not json',{result:'not json',made:[]},{},'pc_result_not_ok',{resultStatus:'undefined',pdfListCount:null,pdfTypes:[]}],
+      ['result not ok',{result:{...pdf(),result:'fail'},made:[{name:N,content:HARU}]},{},'pc_result_not_ok',{resultStatus:'fail',pdfListCount:1,pdfTypes:['report']}],
+      ['page count 0',{result:pdf({page_cnt:0}),made:[{name:N,content:HARU}]},{},'pc_page_count_invalid',{resultStatus:'ok',pdfListCount:1,pdfTypes:['report']}],
+      ['a name of another form',{result:pdf({pdf_file:'..\\Invented.pdf'}),made:[]},{},'pc_pdf_not_named',{resultStatus:'ok',pdfListCount:1,pdfTypes:['report']}],
+      ['a name listed before the run',{result:pdf({pdf_file:'20261127000000001.pdf'}),made:[]},{'20261127000000001.pdf':HARU},'pc_pdf_not_named',{resultStatus:'ok',pdfListCount:1,pdfTypes:['report']}],
+    ];
+    for(const [label,scenario,files,detailCode,meta] of cases){
+      const f=await fixture(scenario,files);
+      let error:PcExecutorError|null=null;
+      try{await render(f,'bad.pdf');}catch(e){error=e as PcExecutorError;}
+      expect({label,message:error?.message}).toEqual({label,message:'pc_executor_failed'});
+      expect({label,diagnostic:error!.diagnostic as unknown}).toEqual({label,diagnostic:{detailCode,...meta} as unknown});
+      const answer:any={...readFailureResult(error,'official_report_unqualified_no_automatic_retry'),...pcDiagnosticOf(error)};
+      expect({label,locator:answer.failure.evidenceLocator,pcDiagnostic:answer.pcDiagnostic?.detailCode}).toEqual({label,locator:'src/pc-executor.ts:render',pcDiagnostic:detailCode});
+    }
+  });
+
+  test('report_info_formative_null_cells_become_empty_strings_and_other_types_stay_verbatim',()=>{
+    const block={block1:[{'1':'x'}],block10:[{'1':'1','4':null}],block2:[]};
+    expect(reportInfoText('formative',{testingNo:'901',studentKey:'770011'},block))
+      .toBe('{"testing_no":901,"book_code":0,"p_no":0,"pri_no":770011,"cls_no":0,"apply_code":0,"report_type":17,"block_data":{"block1":[{"1":"x"}],"block10":[{"1":"1","4":""}],"block2":[]}}');
+    expect(reportInfoText('diag',{testingNo:'901',studentKey:'770011'},block)).toContain('"block10":[{"1":"1","4":null}]');
+  });
+
   test('pc_executor_bootstrap_uses_overlapped_aca_in_and_never_console_in_readline',()=>{
     const boot=pcScripts.bootstrap();
     const renderScript=pcScripts.render(EXE_DIR);
