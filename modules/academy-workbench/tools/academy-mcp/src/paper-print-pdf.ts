@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {readFailureResult} from './read-failure.ts';
 import {absentOutputPath,officialReportTarget,outputPathSyntaxValid,pcInputLimitFailure,qualifiedOutputRoot} from './official-report-pdf.ts';
 import {MAX_CP949_PAYLOAD_BYTES,PcExecutorError,acquireLock,cp949JsonText,encodeCp949,pcDiagnosticOf,worstPcCleanup,type PcCleanup} from './pc-executor.ts';
-import {pdfInfoText,printItemForPc,type PcPaperExecutor,type PrintPrincipal} from './pc-paper-executor.ts';
+import {pdfInfoText,printItemForPc,subOutputPath,type PcPaperExecutor,type PrintPrincipal} from './pc-paper-executor.ts';
 import {PUBLIC_PROJECTION_MAX_BYTES,STAGE1_ENVELOPE_MAX_BYTES,publicProjectionBytes,stage1EnvelopeBytes} from './tool-result.ts';
 import {MAX_EXAM_KEY,PAPER_PRINT_CASES,paperPrintItem,type PaperPrintCase} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
 import {CLINIC_ATTEMPT_ID_RE,loadClinicReprint} from './clinic-reprint-cache.ts';
@@ -37,7 +37,7 @@ export interface PaperPrintBackend {
 export interface PrintedPdf {paperType:string;pageCount:number;outputPath:string;sha256:string}
 export interface DeferredPaperRenderJob {
   operation:'render_paper';
-  payload:{items:Record<string,unknown>[];fromExamList:boolean;principal:PrintPrincipal;outputPath?:string;name:string;keyNo:string;reprintAttemptId?:string};
+  payload:{items:Record<string,unknown>[];fromExamList:boolean;principal:PrintPrincipal;outputPath?:string;name:string;keyNo:string;allowMultiPdf?:boolean;reprintAttemptId?:string};
 }
 export type PrintListAnswer=
   |{status:'rendered';pdfs:PrintedPdf[];pcCleanup:PcCleanup}
@@ -77,7 +77,7 @@ export class PaperPrintPdfService {
   private deferList(
     base:Record<string,unknown>,
     list:readonly Record<string,unknown>[],
-    options:{fromExamList:boolean;principal:PrintPrincipal;outputPath:string|undefined;name:string;keyNo:string;reprintAttemptId?:string},
+    options:{fromExamList:boolean;principal:PrintPrincipal;outputPath:string|undefined;name:string;keyNo:string;allowMultiPdf?:boolean;reprintAttemptId?:string},
   ){
     if(!Array.isArray(list)||list.length===0)throw Error('paper_print_list_empty');
     if(list.length>64)throw Error('paper_print_source_unverified');
@@ -97,6 +97,7 @@ export class PaperPrintPdfService {
         ...(options.outputPath!==undefined?{outputPath:options.outputPath}:{}),
         name:options.name,
         keyNo:options.keyNo,
+        ...(options.allowMultiPdf===true?{allowMultiPdf:true}:{}),
         ...(options.reprintAttemptId!==undefined?{reprintAttemptId:options.reprintAttemptId}:{}),
       },
     };
@@ -149,9 +150,9 @@ export class PaperPrintPdfService {
       }
       const principal=await this.backend.paperPrintPrincipal();
       if(this.deferredPcRender){
-        return this.deferList(base,list,{fromExamList:false,principal,outputPath:input.outputPath,name,keyNo});
+        return this.deferList(base,list,{fromExamList:false,principal,outputPath:input.outputPath,name,keyNo,allowMultiPdf:true});
       }
-      return {...base,...await this.printList(list,{fromExamList:false,principal,outputPath:input.outputPath,name,keyNo})};
+      return {...base,...await this.printList(list,{fromExamList:false,principal,outputPath:input.outputPath,name,keyNo,allowMultiPdf:true})};
     }catch(error){return {...base,status:'unavailable' as const,...failureOf(error),pdfs:[]};}
   }
 
@@ -161,16 +162,16 @@ export class PaperPrintPdfService {
     try{
       const principal=await this.backend.paperPrintPrincipal();
       if(this.deferredPcRender){
-        return this.deferList({},[...printList] as Record<string,unknown>[],{fromExamList:false,principal,outputPath:undefined,name:'print-clinic',keyNo,reprintAttemptId}) as PrintListAnswer;
+        return this.deferList({},[...printList] as Record<string,unknown>[],{fromExamList:false,principal,outputPath:undefined,name:'print-clinic',keyNo,allowMultiPdf:true,reprintAttemptId}) as PrintListAnswer;
       }
-      return await this.printList([...printList] as Record<string,unknown>[],{fromExamList:false,principal,outputPath:undefined,name:'print-clinic',keyNo});
+      return await this.printList([...printList] as Record<string,unknown>[],{fromExamList:false,principal,outputPath:undefined,name:'print-clinic',keyNo,allowMultiPdf:true});
     }catch(error){return {status:'unavailable',...failureOf(error),pdfs:[]};}
   }
 
-  /** One PDF per item, in order. Holds 1 host-wide lock around preflight + all items when the executor supports unlocked printing. */
+  /** One PDF per item (or multiple PDFs per clinic item when `allowMultiPdf: true`, e.g. similar + answer), in order. Holds 1 host-wide lock around preflight + all items when the executor supports unlocked printing. */
   async printList(
     list:readonly Record<string,unknown>[],
-    options:{fromExamList:boolean;principal:PrintPrincipal;outputPath:string|undefined;name:string;keyNo:string;onPdfComplete?:(pdf:PrintedPdf)=>void},
+    options:{fromExamList:boolean;principal:PrintPrincipal;outputPath:string|undefined;name:string;keyNo:string;allowMultiPdf?:boolean;onPdfComplete?:(pdf:PrintedPdf)=>void},
   ):Promise<PrintListAnswer>{
     const executor=this.executor!;
     if(!Array.isArray(list)||list.length===0)throw Error('paper_print_list_empty');
@@ -188,24 +189,31 @@ export class PaperPrintPdfService {
       for(let n=1;n<=items.length;n++){
         const path=nthPath(target,n,items.length);
         if(paths.includes(path))throw Error('output_path_invalid');
-        paths.push(await absentOutputPath(path));
+        const checked=await absentOutputPath(path);
+        if(options.allowMultiPdf===true&&items[n-1]!.create_answer===1){
+          await absentOutputPath(subOutputPath(checked,1));
+        }
+        paths.push(checked);
       }
       const pdfs:PrintedPdf[]=[];let cleanup:PcCleanup='done';
       const itemDeadlineMs=executor.deadlineMs??300000;
       for(const [n,item] of items.entries()){
-        let reported=false;
+        const reportedPaths=new Set<string>();
         const reportPdf=(entry:PrintedPdf)=>{
-          if(reported)return;
-          reported=true;
+          if(reportedPaths.has(entry.outputPath))return;
+          reportedPaths.add(entry.outputPath);
           pdfs.push(entry);
           options.onPdfComplete?.(entry);
         };
         try{
-          const printInput={item,fromExamList:options.fromExamList,principal:options.principal,outputPath:paths[n]!,onPdfLinked:reportPdf};
+          const printInput={item,fromExamList:options.fromExamList,principal:options.principal,outputPath:paths[n]!,...(options.allowMultiPdf===true?{allowMultiPdf:true}:{}),onPdfLinked:reportPdf};
           const printed=useUnlocked&&executor.printUnlocked
             ?await executor.printUnlocked(printInput,Date.now()+itemDeadlineMs)
             :await executor.print(printInput);
-          reportPdf({paperType:printed.paperType,pageCount:printed.pageCount,outputPath:printed.outputPath,sha256:printed.sha256});
+          const entries=printed.pdfs&&printed.pdfs.length>0
+            ?printed.pdfs
+            :[{paperType:printed.paperType,pageCount:printed.pageCount,outputPath:printed.outputPath,sha256:printed.sha256}];
+          for(const entry of entries)reportPdf(entry);
           cleanup=worstPcCleanup(cleanup,printed.pcCleanup);
         }catch(error){
           const failure=failureOf(error);

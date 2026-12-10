@@ -61,6 +61,7 @@ export const pcRenderOperationSchema=z.discriminatedUnion('operation',[
       outputPath:z.string().min(5).max(512).optional(),
       name:z.string().min(1).max(64),
       keyNo:z.string().min(1).max(64),
+      allowMultiPdf:z.boolean().optional(),
       reprintAttemptId:z.string().regex(CLINIC_ATTEMPT_ID_RE).optional(),
     }).strict(),
   }).strict(),
@@ -187,6 +188,7 @@ export async function executePcRenderOperation(
       outputPath:op.payload.outputPath,
       name:op.payload.name,
       keyNo:op.payload.keyNo,
+      ...(op.payload.allowMultiPdf===true?{allowMultiPdf:true}:{}),
       onPdfComplete:(pdf:PrintedPdf)=>{
         const res=emit({event:'pdf_complete',pdf});
         if(res&&typeof (res as Promise<void>).then==='function')emitted.push(res as Promise<void>);
