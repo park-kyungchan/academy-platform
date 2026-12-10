@@ -5,7 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {MAX_SSH_COMMAND_CHARS,PcExecutorError,assembledSshCommandLength,decodeCp949,pcDiagnosticOf,pcOutputDiagnostic,processStartTime,type PcExecutorOptions} from '../src/pc-executor.ts';
+import {MAX_SSH_COMMAND_CHARS,PcExecutorError,assembledSshCommandLength,decodeCp949,pcBusyDiagnostic,pcDiagnosticOf,pcOutputDiagnostic,processStartTime,sanitizePcBusyReason,type PcExecutorOptions} from '../src/pc-executor.ts';
 import {readFailureResult} from '../src/read-failure.ts';
 import {PRINT_ITEM_MEMBERS,pcPaperExecutor,pcPaperScripts,pdfInfoText,printItemForPc,studyqInstallRoot,type PcPaperExecutor,type PcPrintInput} from '../src/pc-paper-executor.ts';
 import {sshOptionArgv} from '../src/ssh-argv.ts';
@@ -132,7 +132,11 @@ const runBody=()=>{
     info=JSON.parse(new TextDecoder('euc-kr',{fatal:true}).decode(rawBytes));
   }catch{process.exit(2);}
 
-  if(scenario.busy){writeLine('pc-busy');process.exit(4);}
+  if(scenario.busy){
+    if(scenario.busyReason)writeLine('__ACADEMY_BUSY_REASON__:'+scenario.busyReason);
+    writeLine('pc-busy');
+    process.exit(4);
+  }
 
   fs.mkdirSync(ex,{recursive:true});
   const em0=statMeta(setInfo);
@@ -171,6 +175,45 @@ const runBody=()=>{
   }
   fs.writeFileSync(setInfo,JSON.stringify({...item,solution_type:'',web_server:'api.studyq.net',clg_no:info.sk}));
   ownedSetMeta=statMeta(setInfo);
+
+  // Synthetic process-tree walk simulation: applies the exact CreationDate >= pStart && CreationDate >= parentCreation guard of pcPaperScripts.print.
+  if(scenario.syntheticManagerTree){
+    const tree=scenario.syntheticManagerTree;
+    const guardsCreation=fullScript.includes('$ct -ge $pStart')&&fullScript.includes('$ct -ge $pCut');
+    const alive=tree.processes.map(p=>({...p}));
+    const killed=new Set([tree.managerPid]);
+    const starts=new Map([[tree.managerPid,tree.managerStartMs]]);
+    let frontier=[tree.managerPid];
+    while(frontier.length>0){
+      const next=[];
+      for(const parentPid of frontier){
+        const parentCut=starts.get(parentPid);
+        for(const proc of alive){
+          if(killed.has(proc.pid)||proc.parentPid!==parentPid)continue;
+          if(guardsCreation&&!(typeof proc.creationMs==='number'&&proc.creationMs>=tree.managerStartMs&&proc.creationMs>=parentCut))continue;
+          killed.add(proc.pid);
+          starts.set(proc.pid,proc.creationMs);
+          next.push(proc.pid);
+        }
+      }
+      frontier=next;
+    }
+    const studyqNames=new Set(['StudyQReport','AcadReport','StudyQPdfManager','ETestMaker','PDFMerge']);
+    const remainingBusy=alive.filter(p=>!killed.has(p.pid)&&studyqNames.has(p.name));
+    if(remainingBusy.length>0){
+      writeLine('__ACADEMY_BUSY_REASON__:proc:'+remainingBusy[0].name);
+      writeLine('pc-busy');
+      writeLine('__ACADEMY_CLEANUP__:uncertain');
+      process.exit(5);
+    }
+  }
+  if(scenario.pdfInfoMissingAfterManager){
+    fs.unlinkSync(pdfInfo);
+    writeLine('__ACADEMY_BUSY_REASON__:pdfinfo');
+    writeLine('pc-busy');
+    writeLine('__ACADEMY_CLEANUP__:uncertain');
+    process.exit(5);
+  }
 
   // Post-manager $before (0 pre-run deletes!)
   listedPdfs=fs.readdirSync(ex).filter(n=>/\.pdf$/i.test(n));
@@ -295,7 +338,9 @@ process.stdin.on('end',()=>{
 `;
 
 type Scenario={
-  busy?:boolean;managerTimeout?:boolean;managerFail?:boolean;makerTimeout?:boolean;result?:unknown;
+  busy?:boolean;busyReason?:string;pdfInfoMissingAfterManager?:boolean;
+  syntheticManagerTree?:{managerPid:number;managerStartMs:number;processes:{pid:number;parentPid:number;name:string;creationMs:number}[]};
+  managerTimeout?:boolean;managerFail?:boolean;makerTimeout?:boolean;result?:unknown;
   made?:{name:string;content:string}[];pages?:number;hang?:string[];sshFail?:Record<string,{code:number;stderr?:string}>;
   raceOutput?:string;cleanupFail?:boolean;dropAfterSent?:boolean;dropAfterSentCode?:number;dropAfterSentStderr?:string;
   hangAfterBefore?:boolean;dropMidPdfStream?:boolean;emptySha?:boolean;skipAckWait?:boolean;dropAfterAck?:boolean;dropAfterAckCode?:number;hangAfterAck?:boolean;
@@ -920,23 +965,82 @@ describe('printPdf of academy_clinic_paper_save',()=>{
 
   test('pc_paper_executor_kills_manager_before_descendants_and_stops_spawned_child',async()=>{
     const script=pcPaperScripts.print(ROOT);
+    const pStartIdx=script.indexOf('(Get-Process -Id $p.Id -ErrorAction Stop).StartTime');
     const stopParentIdx=script.indexOf('Stop-Process -Id $p.Id -Force');
     const waitParentIdx=script.indexOf('Wait-Process -Id $p.Id -Timeout 10');
     const childQueryIdx=script.indexOf("Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id)");
-    const acaProcIdx=script.indexOf("if((AcaProc) -or -not [IO.File]::Exists($i)");
-    // Parent StudyQPdfManager.exe MUST be stopped and waited for BEFORE enumerating ParentProcessId children so it cannot spawn ETestMaker.exe during WMI lookup.
-    expect(stopParentIdx).toBeGreaterThan(-1);
+    const acaProcIdx=script.indexOf("$bp0=@(AcaProc);$br=if($bp0.Count -gt 0){'proc:'+$bp0[0].ProcessName}elseif(-not [IO.File]::Exists($i)");
+    // 1) $pStart MUST be captured before stopping $p; $p MUST be stopped & waited for BEFORE enumerating ParentProcessId children; CreationDate >= $pStart and >= parent start MUST guard every kill; NEVER kill by name.
+    expect(pStartIdx).toBeGreaterThan(-1);
+    expect(stopParentIdx).toBeGreaterThan(pStartIdx);
     expect(waitParentIdx).toBeGreaterThan(stopParentIdx);
     expect(childQueryIdx).toBeGreaterThan(waitParentIdx);
     expect(acaProcIdx).toBeGreaterThan(childQueryIdx);
-    // Descendants are walked by PID (grandchildren too) and NEVER killed by process name.
+    expect(script).toContain('$_.CreationDate -ne $null');
+    expect(script).toContain('$ct -ge $pStart -and $ct -ge $starts[$p.Id]');
+    expect(script).toContain('$ct -ge $pStart -and $ct -ge $pCut');
     expect(script).toContain("Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$pid0)");
     expect(script).not.toMatch(/Stop-Process -Name|taskkill/i);
-    // Real concurrent teacher busy MUST still refuse pc_busy cleanly.
-    const busyFix=await fixture({busy:true});
-    const busyErr=await print(busyFix).then(()=>null,e=>e as PcExecutorError);
-    expect(busyErr).toBeInstanceOf(PcExecutorError);
-    expect({code:busyErr!.message,pcCleanup:busyErr!.pcCleanup}).toEqual({code:'pc_busy',pcCleanup:undefined});
+    // Script emits structural __ACADEMY_BUSY_REASON__ words before pc-busy (lock, proc:<exe>, pdfinfo).
+    expect(script).toContain('__ACADEMY_BUSY_REASON__:');
+
+    // 2) Synthetic older orphan whose ParentProcessId equals the manager's PID MUST stay alive so AcaProc refuses pc_busy with pcDiagnostic.busyReason.
+    const T0=1_700_000_000_000;
+    const olderOrphanFix=await fixture({
+      syntheticManagerTree:{
+        managerPid:4001,
+        managerStartMs:T0,
+        processes:[{pid:5001,parentPid:4001,name:'ETestMaker',creationMs:T0-60_000}],
+      },
+    });
+    const orphanErr=await print(olderOrphanFix).then(()=>null,e=>e as PcExecutorError);
+    expect(orphanErr).toBeInstanceOf(PcExecutorError);
+    expect({code:orphanErr!.message,pcCleanup:orphanErr!.pcCleanup,diag:orphanErr!.diagnostic})
+      .toEqual({code:'pc_busy',pcCleanup:'uncertain',diag:{detailCode:'pc_busy',busyReason:'proc:ETestMaker'}});
+    expect(pcDiagnosticOf(orphanErr)).toEqual({pcDiagnostic:{detailCode:'pc_busy',busyReason:'proc:ETestMaker'}});
+
+    // 3) Older orphan grandchild under a recycled child PID (creationMs < child's creationMs) MUST also stay alive and refuse pc_busy.
+    const olderGrandchildFix=await fixture({
+      syntheticManagerTree:{
+        managerPid:4001,
+        managerStartMs:T0,
+        processes:[
+          {pid:4100,parentPid:4001,name:'StudyQPdfManager',creationMs:T0+100},
+          {pid:5200,parentPid:4100,name:'PDFMerge',creationMs:T0+50},
+        ],
+      },
+    });
+    const grandchildErr=await print(olderGrandchildFix).then(()=>null,e=>e as PcExecutorError);
+    expect({code:grandchildErr!.message,pcCleanup:grandchildErr!.pcCleanup,diag:grandchildErr!.diagnostic})
+      .toEqual({code:'pc_busy',pcCleanup:'uncertain',diag:{detailCode:'pc_busy',busyReason:'proc:PDFMerge'}});
+
+    // 4) Genuine child spawned AFTER $pStart IS stopped by PID so the print succeeds on the first try.
+    const spawnedChildFix=await fixture({
+      syntheticManagerTree:{
+        managerPid:4001,
+        managerStartMs:T0,
+        processes:[{pid:4200,parentPid:4001,name:'ETestMaker',creationMs:T0+150}],
+      },
+    });
+    const okRun=await print(spawnedChildFix);
+    expect(okRun).toMatchObject({status:'rendered',pcCleanup:'done'});
+
+    // 5) Structural busy reasons (lock, pdfinfo, proc:<exe>) flow into pcDiagnostic; untrusted/PII reasons are stripped.
+    const lockBusyFix=await fixture({busy:true,busyReason:'lock'});
+    const lockErr=await print(lockBusyFix).then(()=>null,e=>e as PcExecutorError);
+    expect({code:lockErr!.message,pcCleanup:lockErr!.pcCleanup,diag:lockErr!.diagnostic})
+      .toEqual({code:'pc_busy',pcCleanup:undefined,diag:{detailCode:'pc_busy',busyReason:'lock'}});
+
+    const pdfInfoErr=await print(await fixture({pdfInfoMissingAfterManager:true})).then(()=>null,e=>e as PcExecutorError);
+    expect({code:pdfInfoErr!.message,pcCleanup:pdfInfoErr!.pcCleanup,diag:pdfInfoErr!.diagnostic})
+      .toEqual({code:'pc_busy',pcCleanup:'uncertain',diag:{detailCode:'pc_busy',busyReason:'pdfinfo'}});
+
+    const untrustedBusyFix=await fixture({busy:true,busyReason:'proc:cmd.exe Invented Student'});
+    const untrustedErr=await print(untrustedBusyFix).then(()=>null,e=>e as PcExecutorError);
+    expect({code:untrustedErr!.message,diag:untrustedErr!.diagnostic}).toEqual({code:'pc_busy',diag:undefined});
+    expect(sanitizePcBusyReason('proc:ETestMaker')).toBe('proc:ETestMaker');
+    expect(sanitizePcBusyReason('proc:notepad')).toBeNull();
+    expect(pcBusyDiagnostic('C:\\Users\\secret')).toBeUndefined();
   });
 
   test('pc_paper_clinic_multi_pdf_streams_commits_and_cleans_similar_and_answer',async()=>{

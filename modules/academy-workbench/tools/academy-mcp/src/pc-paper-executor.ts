@@ -2,8 +2,8 @@ import {isAbsolute} from 'node:path';
 import {sshOptionArgv} from './ssh-argv.ts';
 import {
   CONNECT,HOST_KEY,MAX_CP949_PAYLOAD_BYTES,PC_ALL_PROGRAMS,PC_EXE_DIR,PC_PDF_NAME,PcExecutorError,PS_BOOTSTRAP,PS_COMMON_HELPERS,StreamingPdfSink,
-  acquireLock,assertSshCommandLength,cp949JsonText,createControlAccumulator,decodeCp949,encodeCp949,frameScriptAndPayload,pcOutputDiagnostic,
-  powershellWords,psStopProofLock,psStopProofOnly,runSshStream,sleep,type PcCleanup,type PcExecutorConfig,type PcExecutorOptions,type PcOutputDiagnostic,type StreamRan,
+  acquireLock,assertSshCommandLength,cp949JsonText,createControlAccumulator,decodeCp949,encodeCp949,frameScriptAndPayload,pcBusyDiagnostic,pcOutputDiagnostic,
+  powershellWords,psStopProofLock,psStopProofOnly,runSshStream,sanitizePcBusyReason,sleep,type PcCleanup,type PcExecutorConfig,type PcExecutorOptions,type PcOutputDiagnostic,type StreamRan,
 } from './pc-executor.ts';
 
 export {acquireLock};
@@ -106,20 +106,21 @@ export const pcPaperScripts={
       "[IO.File]::WriteAllBytes($i,$raw);$rh=[IO.File]::Open($i,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);",
       "AcaOut '__ACADEMY_SENT__';",
       "$s=(Get-Date).ToUniversalTime();$p=Start-Process -FilePath ($sd+'\\StudyQPdfManager.exe') -WorkingDirectory $sd -PassThru;",
+      "$pStart=try{(Get-Process -Id $p.Id -ErrorAction Stop).StartTime.ToUniversalTime()}catch{try{$p.StartTime.ToUniversalTime()}catch{$s}};",
       `$w=[Diagnostics.Stopwatch]::StartNew();$ok=$false;`,
       `while($w.ElapsedMilliseconds -lt ${wait}){if([IO.File]::Exists($e) -and (Get-Item -LiteralPath $e).LastWriteTimeUtc -gt $s){try{$h=[IO.File]::Open($e,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None);$h.Close();$ok=$true;break}catch{}};if($p.HasExited){break};Start-Sleep -Milliseconds 25}`,
-      // Stop StudyQPdfManager.exe FIRST so it cannot spawn ETestMaker.exe during WMI enumeration, then walk and stop all descendants by PID (never by name).
+      // Stop StudyQPdfManager.exe FIRST so it cannot spawn ETestMaker.exe during WMI enumeration, then walk and stop ONLY descendants whose CreationDate >= $pStart and >= their parent's creation time (never touching older PID-reused orphans or killing by name).
       "Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue;",
-      "$seen=@{$p.Id=$true};$qids=@();Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id) -ErrorAction SilentlyContinue|ForEach-Object{$cid=[int]$_.ProcessId;if(-not $seen.ContainsKey($cid)){$seen[$cid]=$true;Stop-Process -Id $cid -Force -ErrorAction SilentlyContinue;Wait-Process -Id $cid -Timeout 10 -ErrorAction SilentlyContinue;$qids+=$cid}};",
-      "while($qids.Count -gt 0){$nxt=@();foreach($pid0 in $qids){Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$pid0) -ErrorAction SilentlyContinue|ForEach-Object{$cid=[int]$_.ProcessId;if(-not $seen.ContainsKey($cid)){$seen[$cid]=$true;Stop-Process -Id $cid -Force -ErrorAction SilentlyContinue;Wait-Process -Id $cid -Timeout 10 -ErrorAction SilentlyContinue;$nxt+=$cid}}};$qids=$nxt};",
-      `if((AcaProc) -or -not [IO.File]::Exists($i) -or (AcaHash $i) -ne $ish){AcaOut '${BUSY_WORD}';AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
-      `if(-not $ok){$em1=AcaMeta $e;$eNew=$em1.exists -and ($em1.mtime -ge $s.Ticks) -and -not($em0.exists -and $em1.size -eq $em0.size -and $em1.mtime -eq $em0.mtime -and $em1.sha256 -eq $em0.sha256);if($rh){$rh.Close();$rh=$null};$st1=if($eNew){AcaDel $e $em1.sha256}else{'ok'};if($st1 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};$st2=AcaDel $i $ish;if($st2 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};AcaOut ('__ACADEMY_CLEANUP__:'+$(if($st1 -eq 'ok' -and $st2 -eq 'ok'){'done'}else{'incomplete'}));if($w.ElapsedMilliseconds -ge ${wait}){AcaOut '${EXE_TIMEOUT_WORD}';exit ${EXE_TIMEOUT_EXIT}};exit ${MANAGER_FAILED_EXIT}}`,
+      "$seen=@{$p.Id=$true};$starts=@{$p.Id=$pStart};$qids=@();Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id) -ErrorAction SilentlyContinue|ForEach-Object{$cid=[int]$_.ProcessId;if(-not $seen.ContainsKey($cid) -and $_.CreationDate -ne $null){$ct=$_.CreationDate.ToUniversalTime();if($ct -ge $pStart -and $ct -ge $starts[$p.Id]){$seen[$cid]=$true;$starts[$cid]=$ct;Stop-Process -Id $cid -Force -ErrorAction SilentlyContinue;Wait-Process -Id $cid -Timeout 10 -ErrorAction SilentlyContinue;$qids+=$cid}}};",
+      "while($qids.Count -gt 0){$nxt=@();foreach($pid0 in $qids){$pCut=$starts[$pid0];Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$pid0) -ErrorAction SilentlyContinue|ForEach-Object{$cid=[int]$_.ProcessId;if(-not $seen.ContainsKey($cid) -and $_.CreationDate -ne $null){$ct=$_.CreationDate.ToUniversalTime();if($ct -ge $pStart -and $ct -ge $pCut){$seen[$cid]=$true;$starts[$cid]=$ct;Stop-Process -Id $cid -Force -ErrorAction SilentlyContinue;Wait-Process -Id $cid -Timeout 10 -ErrorAction SilentlyContinue;$nxt+=$cid}}}};$qids=$nxt};",
+      `$bp0=@(AcaProc);$br=if($bp0.Count -gt 0){'proc:'+$bp0[0].ProcessName}elseif(-not [IO.File]::Exists($i) -or (AcaHash $i) -ne $ish){'pdfinfo'}else{''};if($br){AcaOut ('__ACADEMY_BUSY_REASON__:'+$br);AcaOut '${BUSY_WORD}';AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
+      `if(-not $ok){$em1=AcaMeta $e;$eNew=$em1.exists -and ($em1.mtime -ge $s.Ticks) -and -not($em0.exists -and $em1.size -eq $em0.size -and $em1.mtime -eq $em0.mtime -and $em1.sha256 -eq $em0.sha256);if($rh){$rh.Close();$rh=$null};$st1=if($eNew){AcaDel $e $em1.sha256}else{'ok'};if($st1 -eq 'interference'){$bp0=@(AcaProc);$br=if($bp0.Count -gt 0){'proc:'+$bp0[0].ProcessName}else{'examsetinfo'};AcaOut ('__ACADEMY_BUSY_REASON__:'+$br);AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};$st2=AcaDel $i $ish;if($st2 -eq 'interference'){$bp0=@(AcaProc);$br=if($bp0.Count -gt 0){'proc:'+$bp0[0].ProcessName}else{'pdfinfo'};AcaOut ('__ACADEMY_BUSY_REASON__:'+$br);AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};AcaOut ('__ACADEMY_CLEANUP__:'+$(if($st1 -eq 'ok' -and $st2 -eq 'ok'){'done'}else{'incomplete'}));if($w.ElapsedMilliseconds -ge ${wait}){AcaOut '${EXE_TIMEOUT_WORD}';exit ${EXE_TIMEOUT_EXIT}};exit ${MANAGER_FAILED_EXIT}}`,
       "$esh=AcaHash $e;",
       "$bp=@(Get-ChildItem -LiteralPath $x -File|Where-Object{$_.Name -like '*.pdf'}|ForEach-Object{$_.Name});",
       "$bm=AcaMeta $r;$bj=$e8.GetBytes((@{pdfs=$bp;result=$bm}|ConvertTo-Json -Compress -Depth 4));AcaStream '__ACADEMY_BEFORE' $bj;",
       `$p=Start-Process -FilePath ($id+'\\ETestMaker.exe') -WorkingDirectory $id -PassThru;$to=-not $p.WaitForExit(${wait});`,
       `if($to){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue;AcaOut '${EXE_TIMEOUT_WORD}';if(${delay} -gt 0){Start-Sleep -Milliseconds ${delay}}}`,
-      `if((AcaProc) -or -not [IO.File]::Exists($i) -or (AcaHash $i) -ne $ish -or -not [IO.File]::Exists($e) -or (AcaHash $e) -ne $esh){AcaOut '${BUSY_WORD}';AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
+      `$bp0=@(AcaProc);$br=if($bp0.Count -gt 0){'proc:'+$bp0[0].ProcessName}elseif(-not [IO.File]::Exists($i) -or (AcaHash $i) -ne $ish){'pdfinfo'}elseif(-not [IO.File]::Exists($e) -or (AcaHash $e) -ne $esh){'examsetinfo'}else{''};if($br){AcaOut ('__ACADEMY_BUSY_REASON__:'+$br);AcaOut '${BUSY_WORD}';AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
       "$rm=AcaReadMeta $r;$rb=$null;$rNew=$false;",
       "if($rm.exists -and -not($bm.exists -and $rm.size -eq $bm.size -and $rm.mtime -eq $bm.mtime -and $rm.sha256 -eq $bm.sha256)){$rNew=$true;$rb=$rm.bytes;AcaStream '__ACADEMY_RESULT' $rb}else{AcaOut '__ACADEMY_RESULT__:-'}",
       "$rj=$null;if($rb){try{$rj=$e9.GetString($rb)|ConvertFrom-Json}catch{}}",
@@ -137,7 +138,7 @@ export const pcPaperScripts={
       "  }",
       "  $ack=[AcaIn]::ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
       "  $badPdf=$false;foreach($nm in $okList){$pf=Join-Path $x $nm;if([IO.File]::Exists($pf) -and (AcaHash $pf) -ne $pshs[$nm]){$badPdf=$true;break}}",
-      "  if((AcaProc) -or -not [IO.File]::Exists($i) -or (AcaHash $i) -ne $ish -or -not [IO.File]::Exists($e) -or (AcaHash $e) -ne $esh -or ($rNew -and [IO.File]::Exists($r) -and (AcaHash $r) -ne $rm.sha256) -or $badPdf){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}",
+      "  $bp0=@(AcaProc);$br=if($bp0.Count -gt 0){'proc:'+$bp0[0].ProcessName}elseif(-not [IO.File]::Exists($i) -or (AcaHash $i) -ne $ish){'pdfinfo'}elseif(-not [IO.File]::Exists($e) -or (AcaHash $e) -ne $esh){'examsetinfo'}elseif($rNew -and [IO.File]::Exists($r) -and (AcaHash $r) -ne $rm.sha256){'resultinfo'}elseif($badPdf){'pdf'}else{''};if($br){AcaOut ('__ACADEMY_BUSY_REASON__:'+$br);AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}",
       "}",
       "if($rh){$rh.Close();$rh=$null}",
       "$c1=$true;foreach($nm in $q){$fp=Join-Path $x $nm;$fsh=if($pshs.ContainsKey($nm)){$pshs[$nm]}elseif([IO.File]::Exists($fp)){AcaHash $fp}else{''};$st=AcaDel $fp $fsh;if($st -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};if($st -ne 'ok'){$c1=$false}}",
@@ -204,7 +205,7 @@ export function pcPaperExecutor(config:PcExecutorConfig,options:PcExecutorOption
       currentSink:StreamingPdfSink|null;
     }={listed:null,resultObj:null,pdfCommitError:null,cleanupState:undefined,currentSink:null};
     let readyReceived=false,uncertainDelivery=false,deliveryConfirmed=false,beforeSnapshotComplete=false;
-    let busyRefused=false,timeoutWordSeen=false,sizeExceeded=false;
+    let busyRefused=false,busyReason:string|null=null,timeoutWordSeen=false,sizeExceeded=false;
     let cleanupConfirmed=false;
     let resultReceived=false;
     const committedPdfs:PcLinkedPdf[]=[];
@@ -231,6 +232,11 @@ export function pcPaperExecutor(config:PcExecutorConfig,options:PcExecutorOption
           if(line==='__ACADEMY_READY__'){
             readyReceived=true;
             uncertainDelivery=true;
+            return;
+          }
+          if(line.startsWith('__ACADEMY_BUSY_REASON__:')){
+            const r=sanitizePcBusyReason(line.slice('__ACADEMY_BUSY_REASON__:'.length));
+            if(r)busyReason=r;
             return;
           }
           if(line===BUSY_WORD){
@@ -384,13 +390,13 @@ export function pcPaperExecutor(config:PcExecutorConfig,options:PcExecutorOption
     const effectiveCleanup:PcCleanup|undefined=(beforeSnapshotComplete||deliveryConfirmed||uncertainDelivery)?(st.cleanupState??'uncertain'):undefined;
 
     if(busyRefused&&!deliveryConfirmed){
-      throw new PcExecutorError('pc_busy',undefined);
+      throw new PcExecutorError('pc_busy',undefined,pcBusyDiagnostic(busyReason));
     }
     if(busyRefused&&deliveryConfirmed){
-      throw new PcExecutorError('pc_busy',effectiveCleanup??'uncertain');
+      throw new PcExecutorError('pc_busy',effectiveCleanup??'uncertain',pcBusyDiagnostic(busyReason));
     }
     if(st.cleanupState==='uncertain'&&!needsRecovery){
-      throw new PcExecutorError('pc_busy','uncertain');
+      throw new PcExecutorError('pc_busy','uncertain',pcBusyDiagnostic(busyReason));
     }
 
     // A timeout after the PC answered __ACADEMY_READY__ is the remote program's window passing, not a lost connection

@@ -26,7 +26,7 @@ export function worstPcCleanup(a:PcCleanup,b:PcCleanup):PcCleanup{
 }
 
 export class PcExecutorError extends Error {
-  constructor(code:string,readonly pcCleanup?:PcCleanup,readonly diagnostic?:PcOutputDiagnostic,readonly evidenceLocator?:string){
+  constructor(code:string,readonly pcCleanup?:PcCleanup,readonly diagnostic?:PcDiagnostic,readonly evidenceLocator?:string){
     super(code);
     this.name='PcExecutorError';
   }
@@ -34,6 +34,24 @@ export class PcExecutorError extends Error {
 
 export const PC_OUTPUT_DETAIL_CODES=['pc_result_not_ok','pc_pdf_not_named','pc_page_count_invalid','pc_pdf_size_exceeded','pc_pdf_header_or_producer_invalid'] as const;
 export interface PcOutputDiagnostic {detailCode:typeof PC_OUTPUT_DETAIL_CODES[number];resultStatus:string;pdfListCount:number|null;pdfTypes:string[]}
+export interface PcBusyDiagnostic {detailCode:'pc_busy';busyReason:string}
+export type PcDiagnostic=PcOutputDiagnostic|PcBusyDiagnostic;
+
+const PC_BUSY_STATIC_REASONS=new Set(['lock','pdfinfo','examsetinfo','reportinfo','resultinfo','pdf']);
+export function sanitizePcBusyReason(raw:string):string|null{
+  const trimmed=raw.trim();
+  if(PC_BUSY_STATIC_REASONS.has(trimmed))return trimmed;
+  if(trimmed.startsWith('proc:')){
+    const exe=trimmed.slice(5);
+    if((PC_ALL_PROGRAMS as readonly string[]).includes(exe))return 'proc:'+exe;
+  }
+  return null;
+}
+
+export function pcBusyDiagnostic(raw:string|null):PcBusyDiagnostic|undefined{
+  const reason=raw?sanitizePcBusyReason(raw):null;
+  return reason?{detailCode:'pc_busy',busyReason:reason}:undefined;
+}
 
 export function pcOutputDiagnostic(detailCode:PcOutputDiagnostic['detailCode'],result:Record<string,unknown>|null):PcOutputDiagnostic{
   const list=result&&Array.isArray(result.pdf_list)?result.pdf_list:null;
@@ -42,7 +60,7 @@ export function pcOutputDiagnostic(detailCode:PcOutputDiagnostic['detailCode'],r
     pdfTypes:(list??[]).slice(0,8).map(e=>e&&typeof e==='object'?word((e as Record<string,unknown>).pdf_type):'non_object')};
 }
 
-export const pcDiagnosticOf=(error:unknown):{pcDiagnostic:PcOutputDiagnostic}|Record<string,never>=>
+export const pcDiagnosticOf=(error:unknown):{pcDiagnostic:PcDiagnostic}|Record<string,never>=>
   error instanceof PcExecutorError&&error.diagnostic?{pcDiagnostic:error.diagnostic}:{};
 
 export interface ReportInfoKeys {testingNo?:string;bookCode?:string;paperNo?:string;studentKey?:string;classNo?:string;applyCode?:string}
@@ -176,7 +194,7 @@ export function psStopProofLock(stopProofMs:number,busyExit=4){
     "while($true){",
     "  if(-not $lf){try{$lf=[IO.File]::Open($lk,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}catch{}}",
     "  if($lf -and -not (AcaProc)){break}",
-    `  if($sw.ElapsedMilliseconds -ge ${ms}){if($lf){$lf.Close()};AcaOut '${BUSY_WORD}';exit ${busyExit}}`,
+    `  if($sw.ElapsedMilliseconds -ge ${ms}){$bp0=@(AcaProc);$br=if(-not $lf){'lock'}elseif($bp0.Count -gt 0){'proc:'+$bp0[0].ProcessName}else{'lock'};if($lf){$lf.Close()};AcaOut ('__ACADEMY_BUSY_REASON__:'+$br);AcaOut '${BUSY_WORD}';exit ${busyExit}}`,
     "  Start-Sleep -Milliseconds 100",
     "}",
   ].join('\n');
@@ -216,7 +234,7 @@ export const pcScripts={
       "AcaOut '__ACADEMY_SENT__';",
       `$p=Start-Process -FilePath ($ed+'\\StudyQReport.exe') -WorkingDirectory $ed -PassThru;$to=-not $p.WaitForExit(${wait});`,
       `if($to){Stop-Process -Id $p.Id -Force;AcaOut '${EXE_TIMEOUT_WORD}';if(${delay} -gt 0){Start-Sleep -Milliseconds ${delay}}}`,
-      `if((AcaProc) -or ([IO.File]::Exists($i) -and (AcaHash $i) -ne $ish)){AcaOut '${BUSY_WORD}';AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
+      `$bp0=@(AcaProc);$br=if($bp0.Count -gt 0){'proc:'+$bp0[0].ProcessName}elseif([IO.File]::Exists($i) -and (AcaHash $i) -ne $ish){'reportinfo'}else{''};if($br){AcaOut ('__ACADEMY_BUSY_REASON__:'+$br);AcaOut '${BUSY_WORD}';AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}`,
       "$rm=AcaReadMeta $r;$rb=$null;$rNew=$false;",
       "if($rm.exists -and -not($bm.exists -and $rm.size -eq $bm.size -and $rm.mtime -eq $bm.mtime -and $rm.sha256 -eq $bm.sha256)){$rNew=$true;$rb=$rm.bytes;AcaStream '__ACADEMY_RESULT' $rb}else{AcaOut '__ACADEMY_RESULT__:-'}",
       "$rj=$null;if($rb){try{$rj=$e9.GetString($rb)|ConvertFrom-Json}catch{}}",
@@ -229,7 +247,7 @@ export const pcScripts={
       "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();$sha.Dispose();",
       "  AcaOut ('__ACADEMY_END__:'+$psh);",
       "  $ack=[AcaIn]::ReadLine();if($ack -ne '__ACADEMY_ACK_COMMIT__' -and $ack -ne '__ACADEMY_ACK_CLEANUP__'){exit 6}",
-      "  if((AcaProc) -or ([IO.File]::Exists($i) -and (AcaHash $i) -ne $ish) -or ($rNew -and [IO.File]::Exists($r) -and (AcaHash $r) -ne $rm.sha256) -or ([IO.File]::Exists($pf) -and (AcaHash $pf) -ne $psh)){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}",
+      "  $bp0=@(AcaProc);$br=if($bp0.Count -gt 0){'proc:'+$bp0[0].ProcessName}elseif([IO.File]::Exists($i) -and (AcaHash $i) -ne $ish){'reportinfo'}elseif($rNew -and [IO.File]::Exists($r) -and (AcaHash $r) -ne $rm.sha256){'resultinfo'}elseif([IO.File]::Exists($pf) -and (AcaHash $pf) -ne $psh){'pdf'}else{''};if($br){AcaOut ('__ACADEMY_BUSY_REASON__:'+$br);AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5}",
       "}",
       "if($rh){$rh.Close();$rh=$null}",
       "if($np){$pf=Join-Path $d $np;if(-not $psh -and [IO.File]::Exists($pf)){$psh=AcaHash $pf};$st1=AcaDel $pf $psh;if($st1 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};$st2=if($rNew){AcaDel $r $rm.sha256}else{'ok'};if($st2 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};$st3=AcaDel $i $ish;if($st3 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};AcaOut ('__ACADEMY_CLEANUP__:'+$(if($st1 -eq 'ok' -and $st2 -eq 'ok' -and $st3 -eq 'ok'){'done'}else{'incomplete'}))}",
@@ -681,7 +699,7 @@ export function pcReportExecutor(config:PcExecutorConfig,options:PcExecutorOptio
       cleanupState:PcCleanup|undefined;
     }={resultObj:null,pdfCommitError:null,listed:new Set<string>(),cleanupState:undefined};
     let readyReceived=false,uncertainDelivery=false,deliveryConfirmed=false,beforeSnapshotComplete=false;
-    let busyRefused=false,timeoutWordSeen=false,sizeExceeded=false;
+    let busyRefused=false,busyReason:string|null=null,timeoutWordSeen=false,sizeExceeded=false;
     let cleanupConfirmed=false;
     let resultReceived=false;
     let pdfStreamStarted=false,pdfCommittedSha:string|null=null;
@@ -701,6 +719,11 @@ export function pcReportExecutor(config:PcExecutorConfig,options:PcExecutorOptio
           if(line==='__ACADEMY_READY__'){
             readyReceived=true;
             uncertainDelivery=true;
+            return;
+          }
+          if(line.startsWith('__ACADEMY_BUSY_REASON__:')){
+            const r=sanitizePcBusyReason(line.slice('__ACADEMY_BUSY_REASON__:'.length));
+            if(r)busyReason=r;
             return;
           }
           if(line===BUSY_WORD){
@@ -809,13 +832,13 @@ export function pcReportExecutor(config:PcExecutorConfig,options:PcExecutorOptio
     const effectiveCleanup:PcCleanup|undefined=(beforeSnapshotComplete||deliveryConfirmed||uncertainDelivery)?(st.cleanupState??'uncertain'):undefined;
 
     if(busyRefused&&!deliveryConfirmed){
-      throw new PcExecutorError('pc_busy',undefined);
+      throw new PcExecutorError('pc_busy',undefined,pcBusyDiagnostic(busyReason));
     }
     if(busyRefused&&deliveryConfirmed){
-      throw new PcExecutorError('pc_busy',effectiveCleanup??'uncertain');
+      throw new PcExecutorError('pc_busy',effectiveCleanup??'uncertain',pcBusyDiagnostic(busyReason));
     }
     if(st.cleanupState==='uncertain'&&!needsRecovery){
-      throw new PcExecutorError('pc_busy','uncertain');
+      throw new PcExecutorError('pc_busy','uncertain',pcBusyDiagnostic(busyReason));
     }
 
     // A timeout after the PC answered __ACADEMY_READY__ is the remote program's window passing, not a lost connection
