@@ -78,7 +78,7 @@ writeLine('__ACADEMY_READY__');
 let buf='',phase='script',scriptLines=[],payloadLine=null,gotScriptEnd=false,gotPayloadEnd=false;
 let waitingAck=false,ackHandled=false;
 const pdfInfo=path.join(pc,'pdf.info'),setInfo=path.join(ex,'examset.info'),resultPath=path.join(ex,'examset_result.info');
-let ownedInfoMeta=null,ownedSetMeta=null,ownedResMeta=null,ownedPdfPath=null,ownedPdfMeta=null,rNew=false,listedPdfs=[];
+let ownedInfoMeta=null,ownedSetMeta=null,ownedResMeta=null,ownedPdfs=[],rNew=false,listedPdfs=[];
 
 const ownedUnlink=(p,expected)=>{
   if(!p||!fs.existsSync(p))return true;
@@ -110,13 +110,13 @@ const finishAck=ack=>{
   const infoOk=!fs.existsSync(pdfInfo)||(ownedInfoMeta&&statMeta(pdfInfo).sha256===ownedInfoMeta.sha256&&statMeta(pdfInfo).ino===ownedInfoMeta.ino);
   const setOk=!fs.existsSync(setInfo)||(ownedSetMeta&&statMeta(setInfo).sha256===ownedSetMeta.sha256&&statMeta(setInfo).ino===ownedSetMeta.ino);
   const resOk=!rNew||!fs.existsSync(resultPath)||(ownedResMeta&&statMeta(resultPath).sha256===ownedResMeta.sha256&&statMeta(resultPath).ino===ownedResMeta.ino);
-  const pdfOk=!ownedPdfPath||!fs.existsSync(ownedPdfPath)||(ownedPdfMeta&&statMeta(ownedPdfPath).sha256===ownedPdfMeta.sha256&&statMeta(ownedPdfPath).ino===ownedPdfMeta.ino);
+  const pdfOk=ownedPdfs.every(o=>!fs.existsSync(o.path)||(o.meta&&statMeta(o.path).sha256===o.meta.sha256&&statMeta(o.path).ino===o.meta.ino));
   if(scenario.nativePidAtDelete||!infoOk||!setOk||!resOk||!pdfOk){
     writeLine('__ACADEMY_CLEANUP__:uncertain');
     process.exit(5);
   }
   if(scenario.cleanupFail){writeLine('__ACADEMY_CLEANUP__:incomplete');process.exit(0);}
-  const ok=ownedUnlink(ownedPdfPath,ownedPdfMeta)&&(!rNew||ownedUnlink(resultPath,ownedResMeta))&&ownedUnlink(setInfo,ownedSetMeta)&&ownedUnlink(pdfInfo,ownedInfoMeta);
+  const ok=ownedPdfs.every(o=>ownedUnlink(o.path,o.meta))&&(!rNew||ownedUnlink(resultPath,ownedResMeta))&&ownedUnlink(setInfo,ownedSetMeta)&&ownedUnlink(pdfInfo,ownedInfoMeta);
   writeLine('__ACADEMY_CLEANUP__:'+(ok?'done':'incomplete'));
   process.exit(0);
 };
@@ -218,33 +218,41 @@ const runBody=()=>{
 
   let rj=null;
   if(rb){try{rj=JSON.parse(new TextDecoder('euc-kr',{fatal:true}).decode(rb));}catch{}}
+  const maxMatch=/\$q\.Count -le (\d+)/.exec(fullScript);
+  const maxPdfs=maxMatch?Number(maxMatch[1]):1;
   const q=[];let unid=false;
   if(rj&&Array.isArray(rj.pdf_list)){
     for(const it of rj.pdf_list){
       const c=it&&typeof it==='object'?it.pdf_file:null;
-      if(typeof c==='string'&&/^[0-9]{17}\.pdf$/.test(c)&&!listedPdfs.includes(c)){if(!q.includes(c))q.push(c);}
+      if(typeof c==='string'&&/^[0-9]{17}\.pdf$/.test(c)&&!listedPdfs.includes(c)){if(!q.includes(c))q.push(c);else unid=true;}
       else unid=true;
     }
   }
-  const np=q.length===1&&!unid&&rj&&Array.isArray(rj.pdf_list)&&rj.pdf_list.length===1?q[0]:null;
-  let okPdf=false;
-  if(!timedOut&&np&&rj.result==='ok'&&Number.isInteger(rj.pdf_list[0].page_cnt)&&rj.pdf_list[0].page_cnt>=1){
-    const pf=path.join(ex,np);
-    if(fs.existsSync(pf)){
-      if(fs.statSync(pf).size<=67108864)okPdf=true;
-      else writeLine('__ACADEMY_SIZE_EXCEEDED__');
+  let okList=[];
+  if(!timedOut&&!unid&&rj&&rj.result==='ok'&&Array.isArray(rj.pdf_list)&&q.length>=1&&q.length<=maxPdfs&&q.length===rj.pdf_list.length){
+    let allOk=true;
+    for(const it of rj.pdf_list){
+      if(!Number.isInteger(it.page_cnt)||it.page_cnt<1){allOk=false;break;}
+      const fp=path.join(ex,it.pdf_file);
+      if(!fs.existsSync(fp)){allOk=false;break;}
+      if(fs.statSync(fp).size>67108864){writeLine('__ACADEMY_SIZE_EXCEEDED__');allOk=false;break;}
     }
+    if(allOk)okList=q;
   }
-  if(okPdf){
-    ownedPdfPath=path.join(ex,np);
-    ownedPdfMeta=statMeta(ownedPdfPath);
-    const pdfBytes=fs.readFileSync(ownedPdfPath);
+  if(okList.length>0){
+    ownedPdfs=[];
     if(scenario.raceOutput)fs.writeFileSync(scenario.raceOutput,'earlier');
-    for(let o=0;o<pdfBytes.length;o+=49152){
-      writeLine('__ACADEMY_CHUNK__:'+pdfBytes.subarray(o,Math.min(pdfBytes.length,o+49152)).toString('base64'));
+    for(const nm of okList){
+      const pPath=path.join(ex,nm);
+      const pMeta=statMeta(pPath);
+      ownedPdfs.push({path:pPath,meta:pMeta});
+      const pdfBytes=fs.readFileSync(pPath);
+      for(let o=0;o<pdfBytes.length;o+=49152){
+        writeLine('__ACADEMY_CHUNK__:'+pdfBytes.subarray(o,Math.min(pdfBytes.length,o+49152)).toString('base64'));
+      }
+      if(scenario.dropMidPdfStream)process.exit(255);
+      writeLine('__ACADEMY_END__:'+(scenario.emptySha?'':pMeta.sha256));
     }
-    if(scenario.dropMidPdfStream)process.exit(255);
-    writeLine('__ACADEMY_END__:'+(scenario.emptySha?'':ownedPdfMeta.sha256));
     if(scenario.skipAckWait)process.exit(0);
     waitingAck=true;
     return;
@@ -908,6 +916,185 @@ describe('printPdf of academy_clinic_paper_save',()=>{
     expect(script).not.toContain('[Console]::In.ReadLine()');
     const words=sshOptionArgv({connectTimeoutSeconds:10,identityFile:'/opt/data/id',knownHostsFile:'/opt/data/kh',noConfig:true,serverAliveIntervalSeconds:15,serverAliveCountMax:3});
     expect(assembledSshCommandLength('/usr/bin/ssh',words,TARGET,boot)).toBeLessThanOrEqual(MAX_SSH_COMMAND_CHARS);
+  });
+
+  test('pc_paper_executor_kills_manager_before_descendants_and_stops_spawned_child',async()=>{
+    const script=pcPaperScripts.print(ROOT);
+    const stopParentIdx=script.indexOf('Stop-Process -Id $p.Id -Force');
+    const waitParentIdx=script.indexOf('Wait-Process -Id $p.Id -Timeout 10');
+    const childQueryIdx=script.indexOf("Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id)");
+    const acaProcIdx=script.indexOf("if((AcaProc) -or -not [IO.File]::Exists($i)");
+    // Parent StudyQPdfManager.exe MUST be stopped and waited for BEFORE enumerating ParentProcessId children so it cannot spawn ETestMaker.exe during WMI lookup.
+    expect(stopParentIdx).toBeGreaterThan(-1);
+    expect(waitParentIdx).toBeGreaterThan(stopParentIdx);
+    expect(childQueryIdx).toBeGreaterThan(waitParentIdx);
+    expect(acaProcIdx).toBeGreaterThan(childQueryIdx);
+    // Descendants are walked by PID (grandchildren too) and NEVER killed by process name.
+    expect(script).toContain("Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$pid0)");
+    expect(script).not.toMatch(/Stop-Process -Name|taskkill/i);
+    // Real concurrent teacher busy MUST still refuse pc_busy cleanly.
+    const busyFix=await fixture({busy:true});
+    const busyErr=await print(busyFix).then(()=>null,e=>e as PcExecutorError);
+    expect(busyErr).toBeInstanceOf(PcExecutorError);
+    expect({code:busyErr!.message,pcCleanup:busyErr!.pcCleanup}).toEqual({code:'pc_busy',pcCleanup:undefined});
+  });
+
+  test('pc_paper_clinic_multi_pdf_streams_commits_and_cleans_similar_and_answer',async()=>{
+    const HARU_SIMILAR='%PDF-1.3\n%similar-clinic\n1 0 obj\n<< /Producer (Haru\\040Free\\040PDF\\040Library 2.0.8) /Title (Similar) >>\nendobj\n%%EOF\n';
+    const HARU_ANSWER='%PDF-1.3\n%answer-clinic\n1 0 obj\n<< /Producer (Haru\\040Free\\040PDF\\040Library 2.0.8) /Title (Answer) >>\nendobj\n%%EOF\n';
+    const twoPdfScenario:Scenario={
+      made:[{name:'20261210200417001.pdf',content:HARU_SIMILAR},{name:'20261210200418002.pdf',content:HARU_ANSWER}],
+      result:{result:'ok',pdf_list:[
+        {pdf_type:'similar',pdf_file:'20261210200417001.pdf',pri_no:77001,page_cnt:2},
+        {pdf_type:'answer',pdf_file:'20261210200418002.pdf',pri_no:77001,page_cnt:1},
+      ]},
+    };
+    const clinicItem={...scoreItem(),pri_no:Number(STUDENT),paper_type:'similar',create_answer:1,answer_option:{add_answer:1,add_explain:0},exam_list:[{exam_no:1,lecture_key:5001,exam_size_list:'[{"exam_height":100}]'}]};
+
+    // 1) Direct executor with allowMultiPdf: true streams both PDFs, commits both, cleans both on PC.
+    const f1=await fixture(twoPdfScenario);
+    const linked1:unknown[]=[];
+    const out1=await f1.executor.print({
+      item:clinicItem,fromExamList:false,principal:PRINCIPAL,outputPath:resolve(f1.out,'clinic.pdf'),allowMultiPdf:true,
+      onPdfLinked:pdf=>linked1.push(pdf),
+    });
+    expect(out1.status).toBe('rendered');
+    expect(out1.pcCleanup).toBe('done');
+    expect(out1.pdfs).toEqual([
+      {paperType:'similar',pageCount:2,outputPath:resolve(f1.out,'clinic.pdf'),sha256:sha(HARU_SIMILAR)},
+      {paperType:'answer',pageCount:1,outputPath:resolve(f1.out,'clinic-2.pdf'),sha256:sha(HARU_ANSWER)},
+    ]);
+    expect(linked1).toEqual(out1.pdfs!);
+    expect(await readFile(resolve(f1.out,'clinic.pdf'),'utf8')).toBe(HARU_SIMILAR);
+    expect(await readFile(resolve(f1.out,'clinic-2.pdf'),'utf8')).toBe(HARU_ANSWER);
+    // PC examset\ must retain only the native theme cache (both PDFs + info files deleted).
+    expect(await readdir(resolve(f1.pc,'examset'))).toEqual(['theme']);
+    expect(existsSync(resolve(f1.pc,'pdf.info'))).toBe(false);
+
+    // 2) Full deferred clinic save + Stage 2 executePcRenderOperation + reprint cache unlink on rendered!
+    const dir=await mkdtemp(join(tmpdir(),'pc-paper-multi-stage2-'));
+    const reprintRoot=join(dir,'clinic-write','reprint');
+    await mkdir(reprintRoot,{recursive:true,mode:0o700});
+    try{
+      const f2=await fixture(twoPdfScenario);
+      const lms=fixtureLms();
+      lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:[clinicItem]});
+      const backend:PaperPrintBackend={
+        paperPrintPrincipal:async()=>PRINCIPAL,
+        readPaperPrintSource:async()=>{throw Error('unused');},
+        readResultPrintList:async()=>{throw Error('unused');},
+      };
+      const deferredPaper=new PaperPrintPdfService(backend,null,join(dir,'print-pdfs'),now,{deferredPcRender:true,reprintRoot});
+      const clinicSvc=new ClinicPaperService(fixturePort(lms),join(dir,'ledger.jsonl'),{expectedWireHashes:pageHashes(),printer:deferredPaper,reprintRoot});
+      const rev:any=await clinicSvc.review({kind:'clinic',studentKey:STUDENT,testingNo:TESTING,clinicMode:'multiply',createSimilar:true});
+      const saved:any=await clinicSvc.save({reviewToken:rev.reviewToken,userApproved:true,change:rev.change,printPdf:true});
+      expect(saved).toMatchObject({status:'saved',reprintCached:true});
+      expect(saved._pcRenderJob?.payload?.allowMultiPdf).toBe(true);
+      const events:unknown[]=[];
+      const stage2:any=await executePcRenderOperation(saved._pcRenderJob,{
+        artifactsRoot:dir,lockDir:join(dir,'lock'),reportExecutor:null,paperExecutor:f2.executor,
+        endpointIdentity:null,bundleSha256:'0'.repeat(64),now,
+      },ev=>{events.push(ev);});
+      expect(stage2.status).toBe('rendered');
+      expect(stage2.pcCleanup).toBe('done');
+      expect(stage2.pdfs.map((p:any)=>({paperType:p.paperType,pageCount:p.pageCount,sha256:p.sha256}))).toEqual([
+        {paperType:'similar',pageCount:2,sha256:sha(HARU_SIMILAR)},
+        {paperType:'answer',pageCount:1,sha256:sha(HARU_ANSWER)},
+      ]);
+      expect(events).toHaveLength(2);
+      expect(existsSync(join(reprintRoot,`${saved.attemptId}.json`))).toBe(false);
+
+      // 3) Read-only reprint by attemptId (source: 'clinic_attempt') also accepts 2-PDF clinic result!
+      saveClinicReprint(reprintRoot,{attemptId:'reprint-two-pdf-1',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:1',keyNo:TESTING,printList:[clinicItem]},now().getTime());
+      const f3=await fixture(twoPdfScenario);
+      const reprintSvc=new PaperPrintPdfService(backend,f3.executor,join(dir,'reprint-pdfs'),now,{reprintRoot});
+      const reprinted:any=await reprintSvc.get({attemptId:'reprint-two-pdf-1',outputPath:'reprinted-clinic.pdf'});
+      expect(reprinted).toMatchObject({status:'rendered',source:'clinic_attempt',attemptId:'reprint-two-pdf-1',academyWrites:0,pcCleanup:'done'});
+      expect(reprinted.pdfs).toEqual([
+        {paperType:'similar',pageCount:2,outputPath:resolve(dir,'reprint-pdfs','reprinted-clinic.pdf'),sha256:sha(HARU_SIMILAR)},
+        {paperType:'answer',pageCount:1,outputPath:resolve(dir,'reprint-pdfs','reprinted-clinic-2.pdf'),sha256:sha(HARU_ANSWER)},
+      ]);
+
+      // 4) 2-item clinic list (similar + advance) where EACH item yields 2 PDFs -> 4 distinct non-colliding paths (-1, -1-2, -2, -2-2).
+      const f4=await fixture(twoPdfScenario);
+      const multiSvc=new PaperPrintPdfService(backend,f4.executor,join(dir,'multi-pdfs'),now);
+      const multiRes:any=await multiSvc.printList([clinicItem,{...clinicItem,paper_type:'advance'}],{
+        fromExamList:false,principal:PRINCIPAL,outputPath:'both.pdf',name:'print-clinic',keyNo:TESTING,allowMultiPdf:true,
+      });
+      expect(multiRes.status).toBe('rendered');
+      expect(multiRes.pdfs.map((p:any)=>p.outputPath)).toEqual([
+        resolve(dir,'multi-pdfs','both-1.pdf'),
+        resolve(dir,'multi-pdfs','both-1-2.pdf'),
+        resolve(dir,'multi-pdfs','both-2.pdf'),
+        resolve(dir,'multi-pdfs','both-2-2.pdf'),
+      ]);
+    }finally{await rm(dir,{recursive:true,force:true});}
+  });
+
+  test('pc_paper_clinic_multi_pdf_refuses_bad_second_pdf_and_non_clinic_keeps_one_pdf_contract',async()=>{
+    const HARU_OK='%PDF-1.3\n%ok\n1 0 obj\n<< /Producer (Haru\\040Free\\040PDF\\040Library 2.0.8) >>\nendobj\n%%EOF\n';
+    const clinicItem={...scoreItem(),paper_type:'similar',create_answer:1};
+    // 1) Non-clinic print (allowMultiPdf omitted / false) MUST still refuse 2-PDF result with pc_pdf_not_named!
+    const fNonClinic=await fixture({
+      made:[{name:'20261210200417001.pdf',content:HARU_OK},{name:'20261210200418002.pdf',content:HARU_OK}],
+      result:{result:'ok',pdf_list:[
+        {pdf_type:'similar',pdf_file:'20261210200417001.pdf',pri_no:0,page_cnt:2},
+        {pdf_type:'answer',pdf_file:'20261210200418002.pdf',pri_no:0,page_cnt:1},
+      ]},
+    });
+    const nonClinicErr=await fNonClinic.executor.print({
+      item:clinicItem,fromExamList:false,principal:PRINCIPAL,outputPath:resolve(fNonClinic.out,'single.pdf'),
+    }).then(()=>null,e=>e as PcExecutorError);
+    expect(nonClinicErr).toBeInstanceOf(PcExecutorError);
+    expect({code:nonClinicErr!.message,detail:nonClinicErr!.diagnostic?.detailCode,cleanup:nonClinicErr!.pcCleanup})
+      .toEqual({code:'pc_output_invalid',detail:'pc_pdf_not_named',cleanup:'done'});
+    expect(await readdir(resolve(fNonClinic.pc,'examset'))).toEqual(['theme']);
+
+    // 2) Clinic multi-PDF where 2nd PDF has invalid page_cnt=0 refuses pc_page_count_invalid and cleans PC.
+    const fBadPage=await fixture({
+      made:[{name:'20261210200417001.pdf',content:HARU_OK},{name:'20261210200418002.pdf',content:HARU_OK}],
+      result:{result:'ok',pdf_list:[
+        {pdf_type:'similar',pdf_file:'20261210200417001.pdf',pri_no:0,page_cnt:2},
+        {pdf_type:'answer',pdf_file:'20261210200418002.pdf',pri_no:0,page_cnt:0},
+      ]},
+    });
+    const badPageErr=await fBadPage.executor.print({
+      item:clinicItem,fromExamList:false,principal:PRINCIPAL,outputPath:resolve(fBadPage.out,'bad-page.pdf'),allowMultiPdf:true,
+    }).then(()=>null,e=>e as PcExecutorError);
+    expect({code:badPageErr!.message,detail:badPageErr!.diagnostic?.detailCode,cleanup:badPageErr!.pcCleanup})
+      .toEqual({code:'pc_output_invalid',detail:'pc_page_count_invalid',cleanup:'done'});
+    expect(await readdir(resolve(fBadPage.pc,'examset'))).toEqual(['theme']);
+
+    // 3) Clinic multi-PDF where 2nd PDF has duplicate filename refuses pc_pdf_not_named.
+    const fDup=await fixture({
+      made:[{name:'20261210200417001.pdf',content:HARU_OK}],
+      result:{result:'ok',pdf_list:[
+        {pdf_type:'similar',pdf_file:'20261210200417001.pdf',pri_no:0,page_cnt:2},
+        {pdf_type:'answer',pdf_file:'20261210200417001.pdf',pri_no:0,page_cnt:1},
+      ]},
+    });
+    const dupErr=await fDup.executor.print({
+      item:clinicItem,fromExamList:false,principal:PRINCIPAL,outputPath:resolve(fDup.out,'dup.pdf'),allowMultiPdf:true,
+    }).then(()=>null,e=>e as PcExecutorError);
+    expect({code:dupErr!.message,detail:dupErr!.diagnostic?.detailCode}).toEqual({code:'pc_output_invalid',detail:'pc_pdf_not_named'});
+
+    // 4) Clinic multi-PDF where 2nd PDF fails Haru producer check preserves already-committed 1st PDF and cleans PC of both PDFs.
+    const fBadProd=await fixture({
+      made:[{name:'20261210200417001.pdf',content:HARU_OK},{name:'20261210200418002.pdf',content:'%PDF-1.3\n<< /Producer (Other) >>'}],
+      result:{result:'ok',pdf_list:[
+        {pdf_type:'similar',pdf_file:'20261210200417001.pdf',pri_no:0,page_cnt:2},
+        {pdf_type:'answer',pdf_file:'20261210200418002.pdf',pri_no:0,page_cnt:1},
+      ]},
+    });
+    const dir=await mkdtemp(join(tmpdir(),'pc-paper-bad-prod-'));
+    try{
+      const svc=new PaperPrintPdfService(null,fBadProd.executor,dir,now);
+      const res:any=await svc.printList([clinicItem],{fromExamList:false,principal:PRINCIPAL,outputPath:'partial.pdf',name:'print-clinic',keyNo:TESTING,allowMultiPdf:true});
+      expect(res).toMatchObject({status:'unavailable',reasonCode:'pc_output_invalid',pcCleanup:'done',pcDiagnostic:{detailCode:'pc_pdf_header_or_producer_invalid'}});
+      expect(res.pdfs).toEqual([{paperType:'similar',pageCount:2,outputPath:resolve(dir,'partial.pdf'),sha256:sha(HARU_OK)}]);
+      expect(existsSync(resolve(dir,'partial-2.pdf'))).toBe(false);
+      expect(await readdir(resolve(fBadProd.pc,'examset'))).toEqual(['theme']);
+    }finally{await rm(dir,{recursive:true,force:true});}
   });
 
   test('clinic_save_caches_print_list_privately_and_reprints_by_attempt_id_without_lms_write',async()=>{
