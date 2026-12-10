@@ -474,7 +474,8 @@ async function call(req:any){
      if(run.timedOut)throw Error('pc_executor_timeout');
      if(!run.final)throw Error('pc_executor_failed');
      if(run.final.status==='rendered'){
-      single.structuredContent={...single.structuredContent,pdf:run.final};
+      const {reprintCached:_drop,...rest}=single.structuredContent;
+      single.structuredContent={...rest,pdf:run.final};
      }else{
       const pdfs=Array.isArray(run.final.pdfs)&&run.final.pdfs.length?run.final.pdfs:completedPdfs;
       single.structuredContent={...single.structuredContent,pdf:{...run.final,pdfs,nextStep:clinicNextStep(paperKeys,reprintAttemptId)}};

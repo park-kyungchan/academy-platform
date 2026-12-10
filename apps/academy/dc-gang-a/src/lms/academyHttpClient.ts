@@ -12,7 +12,7 @@ import {
 import {closeSync,constants,fstatSync,fsyncSync,lstatSync,mkdirSync,openSync,readFileSync,realpathSync,renameSync,unlinkSync,writeSync} from 'node:fs';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {randomInt,randomUUID,createHash} from 'node:crypto';
-import {assertReadModeRequest,READ_PAGE_ROUTES} from './readModeGuard';
+import {assertReadModeRequest,READ_PAGE_ROUTES,requestEffect,requestMode} from './readModeGuard';
 // The consumer of a separately built copy of this client sets the mode of the running tool call on that copy's own store (MJ-1).
 export {runInRequestMode,requestMode} from './readModeGuard';
 import {directServletReadEffect,examRouteClass,examRouteOf,MOBILE_REDIRECT_PATH as REGISTRY_MOBILE_REDIRECT_PATH,OBJECT_SELECT_PATH} from './lmsRouteRegistry';
@@ -58,7 +58,7 @@ export const DAILY_TEST_HISTORY_SELECTORS=['11','12','13','14','15','16'] as con
 export type DailyTestHistorySelector=typeof DAILY_TEST_HISTORY_SELECTORS[number];
 /** Failure metadata deliberately excludes URL parameters, bodies, headers and session values. */
 export class AcademyHttpFailure extends Error {
-  constructor(readonly httpStatus:number,readonly sourceOperation:string){super('source_http_failed');this.name='AcademyHttpFailure';}
+  constructor(readonly httpStatus:number,readonly sourceOperation:string,readonly sessionAttributeNull=false){super('source_http_failed');this.name='AcademyHttpFailure';}
 }
 /** Stale-session / unauthenticated error whose message stays `authentication_required` for fail-closed callers. */
 export class StaleSessionError extends Error {
@@ -75,14 +75,14 @@ export function isStaleSessionText(text:string):boolean{
   return false;
 }
 
-/** Detects stale/unauthenticated LMS responses across HTTP 401/403, Tomcat HTTP 500 HttpSession.getAttribute null NPE, login redirects, 0 B HTML, text/html on JSON routes, and JS/errform redirects. */
+/** Detects stale/unauthenticated LMS responses across HTTP 401/403, optional read-mode Tomcat HTTP 500 HttpSession.getAttribute null NPE, login redirects, 0 B HTML, text/html on JSON routes, and JS/errform redirects. */
 export function isStaleSessionResponse(
   response:{status:number;headers:Headers},
   bodyText:string,
-  options:{expectedFormat?:ExpectedResponseFormat;cookieRequired?:boolean}={},
+  options:{expectedFormat?:ExpectedResponseFormat;cookieRequired?:boolean;allowHttp500Stale?:boolean}={},
 ):boolean{
   if(response.status===401||response.status===403)return true;
-  if(response.status===500&&/HttpSession\.getAttribute\b[\s\S]{0,160}\bnull\b/i.test(bodyText))return true;
+  if(options.allowHttp500Stale===true&&response.status===500&&/HttpSession\.getAttribute\b[\s\S]{0,160}\bnull\b/i.test(bodyText))return true;
   if(response.status>=300&&response.status<400){
     const location=response.headers.get('location')??'';
     if(/c_login\.jsp|LoginServlet|normal_session_error\.jsp|popup_session_error\.jsp/i.test(location))return true;
@@ -276,7 +276,10 @@ export async function executeWithOwnerSession<T>(options:OwnerSessionRunOptions<
       client.hydrateSession({jsessionId:cached.jsessionId,path:'/'},options.principal);
       try{
         const result=await options.run(client);
-        try{cache.touch(options.principal,cached);}catch{/* sliding refresh failure never discards valid read */}
+        // Only extend the sliding TTL when at least one session-checking LMS read succeeded; sessionless routes (e.g. TestpageSelectExServlet) must not keep a dead session alive.
+        if(client.sessionCheckedReadSucceeded){
+          try{cache.touch(options.principal,cached);}catch{/* sliding refresh failure never discards valid read */}
+        }
         return result;
       }catch(error){
         if(!isAuthFailure(error))throw error;
@@ -328,6 +331,7 @@ export class AcademyHttpClient {
   #testPoolProtocol:{defaults:Record<string,string>;selectorSha256:string;html:string}|null=null;
   #reusablePoolCreateAttempted=false;
   #lectureUsageWriteAttempted=false;
+  #sessionCheckedReadSucceeded=false;
   /** Wrong-note attempts verified by readHistoricalTextbookIndex, per exact scope: the only attempts a historical section read may follow. */
   #historicalAttempts=new Map<string,Map<string,{sourceTitle:string;paperKey:string;attemptKey:string}>>();
   constructor(principal:AcademyPrincipal,transport:SourceTransport=fetch){
@@ -336,6 +340,7 @@ export class AcademyHttpClient {
   }
   get authenticated(){return this.#authenticated;}
   get loginAttempted(){return this.#loginAttempted;}
+  get sessionCheckedReadSucceeded(){return this.#sessionCheckedReadSucceeded;}
   get principal():Readonly<AcademyPrincipal>{return {...this.#principal};}
   /** Hydrates an owner-cached session cookie without marking `#loginAttempted = true`, enabling 1 bounded re-auth on stale cache. */
   hydrateSession(
@@ -365,6 +370,7 @@ export class AcademyHttpClient {
     this.#cookies.clear();
     for(const [name,entry] of next)this.#cookies.set(name,entry);
     this.#authenticated=true;
+    this.#sessionCheckedReadSucceeded=false;
   }
   /** Exports the current JSESSIONID cookie for owner-private persistence (`lms-session.json`). */
   exportSessionCookie():{jsessionId:string;path:string}|null{
@@ -735,7 +741,7 @@ export class AcademyHttpClient {
     }
     return parsed;
   }
-  close(){this.#cookies.clear();this.#authenticated=false;this.#testPoolProtocol=null;}
+  close(){this.#cookies.clear();this.#authenticated=false;this.#sessionCheckedReadSucceeded=false;this.#testPoolProtocol=null;}
   /** Fixed original DayRecord Main document; selector/date metadata only, never roster rows or handlers. */
   async inspectDayRecordGroupSelector(input:{teacherLabel:string;date:string}){
     if(!input||typeof input!=='object'||Object.keys(input).sort().join(',')!=='date,teacherLabel'||input.teacherLabel!==this.#principal.teacherLabel||
@@ -781,6 +787,7 @@ export class AcademyHttpClient {
       return this.#request(next.href,{method:'GET'},false);
     }
     if(!response.ok){
+      let sessionAttributeNull=false;
       if(response.status===500&&cookie){
         let snippet='';
         try{
@@ -799,11 +806,21 @@ export class AcademyHttpClient {
           }else{snippet=(await response.text()).slice(0,32768);}
         }catch{/* preserve AcademyHttpFailure */}
         if(/HttpSession\.getAttribute\b[\s\S]{0,160}\bnull\b/i.test(snippet)){
-          this.close();
-          throw new StaleSessionError('http_500_session_attribute_null');
+          sessionAttributeNull=true;
+          if(requestMode.getStore()==='read'&&requestEffect(init.method,url,init.body)==='read'){
+            this.close();
+            throw new StaleSessionError('http_500_session_attribute_null');
+          }
         }
       }
-      throw new AcademyHttpFailure(response.status,sourceOperation??(url.pathname==='/c_login.jsp'?'login_document':url.pathname==='/servlet/controller.login.LoginServlet'?'login_submission':'owned_source_request'));
+      throw new AcademyHttpFailure(response.status,sourceOperation??(url.pathname==='/c_login.jsp'?'login_document':url.pathname==='/servlet/controller.login.LoginServlet'?'login_submission':'owned_source_request'),sessionAttributeNull);
+    }
+    if(cookie&&requestEffect(init.method,url,init.body)==='read'
+      &&url.pathname!=='/servlet/controller.common.TestpageSelectExServlet'
+      &&url.pathname!=='/c_login.jsp'
+      &&url.pathname!=='/servlet/controller.login.LoginServlet'
+      &&!url.pathname.startsWith('/jsutil/')){
+      this.#sessionCheckedReadSucceeded=true;
     }
     return response;
   }

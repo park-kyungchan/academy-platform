@@ -207,6 +207,8 @@ export interface OwnerSessionBinding {
 }
 /** Client methods that write (`applyCismField`, `applyJournalAction`, `writeExamGet`, `writeExamMultipart`, a future `save…` or `create…`): never replayed. */
 const NON_REPLAYABLE_METHOD=/^(?:apply|write|save|create|submit|update|delete|set|send)[A-Z]/;
+/** Client methods whose LMS route succeeds even on a dead Tomcat session (`TestpageSelectExServlet`); never extend `lms-session.json` TTL based on these alone. */
+const SESSIONLESS_READ_METHODS=new Set(['postTestpageSelectEx','readPaperExamList','readPaperPrintSource','readResultPrintList']);
 const isAuthFailure=(error:unknown)=>error instanceof Error&&(error.name==='StaleSessionError'||error.constructor.name==='StaleSessionError'||error.message==='authentication_required');
 export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRecordWriteBackend {
   #ready:Promise<unknown>|undefined;
@@ -227,7 +229,6 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     if(sessionBinding&&typeof client.hydrateSession==='function'&&typeof client.exportSessionCookie==='function')this.client=this.#sessionAware(client);
   }
   #hydrated=false;#hydratedRecord:{jsessionId:string}|null=null;#touchedHydrated=false;#reauthed=false;#readyCached:Promise<unknown>|undefined;
-  /** Read-mode calls of the client retry once, after one fresh login, when a hydrated cached session turns out stale (DR-R5). Writes pass straight through. */
   #sessionAware(raw:SourcePort):SourcePort{
     const self=this;
     return new Proxy(raw,{get(target,prop,receiver){
@@ -242,7 +243,8 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
         // tool call, a write method) fails with its first answer. In `read` mode `#request` refuses a request that is not a read anyway.
         const replayable=sessionMode.getStore()==='read'&&!NON_REPLAYABLE_METHOD.test(String(prop));
         return first.then(result=>{
-          if(replayable&&self.#hydrated&&!self.#touchedHydrated&&self.#hydratedRecord){
+          const verifiedAfterCall=!SESSIONLESS_READ_METHODS.has(String(prop))&&(target as {sessionCheckedReadSucceeded?:boolean}).sessionCheckedReadSucceeded!==false;
+          if(replayable&&verifiedAfterCall&&self.#hydrated&&!self.#touchedHydrated&&self.#hydratedRecord){
             self.#touchedHydrated=true;
             try{self.sessionBinding!.cache.touch(self.sessionBinding!.principal,self.#hydratedRecord as never);}catch{/* a failed sliding refresh never discards a valid session */}
           }

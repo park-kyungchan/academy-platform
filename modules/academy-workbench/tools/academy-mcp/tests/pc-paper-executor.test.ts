@@ -11,6 +11,8 @@ import {PRINT_ITEM_MEMBERS,pcPaperExecutor,pcPaperScripts,pdfInfoText,printItemF
 import {sshOptionArgv} from '../src/ssh-argv.ts';
 import {PaperPrintPdfService,paperPrintPdfGetSchema,withoutRetiredStudyqRunnerArguments,type PaperPrintBackend} from '../src/paper-print-pdf.ts';
 import {ClinicPaperService} from '../src/clinic-write-tools.ts';
+import {loadClinicReprint,pruneExpiredClinicReprints,saveClinicReprint} from '../src/clinic-reprint-cache.ts';
+import {executePcRenderOperation} from '../src/pc-render-server.ts';
 import {surfaceTools} from '../src/consolidated-tools.ts';
 import {writeForbiddenTransport} from './network-deny.ts';
 import {STUDENT,TESTING,PAPER,answerItemPrintList,answerPaper,fixtureLms,fixturePort,pageHashes} from './gated-write-fixture-lms.ts';
@@ -944,6 +946,61 @@ describe('printPdf of academy_clinic_paper_save',()=>{
       nowMs+=25*60*60*1000;
       expect(await paperService.get({source:'clinic_attempt',attemptId:saved.attemptId})).toMatchObject({status:'unavailable',reasonCode:'clinic_reprint_expired',pdfs:[]});
       expect(existsSync(join(reprintRoot,`${saved.attemptId}.json`))).toBe(false);
+    }finally{await rm(dir,{recursive:true,force:true});}
+  });
+
+  test('clinic_save_reprint_cache_skips_when_not_needed_and_prunes_expired_on_load_and_start',async()=>{
+    const dir=await mkdtemp(join(tmpdir(),'pc-paper-reprint-prune-'));
+    const reprintRoot=join(dir,'clinic-write','reprint');
+    await mkdir(reprintRoot,{recursive:true,mode:0o700});
+    try{
+      let nowMs=Date.parse('2040-01-16T09:00:00.000Z');
+      const lms=fixtureLms();
+      lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:answerItemPrintList(1)});
+      // 1) printPdf omitted or false -> 0 files written to reprintRoot, no reprintCached.
+      const clinicNoPrint=new ClinicPaperService(fixturePort(lms),join(dir,'l1.jsonl'),{now:()=>nowMs,expectedWireHashes:pageHashes(),reprintRoot});
+      const r1:any=await clinicNoPrint.review({kind:'clinic',studentKey:STUDENT,testingNo:TESTING,clinicMode:'multiply',createSimilar:true});
+      const s1:any=await clinicNoPrint.save({reviewToken:r1.reviewToken,userApproved:true,change:r1.change,printPdf:false});
+      expect(s1.status).toBe('saved');
+      expect('reprintCached' in s1).toBe(false);
+      expect(await readdir(reprintRoot)).toEqual([]);
+
+      // 2) printPdf: true with direct status: 'rendered' -> 0 files written to reprintRoot, no reprintCached.
+      const okPrinter={printClinicList:async()=>({status:'rendered',pdfs:[{paperType:'incorrect',pageCount:1,outputPath:'/tmp/a.pdf',sha256:'a'.repeat(64)}],pcCleanup:'done'})};
+      const clinicDirectOk=new ClinicPaperService(fixturePort(lms),join(dir,'l2.jsonl'),{now:()=>nowMs,expectedWireHashes:pageHashes(),printer:okPrinter,reprintRoot});
+      const r2:any=await clinicDirectOk.review({kind:'clinic',studentKey:STUDENT,testingNo:TESTING,clinicMode:'multiply',createSimilar:true});
+      const s2:any=await clinicDirectOk.save({reviewToken:r2.reviewToken,userApproved:true,change:r2.change,printPdf:true});
+      expect(s2).toMatchObject({status:'saved',pdf:{status:'rendered'}});
+      expect('reprintCached' in s2).toBe(false);
+      expect(await readdir(reprintRoot)).toEqual([]);
+
+      // 3) Deferred Stage 2 caches during Stage 1 and Stage 2 pc-render-server deletes cache file on status: 'rendered'.
+      const pc=await serviceFixture('reprint-stage2');
+      const deferredPaper=new PaperPrintPdfService(pc.service.backend,null,join(dir,'print-pdfs'),()=>new Date(nowMs),{deferredPcRender:true,reprintRoot});
+      const clinicDeferred=new ClinicPaperService(fixturePort(lms),join(dir,'l3.jsonl'),{now:()=>nowMs,expectedWireHashes:pageHashes(),printer:deferredPaper,reprintRoot});
+      const r3:any=await clinicDeferred.review({kind:'clinic',studentKey:STUDENT,testingNo:TESTING,clinicMode:'multiply',createSimilar:true});
+      const s3:any=await clinicDeferred.save({reviewToken:r3.reviewToken,userApproved:true,change:r3.change,printPdf:true});
+      expect(s3).toMatchObject({status:'saved',reprintCached:true});
+      expect(s3._pcRenderJob?.payload?.reprintAttemptId).toBe(s3.attemptId);
+      expect(existsSync(join(reprintRoot,`${s3.attemptId}.json`))).toBe(true);
+      const stage2Res=await executePcRenderOperation(s3._pcRenderJob,{
+        artifactsRoot:dir,lockDir:join(dir,'lock'),reportExecutor:null,paperExecutor:pc.service.executor,
+        endpointIdentity:null,bundleSha256:'0'.repeat(64),now:()=>new Date(nowMs),
+      });
+      expect(stage2Res.status).toBe('rendered');
+      expect(existsSync(join(reprintRoot,`${s3.attemptId}.json`))).toBe(false);
+
+      // 4) Expired files are pruned on load (even for another attemptId) AND via pruneExpiredClinicReprints (startup).
+      saveClinicReprint(reprintRoot,{attemptId:'stale-attempt-1',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:1',keyNo:TESTING,printList:answerItemPrintList(1)},nowMs);
+      saveClinicReprint(reprintRoot,{attemptId:'stale-attempt-2',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:2',keyNo:TESTING,printList:answerItemPrintList(1)},nowMs);
+      nowMs+=25*60*60*1000;
+      expect(()=>loadClinicReprint(reprintRoot,'unrelated-attempt',nowMs)).toThrow('clinic_reprint_not_found');
+      expect(await readdir(reprintRoot)).toEqual([]);
+
+      saveClinicReprint(reprintRoot,{attemptId:'stale-startup-1',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:3',keyNo:TESTING,printList:answerItemPrintList(1)},nowMs);
+      nowMs+=25*60*60*1000;
+      pruneExpiredClinicReprints(reprintRoot,nowMs);
+      expect(await readdir(reprintRoot)).toEqual([]);
     }finally{await rm(dir,{recursive:true,force:true});}
   });
 });

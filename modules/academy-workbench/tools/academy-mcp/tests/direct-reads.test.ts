@@ -4,7 +4,7 @@ import {chmodSync,copyFileSync,existsSync,linkSync,mkdirSync,readFileSync,readdi
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
-import {ACADEMY_ORIGIN,AcademyHttpClient,OwnerSessionCache,StaleSessionError,executeWithOwnerSession,isStaleSessionResponse} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
+import {ACADEMY_ORIGIN,AcademyHttpClient,AcademyHttpFailure,OwnerSessionCache,StaleSessionError,executeWithOwnerSession,isStaleSessionResponse,runInRequestMode} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
 import {ALLOWLIST_SCHEMA,DirectProbeRefusal,MOBILE_REDIRECT_PATH,NON_MCP_ENDPOINTS,PROBE_BASE_URL,ProbeTransport,REPORT_LINE_MEMBERS,RUN_LINE_MEMBERS,
  WRITE_PREFIXES,collegeKeyOfLogin,entryForToolRead,ownerProbeLogin,parseAllowlist,runProbe,servletPathOf,type AllowlistEntry} from '../src/direct-reads.ts';
 import {NativeDailyRecordBackend} from '../src/native-dailyrecord-backend.ts';
@@ -1124,17 +1124,44 @@ test('direct_reads_dr6_teacher_reads_do_not_require_mobile_redirect_roster_gate'
  expect(requests).not.toContain(MOBILE_REDIRECT_PATH);
  expect(isStaleSessionResponse(new Response('',{status:200,headers:{'content-type':'text/html'}}),'',{expectedFormat:'html',cookieRequired:true})).toBe(true);
  expect(isStaleSessionResponse(new Response('',{status:200,headers:{'content-type':'text/html'}}),"<html><body onload='javascript:document.errform.submit()'><form name=errform action='/error/error.jsp' method=post></body></html>",{expectedFormat:'html',cookieRequired:true})).toBe(true);
- expect(isStaleSessionResponse(new Response('',{status:500,headers:{'content-type':'text/html'}}),'java.lang.NullPointerException: Cannot invoke "Object.toString()" because the return value of "javax.servlet.http.HttpSession.getAttribute(String)" is null',{expectedFormat:'html',cookieRequired:true})).toBe(true);
+ // HTTP 500 HttpSession.getAttribute null is treated as stale ONLY when allowHttp500Stale is true (never by default on writes).
+ expect(isStaleSessionResponse(new Response('',{status:500,headers:{'content-type':'text/html'}}),'java.lang.NullPointerException: Cannot invoke "Object.toString()" because the return value of "javax.servlet.http.HttpSession.getAttribute(String)" is null',{expectedFormat:'html',cookieRequired:true})).toBe(false);
+ expect(isStaleSessionResponse(new Response('',{status:500,headers:{'content-type':'text/html'}}),'java.lang.NullPointerException: Cannot invoke "Object.toString()" because the return value of "javax.servlet.http.HttpSession.getAttribute(String)" is null',{expectedFormat:'html',cookieRequired:true,allowHttp500Stale:true})).toBe(true);
  expect(new StaleSessionError('custom_reason').message).toBe('authentication_required');
  client.close();
 });
 
-test('direct_reads_stale_session_detects_tomcat_500_session_npe_and_zero_byte_wire_page',async()=>{
+test('direct_reads_stale_session_detects_tomcat_500_session_npe_only_in_read_mode_and_zero_byte_wire_page',async()=>{
  const npeHtml='<html><title>에러 발생 안내</title><body>java.lang.NullPointerException: Cannot invoke "Object.toString()" because the return value of "javax.servlet.http.HttpSession.getAttribute(String)" is null</body></html>';
+ // Read mode + read route: HTTP 500 HttpSession.getAttribute null -> StaleSessionError.
  const client1=new AcademyHttpClient(FIXTURE_PRINCIPAL,async()=>new Response(npeHtml,{status:500,headers:{'content-type':'text/html;charset=utf-8'}}));
  client1.hydrateSession({jsessionId:CANARY.cookie,path:'/'},FIXTURE_PRINCIPAL);
- await expect(client1.readClinicWirePage('/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main')).rejects.toBeInstanceOf(StaleSessionError);
+ await expect(runInRequestMode('read',()=>client1.readClinicWirePage('/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main'))).rejects.toBeInstanceOf(StaleSessionError);
  expect(client1.authenticated).toBe(false);
+
+ // Write mode (or write route): HTTP 500 HttpSession.getAttribute null MUST stay AcademyHttpFailure(500) with sessionAttributeNull=true (never StaleSessionError!).
+ const clientWriteMode=new AcademyHttpClient(FIXTURE_PRINCIPAL,async()=>new Response(npeHtml,{status:500,headers:{'content-type':'text/html;charset=utf-8'}}));
+ clientWriteMode.hydrateSession({jsessionId:CANARY.cookie,path:'/'},FIXTURE_PRINCIPAL);
+ const writeModeErr=await runInRequestMode('write',()=>clientWriteMode.readClinicWirePage('/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main')).catch(e=>e);
+ expect(writeModeErr).toBeInstanceOf(AcademyHttpFailure);
+ expect(writeModeErr).not.toBeInstanceOf(StaleSessionError);
+ expect({httpStatus:writeModeErr.httpStatus,sessionAttributeNull:writeModeErr.sessionAttributeNull}).toEqual({httpStatus:500,sessionAttributeNull:true});
+
+ const clientWriteRoute=new AcademyHttpClient(FIXTURE_PRINCIPAL,async()=>new Response(npeHtml,{status:500,headers:{'content-type':'text/html;charset=utf-8'}}));
+ clientWriteRoute.hydrateSession({jsessionId:CANARY.cookie,path:'/'},FIXTURE_PRINCIPAL);
+ const writeRouteErr=await runInRequestMode('write',()=>clientWriteRoute.postTestpageSelectEx({
+   p_process:'getStudyResultSingleTestingSingleUser',
+   condition:JSON.stringify({testing_no:1,pri_no:1,student_name:'',score:{create:0},incorrect:{create:1},similar:{create:0},advance:{create:0},report:{create:0}}),
+ })).catch(e=>e);
+ expect(writeRouteErr).toBeInstanceOf(AcademyHttpFailure);
+ expect({httpStatus:writeRouteErr.httpStatus,sessionAttributeNull:writeRouteErr.sessionAttributeNull}).toEqual({httpStatus:500,sessionAttributeNull:true});
+
+ // Default mode (not 'read'): also stays AcademyHttpFailure(500).
+ const clientDefaultMode=new AcademyHttpClient(FIXTURE_PRINCIPAL,async()=>new Response(npeHtml,{status:500,headers:{'content-type':'text/html;charset=utf-8'}}));
+ clientDefaultMode.hydrateSession({jsessionId:CANARY.cookie,path:'/'},FIXTURE_PRINCIPAL);
+ const defaultModeErr=await clientDefaultMode.readClinicWirePage('/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main').catch(e=>e);
+ expect(defaultModeErr).toBeInstanceOf(AcademyHttpFailure);
+ expect(defaultModeErr.sessionAttributeNull).toBe(true);
 
  const client2=new AcademyHttpClient(FIXTURE_PRINCIPAL,async()=>new Response('',{status:200,headers:{'content-type':'text/html;charset=utf-8'}}));
  client2.hydrateSession({jsessionId:CANARY.cookie,path:'/'},FIXTURE_PRINCIPAL);
@@ -1146,8 +1173,41 @@ test('direct_reads_stale_session_detects_tomcat_500_session_npe_and_zero_byte_wi
  await expect(client3.fetchReadPage({path:'/servlet/controller.cct.tutor.DayRecordServlet',method:'POST',body:'p_process=Main&std_ymd=20400116'})).rejects.toBeInstanceOf(StaleSessionError);
  expect(client3.authenticated).toBe(false);
 
- // A genuine HTTP 500 without HttpSession.getAttribute still throws AcademyHttpFailure ('source_http_failed').
+ // A genuine HTTP 500 without HttpSession.getAttribute still throws AcademyHttpFailure ('source_http_failed') with sessionAttributeNull=false.
  const client4=new AcademyHttpClient(FIXTURE_PRINCIPAL,async()=>new Response('<html>500 database timeout</html>',{status:500,headers:{'content-type':'text/html'}}));
  client4.hydrateSession({jsessionId:CANARY.cookie,path:'/'},FIXTURE_PRINCIPAL);
- await expect(client4.readClinicWirePage('/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main')).rejects.toThrow('source_http_failed');
+ const err4=await runInRequestMode('read',()=>client4.readClinicWirePage('/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main')).catch(e=>e);
+ expect(err4).toBeInstanceOf(AcademyHttpFailure);
+ expect({message:err4.message,httpStatus:err4.httpStatus,sessionAttributeNull:err4.sessionAttributeNull}).toEqual({message:'source_http_failed',httpStatus:500,sessionAttributeNull:false});
+});
+
+test('direct_reads_dr5_sessionless_endpoint_does_not_touch_owner_session_cache',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'owner-session-touch-'));roots.push(dir);
+ const sessionDir=join(dir,'session');mkdirSync(sessionDir,{mode:0o700});
+ const path=join(sessionDir,'lms-session.json');
+ let clock=Date.parse('2040-01-07T01:00:00.000Z');
+ const cache=new OwnerSessionCache({sessionPath:path,now:()=>clock});
+ cache.write(FIXTURE_PRINCIPAL,'CACHED-COOKIE');
+ const initialLastUsed=cache.read(FIXTURE_PRINCIPAL)!.lastUsedAt;
+ clock+=5*60*1000;
+ // Sessionless endpoint (TestpageSelectExServlet) succeeding must NOT extend lms-session.json TTL.
+ await executeWithOwnerSession({
+  mode:'read',
+  principal:FIXTURE_PRINCIPAL,
+  credential:()=>({username:'invented',password:'invented'}),
+  sessionCache:cache,
+  transport:async()=>new Response(JSON.stringify({result:'ok',noteResultList:[]}),{status:200,headers:{'content-type':'application/json'}}),
+  run:async client=>client.postTestpageSelectEx({p_process:'getWrongAnswerNoteResult',answerNoteResult:'{}'}),
+ });
+ expect(cache.read(FIXTURE_PRINCIPAL)!.lastUsedAt).toBe(initialLastUsed);
+ // A session-checking read endpoint (CourseDManageServlet) succeeding DOES touch lms-session.json TTL.
+ await executeWithOwnerSession({
+  mode:'read',
+  principal:FIXTURE_PRINCIPAL,
+  credential:()=>({username:'invented',password:'invented'}),
+  sessionCache:cache,
+  transport:async()=>xJson({result:'OK',data:{course_list:[]}}),
+  run:async client=>client.callDirectServlet({servletPath:'/servlet/controller.coursemanage.CourseDManageServlet',nameParam:'reqCmd',name:'GetMyCourseList',params:{student_pri_no:ROSTER[0]!,clg_no:FIXTURE_PRINCIPAL.collegeKey}}),
+ });
+ expect(cache.read(FIXTURE_PRINCIPAL)!.lastUsedAt).toBe(new Date(clock).toISOString());
 });

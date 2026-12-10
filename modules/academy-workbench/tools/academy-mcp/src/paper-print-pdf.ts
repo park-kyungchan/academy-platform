@@ -37,7 +37,7 @@ export interface PaperPrintBackend {
 export interface PrintedPdf {paperType:string;pageCount:number;outputPath:string;sha256:string}
 export interface DeferredPaperRenderJob {
   operation:'render_paper';
-  payload:{items:Record<string,unknown>[];fromExamList:boolean;principal:PrintPrincipal;outputPath?:string;name:string;keyNo:string};
+  payload:{items:Record<string,unknown>[];fromExamList:boolean;principal:PrintPrincipal;outputPath?:string;name:string;keyNo:string;reprintAttemptId?:string};
 }
 export type PrintListAnswer=
   |{status:'rendered';pdfs:PrintedPdf[];pcCleanup:PcCleanup}
@@ -77,7 +77,7 @@ export class PaperPrintPdfService {
   private deferList(
     base:Record<string,unknown>,
     list:readonly Record<string,unknown>[],
-    options:{fromExamList:boolean;principal:PrintPrincipal;outputPath:string|undefined;name:string;keyNo:string},
+    options:{fromExamList:boolean;principal:PrintPrincipal;outputPath:string|undefined;name:string;keyNo:string;reprintAttemptId?:string},
   ){
     if(!Array.isArray(list)||list.length===0)throw Error('paper_print_list_empty');
     if(list.length>64)throw Error('paper_print_source_unverified');
@@ -97,6 +97,7 @@ export class PaperPrintPdfService {
         ...(options.outputPath!==undefined?{outputPath:options.outputPath}:{}),
         name:options.name,
         keyNo:options.keyNo,
+        ...(options.reprintAttemptId!==undefined?{reprintAttemptId:options.reprintAttemptId}:{}),
       },
     };
     let pubBase=base;
@@ -154,13 +155,13 @@ export class PaperPrintPdfService {
     }catch(error){return {...base,status:'unavailable' as const,...failureOf(error),pdfs:[]};}
   }
 
-  async printClinicList(printList:readonly unknown[],keyNo:string):Promise<PrintListAnswer|{status:'unavailable';reasonCode:string;pdfs:PrintedPdf[]}>{
+  async printClinicList(printList:readonly unknown[],keyNo:string,reprintAttemptId?:string):Promise<PrintListAnswer|{status:'unavailable';reasonCode:string;pdfs:PrintedPdf[]}>{
     if(!this.deferredPcRender&&!this.executor)return {status:'unavailable',reasonCode:'pc_executor_not_configured',pdfs:[]};
     if(!this.backend)return {status:'unavailable',reasonCode:'paper_print_backend_not_configured',pdfs:[]};
     try{
       const principal=await this.backend.paperPrintPrincipal();
       if(this.deferredPcRender){
-        return this.deferList({},[...printList] as Record<string,unknown>[],{fromExamList:false,principal,outputPath:undefined,name:'print-clinic',keyNo}) as PrintListAnswer;
+        return this.deferList({},[...printList] as Record<string,unknown>[],{fromExamList:false,principal,outputPath:undefined,name:'print-clinic',keyNo,reprintAttemptId}) as PrintListAnswer;
       }
       return await this.printList([...printList] as Record<string,unknown>[],{fromExamList:false,principal,outputPath:undefined,name:'print-clinic',keyNo});
     }catch(error){return {status:'unavailable',...failureOf(error),pdfs:[]};}

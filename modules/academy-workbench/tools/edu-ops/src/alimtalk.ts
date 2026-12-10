@@ -174,7 +174,7 @@ function buildClientBackedAlimtalkTransport(
       signal: init.signal ?? AbortSignal.timeout(20000),
     });
     const body = await resp.text();
-    if (isStaleSessionResponse(resp, body, { cookieRequired: true })) {
+    if (isStaleSessionResponse(resp, body, { cookieRequired: true, allowHttp500Stale: readOnly })) {
       client.close();
       throw new StaleSessionError('alimtalk_stale_session');
     }

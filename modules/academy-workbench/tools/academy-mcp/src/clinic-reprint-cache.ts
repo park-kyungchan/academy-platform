@@ -48,7 +48,10 @@ function assertQualifiedRoot(root:string,createIfMissing:boolean):void{
   }
 }
 
-function pruneExpiredEntries(root:string,nowMs:number):void{
+export function pruneExpiredClinicReprints(root:string,nowMs:number=Date.now()):void{
+  try{
+    assertQualifiedRoot(root,false);
+  }catch{return;}
   try{
     const names=readdirSync(root);
     for(const name of names){
@@ -72,6 +75,12 @@ function pruneExpiredEntries(root:string,nowMs:number):void{
   }catch{/* best-effort prune */}
 }
 
+export function deleteClinicReprint(root:string,attemptId:string):void{
+  if(!CLINIC_ATTEMPT_ID_RE.test(attemptId))return;
+  try{assertQualifiedRoot(root,false);}catch{return;}
+  try{unlinkSync(resolve(root,attemptId+'.json'));}catch{/* best-effort unlink */}
+}
+
 export function saveClinicReprint(
   root:string,
   input:{attemptId:string;kind:'clinic'|'book_incorrect';studentKey:string;scopeKey:string;keyNo:string;printList:readonly unknown[]},
@@ -83,7 +92,7 @@ export function saveClinicReprint(
     throw Error('clinic_reprint_unqualified');
   }
   assertQualifiedRoot(root,true);
-  pruneExpiredEntries(root,nowMs);
+  pruneExpiredClinicReprints(root,nowMs);
   const entry:ClinicReprintEntry={
     schemaVersion:CLINIC_REPRINT_SCHEMA,
     attemptId:input.attemptId,
@@ -122,6 +131,7 @@ export function loadClinicReprint(root:string,attemptId:string,nowMs:number=Date
   let fd:number;
   try{fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);}
   catch(error){
+    pruneExpiredClinicReprints(root,nowMs);
     if((error as NodeJS.ErrnoException)?.code==='ENOENT')throw Error('clinic_reprint_not_found');
     throw Error('clinic_reprint_unqualified');
   }
@@ -145,7 +155,9 @@ export function loadClinicReprint(root:string,attemptId:string,nowMs:number=Date
   const expiresMs=Date.parse(parsed.expiresAt);
   if(!Number.isFinite(expiresMs)||expiresMs<=nowMs){
     try{unlinkSync(path);}catch{/* best-effort cleanup */}
+    pruneExpiredClinicReprints(root,nowMs);
     throw Error('clinic_reprint_expired');
   }
+  pruneExpiredClinicReprints(root,nowMs);
   return parsed as unknown as ClinicReprintEntry;
 }
