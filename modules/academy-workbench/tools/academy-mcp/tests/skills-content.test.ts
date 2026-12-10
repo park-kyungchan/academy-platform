@@ -64,8 +64,9 @@ describe('academy skills content',()=>{
   test('u7b_lesson_day_skill_reads_the_dailyrecord_with_academy_dailyrecord_get_and_drops_edu_lesson',()=>{
     const text=skillMd.find(s=>s.dir==='academy-lesson-day')!.text;
     expect(text).toContain('### DailyRecord reads');
-    expect(text).toMatch(/A lesson's DailyRecord is read with `academy_dailyrecord_get`, the primary path/);
-    expect(text).toMatch(/\| `dailyrecord` \|[^\n]*`academy_dailyrecord_get`[^\n]*the primary read/);
+    expect(text).toMatch(/A lesson's DailyRecord is read with `edu-ops dailyrecord get[^`]*`[^\n]*the primary path \(legacy soak: `academy_dailyrecord_get`\)/);
+    expect(text).toContain('### Previous lesson (`직전 수업일`)');
+    expect(text).toMatch(/\| `dailyrecord` \|[^\n]*`academy_dailyrecord_get`[^\n]*the legacy-soak read; the primary read is `edu-ops dailyrecord get`/);
     for(const skill of skillMd){
       for(const term of ['edu lesson','owner_shared_account_path_refused','lead-edu-lesson-day-owner-root-refused']){
         expect({dir:skill.dir,term,found:skill.text.includes(term)}).toEqual({dir:skill.dir,term,found:false});

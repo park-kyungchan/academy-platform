@@ -163,6 +163,14 @@ describe('edu_ops_r2_root_delegates_lms_reads_to_uid_10000_worker', () => {
       'worker_path_inaccessible',
     );
     expect(() => prepareWorkerArgs(['exam', 'save', '--draft=/root/x.json'], '/tmp')).toThrow('worker_path_inaccessible');
+    // exam draft reads --candidates and --wrong-history files too (2026-12-10: a relative --candidates refused input_file_unreadable).
+    expect(
+      prepareWorkerArgs(['exam', 'draft', '--candidates', 'c.json', '--wrong-history=w.json'], '/var/lib/academy-read/edu-ops/files'),
+    ).toEqual([
+      'exam', 'draft', '--candidates', '/var/lib/academy-read/edu-ops/files/c.json',
+      '--wrong-history=/var/lib/academy-read/edu-ops/files/w.json',
+    ]);
+    expect(() => prepareWorkerArgs(['exam', 'draft', '--candidates', '/root/c.json'], '/tmp')).toThrow('worker_path_inaccessible');
   });
 
   test('worker runs in its release dir, gets forwarded principal overrides, and doctor gets no credentials', () => {
