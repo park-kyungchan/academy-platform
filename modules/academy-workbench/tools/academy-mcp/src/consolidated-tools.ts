@@ -78,7 +78,7 @@ export const surfaceTools:readonly SurfaceTool[]=[
   description:'Decoded official StudyQ report JSON + raw; renderPdf true or outputPath renders PDF on the PC. cism: date. diag|formative|ganga|na_score: student + testingNo (classNo default 0). smart_book: student + bookCode. new_diag: paperNo + applyCode.',
   inputSchema:schema({reportType:oneOf('cism','diag','new_diag','formative','ganga','na_score','smart_book'),...who,testingNo:str,classNo:str,bookCode:str,paperNo:str,applyCode:str,date:str,renderPdf:bool,outputPath:str},['reportType'])},
  {name:'academy_paper_print_pdf_get',title:'시험지·채점지 인쇄 PDF',
-  description:'Native print PDFs on the PC: paperNo (+printCase, default teacher_paper) for a paper; testingNo + student for score paper; attemptId, or savedClinic + testingNo + student, reprints a saved clinic paper (24h copy). pdfs[] in owner root. pc_busy: retry later.',
+  description:'Native print PDFs on the PC: paperNo (+printCase, default teacher_paper) for a paper; testingNo + student for score paper; attemptId, or savedClinic + testingNo + student, reprints a saved clinic paper (kept copy). pdfs[] in owner root. pc_busy: retry later.',
   inputSchema:schema({paperNo:str,printCase:printCases,testingNo:str,attemptId:str,savedClinic:bool,...who,outputPath:str})},
  {name:'academy_clinic_paper_review',title:'오답·클리닉지 검토',
   description:'Read-only review of a wrong-note paper (courseKey+bookNo, testingNos from academy_textbook_results_get) or a clinic paper (sourceTestingNo, clinicMode multiply|divide|custom). Answers change, reviewToken.',

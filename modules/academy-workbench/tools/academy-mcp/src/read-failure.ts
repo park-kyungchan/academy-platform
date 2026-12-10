@@ -268,7 +268,6 @@ const catalog={
   paper_print_principal_invalid:['contract_drift','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:paperLogoUrl'],
   clinic_print_list_unavailable:['partial_coverage','src/clinic-write-tools.ts:save'],
   clinic_reprint_not_found:['partial_coverage','src/clinic-reprint-cache.ts:loadClinicReprint'],
-  clinic_reprint_expired:['partial_coverage','src/clinic-reprint-cache.ts:loadClinicReprint'],
   clinic_reprint_unqualified:['policy_denial','src/clinic-reprint-cache.ts:loadClinicReprint'],
   clinic_reprint_unavailable:['endpoint_absence','src/paper-print-pdf.ts:get'],
   clinic_paper_not_retained:['partial_coverage','src/clinic-reprint-cache.ts:findClinicReprintByScope'],

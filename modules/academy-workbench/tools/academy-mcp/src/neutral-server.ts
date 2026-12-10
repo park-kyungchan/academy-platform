@@ -58,9 +58,9 @@ function withAttribution(name:string,args:Record<string,unknown>):Record<string,
 
 const outputPathSyntaxOk=(outputPath:string)=>outputPath.endsWith('.pdf')&&basename(outputPath)!=='.pdf'&&!outputPath.split(/[\\/]/).includes('..')&&!outputPath.includes('\0');
 const clinicNextStep=(paperKeys:readonly string[],attemptId?:string)=>paperKeys.length
- ?'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper'+(attemptId?`, or with attemptId ${attemptId} (read-only, valid 24h)`:'')+'; never call the save again.'
+ ?'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper'+(attemptId?`, or with attemptId ${attemptId} (read-only, kept copy)`:'')+'; never call the save again.'
  :attemptId
-  ?`The save stands. Print again with academy_paper_print_pdf_get using attemptId ${attemptId} (read-only, valid 24h, 0 LMS writes); never call the save again.`
+  ?`The save stands. Print again with academy_paper_print_pdf_get using attemptId ${attemptId} (read-only, kept copy, 0 LMS writes); never call the save again.`
   :'The save stands; this PDF part cannot be repeated (the answer names no paperKey). Never call the save again.';
 const pcNotConfigured=(locator='src/neutral-server.ts:call')=>({
  reasonCode:'pc_executor_not_configured' as const,

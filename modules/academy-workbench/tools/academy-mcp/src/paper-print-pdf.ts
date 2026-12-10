@@ -137,8 +137,8 @@ export class PaperPrintPdfService {
       if(input.source==='clinic_attempt'||input.source==='clinic_saved'){
         if(!this.reprintRoot)throw Error(input.source==='clinic_saved'?'clinic_paper_not_retained':'clinic_reprint_unavailable');
         const cached=input.source==='clinic_saved'
-          ?findClinicReprintByScope(this.reprintRoot,{testingNo:input.testingNo!,studentKey:input.studentKey!},this.now().getTime())
-          :loadClinicReprint(this.reprintRoot,input.attemptId!,this.now().getTime());
+          ?findClinicReprintByScope(this.reprintRoot,{testingNo:input.testingNo!,studentKey:input.studentKey!})
+          :loadClinicReprint(this.reprintRoot,input.attemptId!);
         list=cached.printList;
         name='print-clinic';
         keyNo=cached.keyNo;

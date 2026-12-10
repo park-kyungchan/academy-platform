@@ -173,7 +173,7 @@ export function registerEntitySurface(server:McpServer,deps:SurfaceDeps){
       }catch(error){return toEntityFailure(error,['academy_official_report_get']);}
     },{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true});
   add(server,'academy_paper_print_pdf_get','Print PDFs of a paper, score paper, or saved clinic attempt',
-    'Native PDFs made on the PC. paperNo (+printCase, default teacher_paper) prints the paper; testingNo + student prints that attempt\'s score paper; attemptId reprints a saved clinic paper (24h, read-only); savedClinic true + testingNo (the clinic\'s source attempt) + student reprints the newest saved clinic paper of that attempt from the same 24h copy (similar + answer, read-only; clinic_paper_not_retained when none is held).',
+    'Native PDFs made on the PC. paperNo (+printCase, default teacher_paper) prints the paper; testingNo + student prints that attempt\'s score paper; attemptId reprints a saved clinic paper (kept copy, read-only); savedClinic true + testingNo (the clinic\'s source attempt) + student reprints the newest saved clinic paper of that attempt from the same kept copy (similar + answer, read-only; clinic_paper_not_retained when none is held).',
     paperPrintSchema,async input=>{
       try{
         const out=input.outputPath!==undefined?{outputPath:input.outputPath}:{};
