@@ -980,7 +980,7 @@ export class AcademyReadCache {
     return this.#db
       .query(
         `SELECT student_id, ass_no, test_gubun, testing_no, paper_no, paper_title,
-                taken_date, score, correct_count, item_count, wrong_ordinals, teacher_id
+                taken_date, score, NULL AS correct_count, item_count, wrong_ordinals, teacher_id
          FROM object_assessment_result
          WHERE student_id = ? AND taken_date >= ? AND taken_date <= ?
          ORDER BY taken_date DESC, testing_no DESC`,
