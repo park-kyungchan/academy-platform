@@ -103,9 +103,25 @@ export const PS_BOOTSTRAP=
 
 const numberWord=(value:string|undefined)=>value!==undefined&&/^[0-9]{1,64}$/.test(value)?value.replace(/^0+(?=\d)/,''):'0';
 
+/**
+ * What StudyQReport.exe report_type 17 (formative) dereferences without a check, read from the exe (Ghidra, FUN_0041b220 and its
+ * page functions FUN_0041c730 ... FUN_00421880; see re/REPORT-3.md): every block1..block13 is read from its first row, and block1
+ * row 1 carries columns 1-4 (title, date, name, school logo URL that the exe downloads and draws). A missing row or logo crashes
+ * the exe (0xc0000005 in StudyQReport.exe or LIBHPDF.DLL) and it writes no result. Answers the missing parts as fixed words.
+ */
+export function formativeInputGaps(blockData:Record<string,unknown>):string[]{
+  const gaps:string[]=[];
+  for(let n=1;n<=13;n++){const rows=blockData['block'+n];if(!Array.isArray(rows)||rows.length===0||rows[0]===null||typeof rows[0]!=='object')gaps.push('block'+n);}
+  const first=Array.isArray(blockData.block1)?blockData.block1[0] as Record<string,unknown>|undefined:undefined;
+  if(first&&typeof first==='object')for(const c of ['2','3','4'])if(typeof first[c]!=='string'||first[c]==='')gaps.push('block1.'+c);
+  return gaps;
+}
+
 export function reportInfo(reportType:PcReportType,keys:ReportInfoKeys,blockData:Record<string,unknown>):{text:string;escaped:number}{
   if(!Object.hasOwn(PC_REPORT_TYPES,reportType))throw new PcExecutorError('pc_executor_failed');
   if(blockData===null||typeof blockData!=='object'||Array.isArray(blockData))throw new PcExecutorError('pc_executor_failed');
+  // Never start the exe on a formative input it crashes on (it would leave the teacher's PC to Windows Error Reporting).
+  if(reportType==='formative'&&formativeInputGaps(blockData).length)throw new PcExecutorError('formative_source_incomplete');
   // formative (FaView) answers JSON null cells (an item's unset column); StudyQReport reads every cell as a string, so a null
   // becomes the empty string the LMS page shows for it. The other types stay verbatim (they render as answered).
   const block=cp949JsonText(reportType==='formative'?JSON.stringify(blockData,(_k,v:unknown)=>v===null?'':v):JSON.stringify(blockData));
@@ -254,7 +270,7 @@ export const pcScripts={
       "if($rh){$rh.Close();$rh=$null}",
       "if($np){$pf=Join-Path $d $np;if(-not $psh -and [IO.File]::Exists($pf)){$psh=AcaHash $pf};$st1=AcaDel $pf $psh;if($st1 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};$st2=if($rNew){AcaDel $r $rm.sha256}else{'ok'};if($st2 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};$st3=AcaDel $i $ish;if($st3 -eq 'interference'){AcaOut '__ACADEMY_CLEANUP__:uncertain';exit 5};AcaOut ('__ACADEMY_CLEANUP__:'+$(if($st1 -eq 'ok' -and $st2 -eq 'ok' -and $st3 -eq 'ok'){'done'}else{'incomplete'}))}",
       "elseif($to){AcaOut '__ACADEMY_CLEANUP__:incomplete'}",
-      "else{$st3=AcaDel $i $ish;AcaOut ('__ACADEMY_CLEANUP__:'+$(if($st3 -eq 'ok'){'incomplete'}else{'uncertain'}));if($st3 -eq 'interference'){exit 5}}",
+      "else{$st3=AcaDel $i $ish;$nw=@(Get-ChildItem -LiteralPath $d -File|Where-Object{$_.Name -like '*.pdf' -and ($bp -notcontains $_.Name)});$left=($rNew -and [IO.File]::Exists($r)) -or $nw.Count -gt 0;AcaOut ('__ACADEMY_CLEANUP__:'+$(if($st3 -eq 'ok'){if($left){'incomplete'}else{'done'}}else{'uncertain'}));if($st3 -eq 'interference'){exit 5}}",
       `exit $(if($to){${EXE_TIMEOUT_EXIT}}else{0})`,
       "}finally{if($rh){try{$rh.Close()}catch{}};if($lf){try{$lf.Close()}catch{}}}",
     ].join('\n');

@@ -5,7 +5,7 @@ import {readFailureResult} from './read-failure.ts';
 import {directKeySchema} from './dailyrecord.ts';
 import {preResolvedBindingsSchema,type PreResolvedBinding} from './book-key-resolver.ts';
 import {
-  MAX_CP949_PAYLOAD_BYTES,PcExecutorError,assertNoSymlinkAncestors,encodeCp949,pcDiagnosticOf,reportInfoText,
+  MAX_CP949_PAYLOAD_BYTES,PcExecutorError,assertNoSymlinkAncestors,encodeCp949,formativeInputGaps,pcDiagnosticOf,reportInfoText,
   type PcExecutor,type PcRendered,type ReportInfoKeys,
 } from './pc-executor.ts';
 import {PUBLIC_PROJECTION_MAX_BYTES,STAGE1_ENVELOPE_MAX_BYTES,publicProjectionBytes,stage1EnvelopeBytes} from './tool-result.ts';
@@ -277,6 +277,13 @@ export class OfficialReportPdfService {
       const summary={...(student?{student}:{}),...scope};
       if(!wantsPdf){
         return {...base,...summary,status:'observed' as const,decoded:decodeReportView(viewName,raw),raw};
+      }
+      if(reportType==='formative'){
+        const gaps=formativeInputGaps(raw);
+        if(gaps.length){
+          const refused=readFailureResult(Error('formative_source_incomplete'),'official_report_unqualified_no_automatic_retry');
+          return {...base,...summary,status:'unavailable' as const,...refused,failure:{...refused.failure,checked:gaps.slice(0,12)}};
+        }
       }
       if(this.deferredPcRender){
         return this.deferRender(base,summary,{reportType,keys,blockData:raw,outputPath:input.outputPath,outputName:reportType,keyNo});

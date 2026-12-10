@@ -271,6 +271,7 @@ const catalog={
   clinic_reprint_unqualified:['policy_denial','src/clinic-reprint-cache.ts:loadClinicReprint'],
   clinic_reprint_unavailable:['endpoint_absence','src/paper-print-pdf.ts:get'],
   clinic_paper_not_retained:['partial_coverage','src/clinic-reprint-cache.ts:findClinicReprintByScope'],
+  formative_source_incomplete:['partial_coverage','src/pc-executor.ts:formativeInputGaps'],
   paper_print_mode_conflict:['input_validation','src/entity-surface-tools.ts:paperPrint'],
   paper_no_invalid:['input_validation','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:paperExamListForm'],
   paper_exam_sel_type_unqualified:['contract_drift','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:parsePaperExamList'],
@@ -381,6 +382,7 @@ function checkedFor(causeClass:CauseClass,code:string,evidenceLocator:string,sou
   return [causeClass];
 }
 function nextActionFor(causeClass:CauseClass,code:string):string{
+  if(code==='formative_source_incomplete')return 'FaView answers no data for parts StudyQReport draws for a formative report (failure.checked names them), so the PC is not used: the exe crashes on such input. Read the report without renderPdf (decoded view); a printable formative report needs the LMS report request, which this server classes as a write.';
   if(code==='clinic_paper_not_retained')return 'The LMS keeps no copy of a saved clinic paper (its print list has no paper key) and no reprint copy is held here; printing it again needs a new clinic save (academy_clinic_paper_review, then _save with printPdf and the teacher\'s approval). Never re-save without that approval.';
   if(code==='archived_book_no_unrecorded')return 'Supply bookNo alongside courseKey or verify textbook number in LMS.';
   if(code==='authentication_required'||code==='source_authentication_failed'||code.endsWith('_authentication_required')||code==='fresh_authentication_attempt_required'||code==='source_login_challenge')return 'Refresh the owner LMS session and retry the request.';

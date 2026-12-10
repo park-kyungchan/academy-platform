@@ -247,9 +247,12 @@ const runBody=()=>{
     writeLine('__ACADEMY_CLEANUP__:incomplete');
     process.exit(scenario.timeoutWordOnly?1:124);
   }
-  // R6(4): normal exit invalid/unnamed deletes owned report.info, keeps report_result.info & unnamed PDFs.
+  // R6(4)/R9: normal exit invalid/unnamed deletes owned report.info, keeps report_result.info & unnamed PDFs; 'done' when the run
+  // left neither (the exe wrote no result and no new PDF), else 'incomplete'.
   const ok=ownedUnlink(infoPath,ownedInfoMeta);
-  writeLine('__ACADEMY_CLEANUP__:'+(ok?'incomplete':'uncertain'));
+  const newPdf=fs.readdirSync(pc).some(n=>n.endsWith('.pdf')&&!listedPdfs.includes(n));
+  const left=(rNew&&fs.existsSync(resultPath))||newPdf;
+  writeLine('__ACADEMY_CLEANUP__:'+(ok?(left?'incomplete':'done'):'uncertain'));
   process.exit(scenario.runExit||0);
 };
 
@@ -482,7 +485,8 @@ describe('one call streaming, ownership, recovery and caps',()=>{
   test('unchanged_pre_run_stale_result_info_is_not_deleted_pre_run_and_rejected_as_stale',async()=>{
     const stalePayload=JSON.stringify({result:'ok',pdf_list:[{pdf_type:'report',pdf_file:'20261128000000001.pdf',pri_no:0,page_cnt:2}]});
     const f=await fixture({leaveResultUnchanged:true,made:[]},{'report_result.info':stalePayload});
-    expect(await code(render(f,'stale.pdf'))).toEqual({code:'pc_executor_failed',pcCleanup:'incomplete'});
+    // The stale file is not of this call and the run left nothing of its own: cleanup done (R9).
+    expect(await code(render(f,'stale.pdf'))).toEqual({code:'pc_executor_failed',pcCleanup:'done'});
     // Pre-run report_result.info was NOT deleted before or after the run!
     expect(await readFile(resolve(f.pc,'report_result.info'),'utf8')).toBe(stalePayload);
   });
@@ -558,7 +562,9 @@ describe('one call streaming, ownership, recovery and caps',()=>{
       ['another pdf type',{result:pdf(N,{pdf_type:'answer'}),made:[{name:N,content:HARU}]},{},'pc_output_invalid','done',[]],
       ['not a pdf',{result:pdf(N),made:[{name:N,content:'<html>'}]},{},'pc_output_invalid','done',[]],
       ['another producer',{result:pdf(N),made:[{name:N,content:'%PDF-1.4\n<< /Producer (Invented Writer) >>'}]},{},'pc_output_invalid','done',[]],
-      ['no result',{result:null,made:[]},{},'pc_executor_failed','incomplete',[]],
+      // The exe crashed (no result, no new PDF) and report.info was deleted: nothing of the call is left (R9).
+      ['no result',{result:null,made:[]},{},'pc_executor_failed','done',[]],
+      ['no result but a new unnamed pdf',{result:null,made:[{name:'20261128123456789.pdf',content:HARU}]},{},'pc_executor_failed','incomplete',['20261128123456789.pdf']],
       ['result not json',{result:'not json',made:[]},{},'pc_executor_failed','incomplete',[]],
       ['a name of another form',{result:pdf('..\\Invented.pdf'),made:[]},{},'pc_executor_failed','incomplete',[]],
       ['a short name',{result:pdf('2026112812345678.pdf'),made:[{name:'2026112812345678.pdf',content:HARU}]},{},'pc_executor_failed','incomplete',['2026112812345678.pdf']],
@@ -713,9 +719,12 @@ describe('U7b C: the report executor names the check of a pc_output_invalid',()=
   });
 
   test('report_info_formative_null_cells_become_empty_strings_and_other_types_stay_verbatim',()=>{
-    const block={block1:[{'1':'x'}],block10:[{'1':'1','4':null}],block2:[]};
-    expect(reportInfoText('formative',{testingNo:'901',studentKey:'770011'},block))
-      .toBe('{"testing_no":901,"book_code":0,"p_no":0,"pri_no":770011,"cls_no":0,"apply_code":0,"report_type":17,"block_data":{"block1":[{"1":"x"}],"block10":[{"1":"1","4":""}],"block2":[]}}');
+    // A formative input with every part StudyQReport reads (block1 columns 1-4, a row in block1..block13); block10 column 4 is null.
+    const block:Record<string,unknown>={block1:[{'1':'x','2':'2040.01.16','3':'Invented','4':'https://storage.invalid/logo.png'}],
+      ...Object.fromEntries(Array.from({length:12},(_,i)=>['block'+(i+2),[{'1':'1'}]])),block10:[{'1':'1','4':null}]};
+    const text=reportInfoText('formative',{testingNo:'901',studentKey:'770011'},block);
+    expect(text.startsWith('{"testing_no":901,"book_code":0,"p_no":0,"pri_no":770011,"cls_no":0,"apply_code":0,"report_type":17,"block_data":')).toBe(true);
+    expect(text).toContain('"block10":[{"1":"1","4":""}]');
     expect(reportInfoText('diag',{testingNo:'901',studentKey:'770011'},block)).toContain('"block10":[{"1":"1","4":null}]');
   });
 
