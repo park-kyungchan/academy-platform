@@ -77,6 +77,28 @@ runs the same steps on the host and in CI: no step depends on `CI`.
   suite fails it shall print `check: python: failed` on standard error and exit 1. (no test yet)
 - R17: If `python3` is not on `PATH` when the python part runs, `./check` shall end non-zero with
   `python_missing@check:<line>` on standard error. (no test yet)
+- R18: When a push to `refs/heads/main` runs `.github/workflows/rust.yml`, each of the jobs
+  `python`, `typescript` and `cargo` (never the aggregate job `rust`, the required check) shall
+  run, as its first step after checkout with `if: github.event_name == 'push' && github.ref == 'refs/heads/main'`
+  and the workflow's own read-only `${{ github.token }}` (no `secrets.*`), a cover check that
+  reads whether the pushed commit has a passed `rust` check run of `github-actions` (the latest
+  completed run of that name, filtering `status=completed` first so the push's own unfinished run
+  is never taken) or is a two-parent commit whose tree equals its second parent's tree and that
+  second parent has one; when covered, the step sets an output and the job's scope step writes
+  `run_<job>=false`, so the build steps skip through their existing `if:` lines unchanged byte for
+  byte and the job ends with success. A failed read, or a read that finds no passed check, falls
+  through to the job's path scope against `github.event.before`. The cover read is skipped (keeping
+  the job's path scope) on a push to `main` that changed `Cargo.lock`, `rust-toolchain.toml`, any
+  `Cargo.toml` or `.cargo/**` (the `cargo` job's path list gains `.cargo/**`), and on a `schedule`
+  every fifth day (only runs of `main` save the caches every pull request restores). (no test yet)
+- R19: When a push to `refs/heads/train/**` (a train merge candidate) runs
+  `.github/workflows/rust.yml`, the workflow shall keep the push concurrency group (no
+  `cancel-in-progress`) and each of the jobs `python`, `typescript` and `cargo` shall take its path
+  scope against the candidate's first parent (`HEAD^1`, the tip of `main` the candidate was built
+  on) instead of `github.event.before`. A pull request's jobs and the draft rule stay unchanged,
+  permissions stay `contents: read` and `checks: read` and gain nothing, the required check `rust`
+  keeps its name and creator, and the build steps (`./check`, the toolchain, the cache) do not
+  change. (no test yet)
 
 
 ## Interface
@@ -100,12 +122,12 @@ runs the same steps on the host and in CI: no step depends on `CI`.
 ## Not included
 
 - Which CI job runs `./check` and with which runner is not part of this contract; CI runs it
-  unchanged.
+  unchanged, except R18 and R19, which say when CI runs or skips the jobs for a train candidate and for a push to main.
 - The lifecycle scripts of the packages do not run: the one script of the repository's own
   packages installs a directory whose lock already has its own line.
 - Nothing under `imported/` is installed or compiled; no line is printed for a lock there.
 - The check does not fill or change the package cache, and does not decide which CI job runs which
-  mode.
+  mode, except R18 and R19, which say when CI runs or skips the jobs for a train candidate and for a push to main.
 
 ## Quarantine
 
