@@ -873,7 +873,9 @@ export async function readAssessments(
             paper_title: String(clean.testing_name ?? 'Untitled Assessment'),
             taken_date: takenDate,
             score: typeof clean.score === 'number' ? Math.round(clean.score) : null,
-            correct_count: typeof clean.o_questions === 'number' ? clean.o_questions : null,
+            // o_questions is the count of objective items (with s_questions, d_questions), not of correct answers;
+            // getStudentExamResult carries no correct count, so it stays null (textbook-results gives it per section).
+            correct_count: null,
             item_count: typeof clean.questions === 'number' ? clean.questions : null,
             wrong_ordinals: typeof clean.wrong_ordinals === 'string' ? clean.wrong_ordinals : null,
             teacher_id: targetTeacher,
@@ -906,7 +908,7 @@ export async function readAssessments(
             paper_title: prev?.paper_title ?? String(clean.testing_name ?? clean.ass_name ?? 'Assessment'),
             taken_date: day ?? prev?.taken_date ?? endDate,
             score: prev?.score ?? (typeof clean.score === 'number' ? Math.round(clean.score) : null),
-            correct_count: prev?.correct_count ?? (typeof clean.o_questions === 'number' ? clean.o_questions : null),
+            correct_count: prev?.correct_count ?? null,
             item_count: prev?.item_count ?? (typeof clean.questions === 'number' ? clean.questions : null),
             wrong_ordinals:
               prev?.wrong_ordinals ?? (typeof clean.wrong_ordinals === 'string' ? clean.wrong_ordinals : null),

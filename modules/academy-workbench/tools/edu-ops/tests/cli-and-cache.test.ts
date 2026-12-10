@@ -875,6 +875,10 @@ describe('edu-ops Wave 1 CLI & 3-Tier academy_read@3 Cache', () => {
     );
     expect(r1.exitCode).toBe(EXIT_OK);
     expect(seenWindows).toEqual([{ start: '2026-10-01', end: '2026-10-15' }]);
+    // o_questions (objective item count) is never reported as the correct count.
+    for (const row of JSON.parse(r1.stdout).data.results as Array<{ correct_count: number | null }>) {
+      expect(row.correct_count).toBeNull();
+    }
 
     // Call 2: within watermark (endDate <= 2026-10-15) -> 0 LMS calls, <10ms!
     const r2 = await runCli(

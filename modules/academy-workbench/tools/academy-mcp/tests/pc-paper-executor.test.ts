@@ -535,7 +535,7 @@ describe('the paper executor on the PC',()=>{
     const dropSent=await fixture({dropAfterSent:true,dropAfterSentCode:255,dropAfterSentStderr:'ssh: connect to host pc.invalid port 22: Connection refused\n'});
     expect(await code(print(dropSent))).toEqual({code:'pc_unreachable',pcCleanup:'uncertain'});
     const hung=await fixture({hangAfterBefore:true},{},{stepTimeoutMs:100,exeWaitMs:50,deadlineMs:400,recoveryGraceMs:5000});
-    expect(await code(print(hung))).toMatchObject({code:'pc_unreachable',pcCleanup:'uncertain'});
+    expect(await code(print(hung))).toMatchObject({code:'pc_executor_timeout',pcCleanup:'uncertain'});
     expect(existsSync(resolve(hung.out,'p.pdf'))).toBe(false);
   });
 
