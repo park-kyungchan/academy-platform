@@ -1120,34 +1120,51 @@ const TESTPAGE_ALWAYS_READ = ['getWrongAnswerNoteResult', 'getTestExamList'] as 
 const TESTPAGE_CONDITION_OPERATIONS = ['getStudyResultSingleTestingSingleUser', 'getStudyResultSingleTestingMultiUser', 'getStudyResultMultiTestingMultiUser'] as const;
 const TESTPAGE_CREATE_FLAGS = ['incorrect', 'similar', 'advance', 'report'] as const;
 
+/** The keys of the vendor's report request (the [분] button, UserByMain externOnOneReportButtonClick), the one form probed on 2026-12-10. */
+export const VENDOR_REPORT_CONDITION_KEYS = ['testing_no', 'pri_no', 'student_name', 'score', 'incorrect', 'similar', 'advance', 'report'] as const;
+const exactCreate = (member: unknown, value: 0 | 1): boolean =>
+  member !== null && typeof member === 'object' && !Array.isArray(member) &&
+  Object.keys(member).length === 1 && (member as Record<string, unknown>).create === value;
+/**
+ * True only for the vendor's report request exactly as probed (TASK-4b, one teacher-approved call; specs/academy-mcp/gated-writes.md
+ * "Request classes"): operation `getStudyResultSingleTestingSingleUser`, a condition with exactly the keys of
+ * VENDOR_REPORT_CONDITION_KEYS, `score`, `incorrect`, `similar` and `advance` each exactly `{create:0}` and `report` exactly `{create:1}`.
+ */
+export function isVendorReportRequest(operation: string, condition: unknown): boolean {
+  if (operation !== 'getStudyResultSingleTestingSingleUser') return false;
+  if (condition === null || typeof condition !== 'object' || Array.isArray(condition)) return false;
+  const c = condition as Record<string, unknown>;
+  const keys = Object.keys(c);
+  if (keys.length !== VENDOR_REPORT_CONDITION_KEYS.length || !VENDOR_REPORT_CONDITION_KEYS.every(k => Object.hasOwn(c, k))) return false;
+  return ['score', 'incorrect', 'similar', 'advance'].every(k => exactCreate(c[k], 0)) && exactCreate(c.report, 1);
+}
+
 /**
  * The class of one POST of `TestpageSelectExServlet` (specs/academy-mcp/gated-writes.md "Request classes").
  * The score view and the paper-creation request share an operation name and differ in the `create` flags of
- * the `condition` form member: the request is `read` only when `condition` parses to a JSON object and none
- * of `incorrect.create`, `similar.create`, `advance.create` equals 1; any such flag equal to 1, or an absent
- * or malformed `condition`, is `write`. `report.create` 1 is `read` only when `report` is exactly `{create: 1}` and no other
- * flag creates (the vendor's [분] report request, measured 2026-12-10 with one teacher-approved call: no LMS read changed and the
- * answer names only the report type and keys of the attempt; specs/academy-mcp/gated-writes.md "Request classes"). `getWrongAnswerNoteResult` and `getTestExamList` are always `read`;
- * an operation this function does not name is `write`. `body` is the form body as a string or a
- * URLSearchParams.
+ * the `condition` form member: the request is `read` only when the form holds exactly one `condition`, it parses to a JSON
+ * object and none of `incorrect.create`, `similar.create`, `advance.create`, `report.create` equals 1; any such flag equal to 1, an
+ * absent, repeated or malformed `condition`, is `write`. The one exception is the vendor's report request exactly as probed
+ * (isVendorReportRequest), which is `read`. `getWrongAnswerNoteResult` and `getTestExamList` are always `read`;
+ * an operation this function does not name is `write`. `body` is the form body as a string or a URLSearchParams.
  */
 export function testpageSelectExRequestEffect(operation: string, body?: unknown): 'read' | 'write' {
   if ((TESTPAGE_ALWAYS_READ as readonly string[]).includes(operation)) return 'read';
   if (!(TESTPAGE_CONDITION_OPERATIONS as readonly string[]).includes(operation)) return 'write';
   const form = typeof body === 'string' ? new URLSearchParams(body) : body instanceof URLSearchParams ? body : null;
-  const raw = form?.get('condition');
-  if (typeof raw !== 'string') return 'write';
+  const all = form?.getAll('condition') ?? [];
+  if (all.length !== 1) return 'write';
+  const raw = all[0]!;
   let condition: unknown;
   try { condition = JSON.parse(raw); } catch { return 'write'; }
   if (condition === null || typeof condition !== 'object' || Array.isArray(condition)) return 'write';
+  if (isVendorReportRequest(operation, condition)) return 'read';
   for (const flag of TESTPAGE_CREATE_FLAGS) {
     const member = (condition as Record<string, unknown>)[flag];
     if (member !== undefined && (member === null || typeof member !== 'object' || Array.isArray(member))) return 'write';
     const create = (member as Record<string, unknown> | undefined)?.create;
     if (create !== undefined && create !== 0 && create !== 1) return 'write';
-    if (create === 1) {
-      if (flag !== 'report' || Object.keys(member as Record<string, unknown>).length !== 1) return 'write';
-    }
+    if (create === 1) return 'write';
   }
   return 'read';
 }

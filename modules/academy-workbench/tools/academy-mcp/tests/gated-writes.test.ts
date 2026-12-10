@@ -80,6 +80,8 @@ describe('gated writes: pinned wire values and request classes',()=>{
     const form=(process:string,condition?:unknown)=>{const f=new URLSearchParams({p_process:process});if(condition!==undefined)f.set('condition',typeof condition==='string'?condition:JSON.stringify(condition));return f.toString();};
     const flags=(over:Record<string,unknown>={})=>({testing_no:88001,pri_no:77001,student_name:'',score:{create:1},incorrect:{create:0},similar:{create:0},advance:{create:0},report:{create:0},...over});
     const single='getStudyResultSingleTestingSingleUser',multi='getStudyResultMultiTestingMultiUser';
+    // The vendor's report request as probed on 2026-12-10 (the [분] button): the only report.create 1 form that is read.
+    const vendor=(over:Record<string,unknown>={})=>({testing_no:88001,pri_no:77001,student_name:'Invented Learner',score:{create:0},incorrect:{create:0},similar:{create:0},advance:{create:0},report:{create:1},...over});
     const table:[string,string,'read'|'write'][]=[
       ['getWrongAnswerNoteResult',form('getWrongAnswerNoteResult'),'read'],['getTestExamList',form('getTestExamList'),'read'],
       // the existing read callers: a score view with score.create 1 and the other flags 0
@@ -88,9 +90,16 @@ describe('gated writes: pinned wire values and request classes',()=>{
       [single,form(single,flags({advance:{create:1}})),'write'],[multi,form(multi,flags({incorrect:{create:1}})),'write'],
       // the vendor's report request (report.create 1 alone, measured 2026-12-10 with one approved call: no LMS read changed) is read;
       // report.create 1 with any other create flag, or with another member, stays write
-      [single,form(single,flags({score:{create:0},report:{create:1}})),'read'],[multi,form(multi,flags({report:{create:1}})),'read'],
-      [single,form(single,flags({report:{create:1},incorrect:{create:1}})),'write'],[single,form(single,flags({report:{create:1},similar:{create:1,mode:'divide',exam_cnt:2}})),'write'],
-      [single,form(single,flags({report:{create:1},advance:{create:1}})),'write'],[single,form(single,flags({report:{create:1,mode:'x'}})),'write'],
+      [single,form(single,vendor()),'read'],
+      // every bypass of the vendor form is write (review 271 R1 finding 1)
+      [multi,form(multi,vendor()),'write'],['getStudyResultSingleTestingMultiUser',form('getStudyResultSingleTestingMultiUser',vendor()),'write'],
+      [single,form(single,vendor({score:{create:1}})),'write'],[single,form(single,vendor({incorrect:{create:1}})),'write'],
+      [single,form(single,vendor({similar:{create:1,mode:'divide',exam_cnt:2}})),'write'],[single,form(single,vendor({advance:{create:1}})),'write'],
+      [single,form(single,vendor({report:{create:1,mode:'x'}})),'write'],[single,form(single,vendor({incorrect:{create:0,mode:'divide'}})),'write'],
+      [single,form(single,vendor({extra:1})),'write'],[single,form(single,vendor({report:{create:'1'}})),'write'],
+      ...(['score','incorrect','similar','advance','student_name','testing_no','pri_no'] as const).map(k=>{const c:Record<string,unknown>=vendor();delete c[k];return [single,form(single,c),'write'] as [string,string,'read'|'write'];}),
+      [single,new URLSearchParams([['p_process',single],['condition',JSON.stringify(vendor())],['condition',JSON.stringify(vendor({similar:{create:1}}))]]).toString(),'write'],
+      [single,new URLSearchParams([['p_process',single],['condition',JSON.stringify(flags())],['condition',JSON.stringify(flags())]]).toString(),'write'],
       [single,form(single,flags({report:null})),'write'],[single,form(single,flags({report:{create:'1'}})),'write'],
       // a body-less or malformed condition is write
       [single,form(single),'write'],[multi,form(multi),'write'],['getStudyResultSingleTestingMultiUser',form('getStudyResultSingleTestingMultiUser'),'write'],
