@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unwrapEduOpsReportEnvelope } from '../../edu-ops-pdf/src/cli.ts';
-import { bookReportPdfInput, readBookReportWithClient, writeBookReportPdfInput } from '../src/readers.ts';
+import { bookReportPdfInput, readBookReportWithClient, readPrintedReportWithClient, writeBookReportPdfInput } from '../src/readers.ts';
 import { EduOpsError } from '../src/types.ts';
 import { verifyCourseBookReport } from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport.ts';
 
@@ -105,5 +105,37 @@ describe('report book output feeds edu-ops pdf report --report-type course_book'
     expect(() => unwrapEduOpsReportEnvelope({ ok: true, command: 'report book', data: {} })).toThrow('invalid_arguments');
     const other = { reportType: 'diag', keys: { testingNo: '1' }, blockData: {} };
     expect(unwrapEduOpsReportEnvelope(other)).toBe(other);
+  });
+});
+
+describe('edu-ops report formative: the attempt as the LMS prints it (TASK-4b)', () => {
+  function printedClient(reportType: 16 | 17) {
+    const calls: string[] = [];
+    return {
+      calls,
+      client: {
+        async callDirectServlet(req: { name: string }) {
+          if (req.name !== 'getStudentList') throw Error('unexpected');
+          return { result: 'OK', student_list: [{ user_key: '77001', user_name: 'Student One' }] };
+        },
+        async readReportItem(testingNo: string, studentKey: string, studentName: string) {
+          calls.push('item:' + testingNo + ':' + studentKey + ':' + studentName);
+          return { reportType, classNo: '0' };
+        },
+        async readReportView(view: string) {
+          calls.push('view:' + view);
+          return { block1: [{ '1': 'Synthetic unit summary' }] };
+        },
+      } as never,
+    };
+  }
+  test('the report type of the report request picks the view; the roster name is the request name', async () => {
+    const f = printedClient(16);
+    const out = await readPrintedReportWithClient(f.client, principal, { studentKey: '77001', testingNo: '5001', classNo: '0' });
+    expect(out).toMatchObject({ item: { reportType: 16 }, reportType: 'ganga', raw: { block1: [{ '1': 'Synthetic unit summary' }] } });
+    expect(f.calls).toEqual(['item:5001:77001:Student One', 'view:GaReportView']);
+    const g = printedClient(17);
+    expect((await readPrintedReportWithClient(g.client, principal, { studentKey: '77001', testingNo: '5001', classNo: '0' })).reportType).toBe('formative');
+    expect(g.calls.at(-1)).toBe('view:FaView');
   });
 });

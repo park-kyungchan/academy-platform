@@ -86,7 +86,11 @@ describe('gated writes: pinned wire values and request classes',()=>{
       [single,form(single,flags()),'read'],['getStudyResultSingleTestingMultiUser',form('getStudyResultSingleTestingMultiUser',flags()),'read'],[multi,form(multi,flags()),'read'],
       [single,form(single,flags({incorrect:{create:1}})),'write'],[single,form(single,flags({similar:{create:1,mode:'divide',exam_cnt:2}})),'write'],
       [single,form(single,flags({advance:{create:1}})),'write'],[multi,form(multi,flags({incorrect:{create:1}})),'write'],
-      [single,form(single,flags({report:{create:1}})),'write'],[multi,form(multi,flags({report:{create:1}})),'write'],
+      // the vendor's report request (report.create 1 alone, measured 2026-12-10 with one approved call: no LMS read changed) is read;
+      // report.create 1 with any other create flag, or with another member, stays write
+      [single,form(single,flags({score:{create:0},report:{create:1}})),'read'],[multi,form(multi,flags({report:{create:1}})),'read'],
+      [single,form(single,flags({report:{create:1},incorrect:{create:1}})),'write'],[single,form(single,flags({report:{create:1},similar:{create:1,mode:'divide',exam_cnt:2}})),'write'],
+      [single,form(single,flags({report:{create:1},advance:{create:1}})),'write'],[single,form(single,flags({report:{create:1,mode:'x'}})),'write'],
       [single,form(single,flags({report:null})),'write'],[single,form(single,flags({report:{create:'1'}})),'write'],
       // a body-less or malformed condition is write
       [single,form(single),'write'],[multi,form(multi),'write'],['getStudyResultSingleTestingMultiUser',form('getStudyResultSingleTestingMultiUser'),'write'],

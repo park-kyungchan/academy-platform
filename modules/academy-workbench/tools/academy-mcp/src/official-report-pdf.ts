@@ -6,13 +6,14 @@ import {directKeySchema} from './dailyrecord.ts';
 import {preResolvedBindingsSchema,type PreResolvedBinding} from './book-key-resolver.ts';
 import {
   MAX_CP949_PAYLOAD_BYTES,PcExecutorError,assertNoSymlinkAncestors,encodeCp949,formativeInputGaps,pcDiagnosticOf,reportInfoText,
-  type PcExecutor,type PcRendered,type ReportInfoKeys,
+  type PcExecutor,type PcRendered,type PcReportType,type ReportInfoKeys,
 } from './pc-executor.ts';
 import {PUBLIC_PROJECTION_MAX_BYTES,STAGE1_ENVELOPE_MAX_BYTES,publicProjectionBytes,stage1EnvelopeBytes} from './tool-result.ts';
 import {academyDateInputSchema,resolveAcademyDate,resolvedDateOf,withResolvedDate,type BookSelection} from './read-input.ts';
 import {courseBookSummary,decodeCourseBookReport,type CourseBookReport} from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport';
 import type {CismBlockRead} from '../../../../../apps/academy/dc-gang-a/src/lms/cismWeeklyProtocol';
 import {decodeReportView,SMART_BOOK_CODE} from '../../../../../apps/academy/dc-gang-a/src/lms/reportViewClient';
+import {VENDOR_REPORT_TYPES} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
 import {stripSensitive} from './entity-read-tools.ts';
 
 export const officialReportTypes=['course_book','cism','diag','new_diag','formative','ganga','na_score','smart_book'] as const;
@@ -52,6 +53,7 @@ export type OfficialReportPdfGet=z.output<typeof officialReportPdfGetSchema>;
 export interface CourseBookReportBackend {
   readCismBlockData?(date:string):Promise<CismBlockRead>;
   readStudentReportView?(input:{view:'DiagReportView'|'FaView'|'GaReportView'|'NaScoreResultView';displayName?:string;studentKey?:string;testingNo:string;classNo:string;limitDate?:string}):Promise<{student:{studentId:string;displayName:string|null};raw:Record<string,unknown>}>;
+  readReportItem?(input:{displayName?:string;studentKey?:string;testingNo:string}):Promise<{reportType:16|17|18|20;classNo:string}>;
   readSmartBookReportView?(input:{displayName?:string;studentKey?:string;bookCode:string}):Promise<{student:{studentId:string;displayName:string|null};raw:Record<string,unknown>}>;
   readNewStudentReportView?(input:{paperNo:string;applyCode:string;collegeKey?:string}):Promise<{raw:Record<string,unknown>}>;
   readCourseBookReportByName(input:{displayName?:string;bookLabel?:string;courseKey?:string;bookNo?:string;studentKey?:string;preResolvedBindings?:readonly PreResolvedBinding[]}):Promise<
@@ -278,19 +280,35 @@ export class OfficialReportPdfService {
       if(!wantsPdf){
         return {...base,...summary,status:'observed' as const,decoded:decodeReportView(viewName,raw),raw};
       }
-      if(reportType==='formative'){
+      // formative: the LMS prints an attempt as the report type its own report request names (the [분] button; measured 2026-12-10, a
+      // unit-summary attempt answered report_type 16, GaReportView, while FaView lacked the parts report_type 17 draws). The PDF is
+      // that type with that view's data; formative_source_incomplete stays for an attempt the LMS prints as 17 with an incomplete FaView.
+      let renderType:PcReportType=reportType,vendorReportType:number|undefined;
+      const readItem=reportType==='formative'?this.backend.readReportItem?.bind(this.backend):undefined;
+      if(readItem){
+        const item=await readItem({studentKey:keys.studentKey!,...(student?.displayName?{displayName:student.displayName}:{}),testingNo:params.testingNo!});
+        vendorReportType=item.reportType;renderType=VENDOR_REPORT_TYPES[item.reportType];
+        if(renderType!=='formative'){
+          const answer=await this.backend.readStudentReportView!({view:testingViews[renderType as TestingReportType],studentKey:keys.studentKey!,
+            testingNo:params.testingNo!,classNo:params.classNo!,...(params.limitDate!==undefined?{limitDate:params.limitDate}:{})});
+          if(answer.student.studentId!==keys.studentKey)throw Error('official_report_scope_conflict');
+          raw=answer.raw;
+        }
+      }
+      const printedAs=vendorReportType!==undefined?{printedAs:renderType,vendorReportType}:{};
+      if(renderType==='formative'){
         const gaps=formativeInputGaps(raw);
         if(gaps.length){
           const refused=readFailureResult(Error('formative_source_incomplete'),'official_report_unqualified_no_automatic_retry');
-          return {...base,...summary,status:'unavailable' as const,...refused,failure:{...refused.failure,checked:gaps.slice(0,12)}};
+          return {...base,...summary,...printedAs,status:'unavailable' as const,...refused,failure:{...refused.failure,checked:gaps.slice(0,12)}};
         }
       }
       if(this.deferredPcRender){
-        return this.deferRender(base,summary,{reportType,keys,blockData:raw,outputPath:input.outputPath,outputName:reportType,keyNo});
+        return this.deferRender(base,{...summary,...printedAs},{reportType:renderType,keys,blockData:raw,outputPath:input.outputPath,outputName:renderType,keyNo});
       }
-      const path=await officialReportPath(root!,input.outputPath,reportType,keyNo,this.now());
-      try{return {...base,...summary,...renderedOf(await this.executor!.render({reportType,keys,blockData:raw,outputPath:path}))};}
-      catch(error){return {...base,...summary,status:'unavailable' as const,...failureOf(error)};}
+      const path=await officialReportPath(root!,input.outputPath,renderType,keyNo,this.now());
+      try{return {...base,...summary,...printedAs,...renderedOf(await this.executor!.render({reportType:renderType,keys,blockData:raw,outputPath:path}))};}
+      catch(error){return {...base,...summary,...printedAs,status:'unavailable' as const,...failureOf(error)};}
     }catch(error){return {...base,status:'unavailable' as const,...failureOf(error)};}
   }
 

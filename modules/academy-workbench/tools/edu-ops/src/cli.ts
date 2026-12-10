@@ -49,6 +49,7 @@ import {
   readAssessments,
   readAttendance,
   readBookReport,
+  readPrintedReport,
   readBrief,
   readCatalog,
   readCism,
@@ -579,7 +580,14 @@ Explicitly stop Tier 2 GCP Seoul Windows VM.`,
 
 Subcommands:
   book <studentKey> --course-key <k> --book-no <n> [--student-name <name>] [--out <file>]
+  formative <studentKey> --testing-no <n> [--class-no 0] [--student-name <name>] [--out <file>]
   official --view <viewName> [--param key=value ...]`,
+  'report formative': `Usage: edu-ops report formative <studentKey> --testing-no <n> [--class-no 0] [--student-name <name>] [--out <file>]
+
+The report of one attempt as the LMS prints it (0 writes): the report type the LMS report request names (16 ganga, 17 formative,
+18 na_score, 20 diag) and the ReportViewServlet view of that type.
+  --out <file>           Also write the PDF input (reportType, keys, blockData; new file, mode 0600) for
+                         "edu-ops pdf report --input <file> --output <pdf>".`,
   'report book': `Usage: edu-ops report book <studentKey> --course-key <k> --book-no <n> [--student-name <name>] [--out <file>]
 
 Direct JSON course book report (block1..12; 0 writes). The report is verified against the student's
@@ -1647,6 +1655,22 @@ export async function runCli(
           });
           return finish('report book', res.data, res.cache);
         }
+        if (sub === 'formative') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['testing-no', 'class-no', 'student-name', 'out']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 1, 'report formative');
+          const res = await readPrintedReport(buildRuntime(parsed.flags), {
+            studentKey: parsed.positionals[0] ?? '',
+            studentName: strFlag(parsed.flags, 'student-name'),
+            testingNo: strFlag(parsed.flags, 'testing-no') ?? '',
+            classNo: strFlag(parsed.flags, 'class-no'),
+            outPath: strFlag(parsed.flags, 'out'),
+          });
+          return finish('report formative', res.data, res.cache);
+        }
         if (sub === 'official') {
           const parsed = parseFlagsStrict(rest.slice(1), {
             booleans: new Set(),
@@ -1668,7 +1692,7 @@ export async function runCli(
           });
           return finish('report official', res.data, res.cache);
         }
-        refuse('invalid_input', 'unknown_subcommand', ['report'], 'Use "edu-ops report book" or "edu-ops report official".');
+        refuse('invalid_input', 'unknown_subcommand', ['report'], 'Use "edu-ops report book", "edu-ops report formative" or "edu-ops report official".');
       }
 
       // ---- item-bank categories|types|totals|list|lectures|usage ----

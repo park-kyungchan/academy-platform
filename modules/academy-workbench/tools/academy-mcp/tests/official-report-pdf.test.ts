@@ -8,6 +8,8 @@ import {PcExecutorError,cp949JsonText,formativeInputGaps,reportInfoText,type PcE
 import {verifyCourseBookReport} from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport.ts';
 import {CISM_NARRATIVES,CISM_WIRE_SHA256,cismWeek,type CismBlockRead} from '../../../../../apps/academy/dc-gang-a/src/lms/cismWeeklyProtocol.ts';
 import {reportViewForm} from '../../../../../apps/academy/dc-gang-a/src/lms/reportViewClient.ts';
+import {parseReportItem,reportItemForm} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead.ts';
+import {testpageSelectExRequestEffect} from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry.ts';
 import {writeForbiddenTransport} from './network-deny.ts';
 
 // academy_official_report_get (src/official-report-pdf.ts, specs/academy-mcp/pc-executor.md) with an injected backend
@@ -316,6 +318,47 @@ describe('academy_official_report_get formative input check (StudyQReport report
   });
 });
 
+describe('academy_official_report_get formative prints as the LMS report request names it (TASK-4b)',()=>{
+  const gaRaw=()=>({block1:[{'1':'Invented unit summary','2':'2040.01.16','3':STUDENT}],block2:[{'1':'1','2':'2','3':'3','4':'4'}],block12:[{'1':'1','2':'O'}]});
+  function itemFixture(name:string,reportType:16|17|18|20,fa:()=>Record<string,unknown>){
+    const calls={views:[] as string[],items:[] as unknown[]};
+    const backend:CourseBookReportBackend={async readCourseBookReportByName(){throw Error('not_called');},
+      async readStudentReportView(input){calls.views.push(input.view);return {student:{studentId:KEY,displayName:STUDENT},raw:input.view==='GaReportView'?gaRaw():fa()};},
+      async readReportItem(input){calls.items.push(input);return {reportType,classNo:'0'};}};
+    const pc=fakeExecutor();
+    return {calls,pc,service:new OfficialReportPdfService(backend,pc.executor,resolve(base,name,'official-reports'),now)};
+  }
+  test('formative_render_uses_the_report_type_and_view_of_the_lms_report_request',async()=>{
+    const f=itemFixture('item-16',16,()=>({block1:[{'1':'Invented'}],block2:[]}));
+    const answer=await f.service.get({reportType:'formative',studentKey:KEY,params:{testingNo:TESTING,classNo:'0'},renderPdf:true}) as any;
+    expect(answer).toMatchObject({status:'rendered',reportType:'formative',printedAs:'ganga',vendorReportType:16,academyWrites:0});
+    expect(f.calls.items).toEqual([{studentKey:KEY,displayName:STUDENT,testingNo:TESTING}]);
+    expect(f.calls.views).toEqual(['FaView','GaReportView']);
+    expect(f.pc.calls).toEqual([expect.objectContaining({reportType:'ganga',keys:{testingNo:TESTING,studentKey:KEY,classNo:'0'},blockData:gaRaw()})]);
+    // Printed as 17 with an incomplete FaView: still formative_source_incomplete, no PC run.
+    const g=itemFixture('item-17',17,()=>({block1:[{'1':'Invented'}],block2:[]}));
+    expect(await g.service.get({reportType:'formative',studentKey:KEY,params:{testingNo:TESTING,classNo:'0'},renderPdf:true}))
+      .toMatchObject({status:'unavailable',reasonCode:'formative_source_incomplete',printedAs:'formative',vendorReportType:17});
+    expect(g.pc.calls).toEqual([]);
+    // Without renderPdf no report request is read.
+    const h=itemFixture('item-view',16,()=>({block1:[{'1':'Invented'}]}));
+    expect(await h.service.get({reportType:'formative',studentKey:KEY,params:{testingNo:TESTING,classNo:'0'}})).toMatchObject({status:'observed'});
+    expect(h.calls.items).toEqual([]);
+  });
+  test('report_item_form_and_answer_are_checked',()=>{
+    const f=reportItemForm(TESTING,KEY,STUDENT);
+    expect(JSON.parse(f.condition)).toEqual({testing_no:Number(TESTING),pri_no:Number(KEY),student_name:STUDENT,score:{create:0},incorrect:{create:0},similar:{create:0},advance:{create:0},report:{create:1}});
+    expect(testpageSelectExRequestEffect(f.p_process,new URLSearchParams(f))).toBe('read');
+    const ok=JSON.stringify({result:'OK',print_list:[{cls_no:0,report_type:16,testing_no:TESTING,paper_type:'report',pri_no:KEY}]});
+    expect(parseReportItem(ok,TESTING,KEY)).toEqual({reportType:16,classNo:'0'});
+    for(const bad of [{result:'OK',print_list:[]},{result:'NO',print_list:[]},{result:'OK',print_list:[{cls_no:0,report_type:16,testing_no:TESTING,paper_type:'report',pri_no:'770099'}]},
+      {result:'OK',print_list:[{cls_no:0,report_type:16,testing_no:'1',paper_type:'report',pri_no:KEY}]},{result:'OK',print_list:[{cls_no:0,report_type:16,testing_no:TESTING,paper_type:'test',pri_no:KEY}]}])
+      expect(()=>parseReportItem(JSON.stringify(bad),TESTING,KEY)).toThrow('report_item_unverified');
+    expect(()=>parseReportItem(JSON.stringify({result:'OK',print_list:[{cls_no:0,report_type:22,testing_no:TESTING,paper_type:'report',pri_no:KEY}]}),TESTING,KEY)).toThrow('report_item_type_unqualified');
+    expect(()=>reportItemForm(TESTING,KEY,' padded')).toThrow('report_item_student_name_invalid');
+  });
+});
+
 describe('academy_official_report_get report views',()=>{
   test('official_report_report_views_pass_the_raw_answer_with_their_keys',async()=>{
     for(const [type,view] of [['diag','DiagReportView'],['formative','FaView'],['ganga','GaReportView'],['na_score','NaScoreResultView']] as const){
@@ -387,7 +430,9 @@ describe('academy_official_report_get report views',()=>{
     let calls=0;const bodies:string[]=[];
     const guard=writeForbiddenTransport((url,init)=>{calls++;
       if(calls===1)return new Response(login);if(calls<=3)return new Response(principal);
-      bodies.push(String(init?.body));return page!==undefined?new Response(page):envelope(raw);});
+      bodies.push(String(init?.body));
+      if(String(init?.body).startsWith('p_process=getStudyResultSingleTestingSingleUser'))return new Response(JSON.stringify({result:'OK',print_list:[{cls_no:0,report_type:17,testing_no:TESTING,paper_type:'report',pri_no:KEY}]}));
+      return page!==undefined?new Response(page):envelope(raw);});
     const admission={teacherId:'90001',teacherLabel:'Fictional Teacher',date:'2040-01-04',students:[{studentId:KEY,displayName:STUDENT}],sourceBundleSha256:'b'.repeat(64)};
     const client=new AcademyHttpClient({teacherLabel:'Fictional Teacher',teacherKey:'90001',collegeKey:'88001'},guard.transport as never);
     const backend=new NativeDailyRecordBackend(client as never,admission,()=>({username:'fictional',password:'fictional'}));
@@ -408,7 +453,14 @@ describe('academy_official_report_get report views',()=>{
     const fa=await run('i1-fa',{reportType:'formative',displayName:STUDENT,studentKey:KEY,params:{testingNo:TESTING,classNo:CLASS,limitDate:'2040-01-31'}},viewRaw());
     expect(fa.answer).toMatchObject({status:'rendered'});
     expect(fa.guard.forbidden()).toEqual([]);
-    expect(fa.bodies).toEqual(['p_process=FaView&p_testing_no='+TESTING+'&p_pri_no='+KEY+'&p_cls_no='+CLASS+'&p_limit_date=2040-01-31']);
+    expect(fa.bodies[0]).toBe('p_process=FaView&p_testing_no='+TESTING+'&p_pri_no='+KEY+'&p_cls_no='+CLASS+'&p_limit_date=2040-01-31');
+    // Then the LMS report request of the attempt (report.create 1 alone, classed read by the deny table), which names 17 here.
+    expect(fa.bodies.length).toBe(2);
+    const itemForm=new URLSearchParams(fa.bodies[1]);
+    expect(itemForm.get('p_process')).toBe('getStudyResultSingleTestingSingleUser');
+    expect(JSON.parse(itemForm.get('condition')!)).toMatchObject({student_name:STUDENT,score:{create:0},incorrect:{create:0},similar:{create:0},advance:{create:0},report:{create:1}});
+    expect(fa.answer).toMatchObject({printedAs:'formative',vendorReportType:17});
+    expect(fa.guard.requests.every(r=>r.role==='read'||r.role==='login')).toBe(true);
     const nd=await run('i1-nd',{reportType:'new_diag',params:{paperNo:PAPER,applyCode:'APP-7'}},viewRaw(APPLICANT));
     expect(nd.answer).toMatchObject({status:'rendered'});
     expect(nd.guard.forbidden()).toEqual([]);

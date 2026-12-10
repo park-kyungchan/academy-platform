@@ -74,7 +74,14 @@ score and clinic operations, by its `condition` form member
 `getStudyResultMultiTestingMultiUser` are read only when `condition` is present, parses to a JSON
 object and none of `incorrect.create`, `similar.create`, `advance.create` equals 1 (the score
 views send `score:{create:1}` and the other flags 0), and write when any of them equals 1 or when
-`condition` is absent or malformed. The two pages `GET …TextBookManageServlet?reqCmd=getTextBookMain`
+`condition` is absent or malformed. `report.create` 1 is read when `report` is exactly `{create:1}` and no other flag creates:
+that is the vendor's report request of one attempt (the [분] button of the UserByMain page, `externOnOneReportButtonClick`),
+measured on 2026-12-10 with one teacher-approved call (act-rq-c362d495): the score view, FaView, the UserByMain rows and
+`appTestingAnswerInfo` of the attempt were the same before and after, and the answer held one item of keys only
+(`paper_type` `report`, `report_type`, `testing_no`, `pri_no`, `cls_no`); the "printed" mark of the page is the browser's
+IndexedDB. `report.create` 1 together with another create flag, or a `report` member with other members, is write
+(tests: gated_writes_testpage_select_ex_is_classed_by_condition, report_item_form_and_answer_are_checked).
+The two pages `GET …TextBookManageServlet?reqCmd=getTextBookMain`
 and `GET …tutor.fa.TestPageListGrpServlet?p_process=Main` are read.
 
 The routes of the exam pair are classed by two standalone lists in `lmsRouteRegistry.ts` (`EXAM_READ_ROUTES` and `EXAM_WRITE_ROUTES`, mirrored for the fixtures in

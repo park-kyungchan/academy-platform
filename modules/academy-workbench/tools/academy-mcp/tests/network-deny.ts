@@ -128,7 +128,7 @@ function mobileRedirectRequestRole(method:string|undefined,parsed:URL,body?:unkn
 /** TestpageSelectExServlet (specs/academy-mcp/gated-writes.md "Request classes"; lmsRouteRegistry.ts testpageSelectExRequestEffect):
  * `getWrongAnswerNoteResult` and `getTestExamList` are read; the three score and clinic operations are read only when the
  * `condition` member parses and none of `incorrect.create`, `similar.create`, `advance.create` equals 1, else write (an absent
- * or malformed `condition` is write). Any other operation is write. Never by HTTP method. */
+ * or malformed `condition` is write); `report.create` 1 is read only as exactly `report: {create: 1}` (the vendor's report request). Any other operation is write. Never by HTTP method. */
 const testpagePath=servlet+'common.TestpageSelectExServlet';
 const testpageConditionOperations=new Set(['getStudyResultSingleTestingSingleUser','getStudyResultSingleTestingMultiUser','getStudyResultMultiTestingMultiUser']);
 export function testpageRequestRole(operation:string,body?:unknown):LmsRequestRole{
@@ -142,7 +142,7 @@ export function testpageRequestRole(operation:string,body?:unknown):LmsRequestRo
  for(const flag of ['incorrect','similar','advance','report']){
   const member=condition[flag];
   if(member!==undefined&&(member===null||typeof member!=='object'||Array.isArray(member)))return 'write';
-  if(member!==undefined&&member.create!==undefined&&member.create!==0)return 'write';
+  if(member!==undefined&&member.create!==undefined&&member.create!==0&&!(flag==='report'&&member.create===1&&Object.keys(member).length===1))return 'write';
  }
  return 'read';
 }

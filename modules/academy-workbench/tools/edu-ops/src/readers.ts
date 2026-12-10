@@ -16,6 +16,7 @@ import {
   parseCismReport,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/cismWeeklyProtocol.ts';
 import { compactBookReportSummary } from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport.ts';
+import { VENDOR_REPORT_TYPES } from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead.ts';
 import {
   dayRecordMainBody,
   parseDayRecordHistoryPage,
@@ -2421,6 +2422,71 @@ export async function readBookReportWithClient(
     bookNo: input.bookNo,
   });
   return { student, report };
+}
+
+/** The PDF input of an attempt as the LMS prints it (`edu-ops report formative`): the report type the vendor's report request names
+ * (paperPrintRead.ts parseReportItem: 16 ganga, 17 formative, 18 na_score, 20 diag), the keys of that request and the block data of
+ * that type's ReportViewServlet view as the server sent it. Created new (`wx`), mode 0600. */
+const VENDOR_VIEWS = { ganga: 'GaReportView', formative: 'FaView', na_score: 'NaScoreResultView', diag: 'DiagReportView' } as const;
+/** The report request and view reads of `readPrintedReport` with an authenticated client (the roster name is the request's `student_name`). */
+export async function readPrintedReportWithClient(
+  client: Pick<AcademyHttpClient, 'callDirectServlet' | 'readReportItem' | 'readReportView'>,
+  principal: AcademyPrincipal,
+  input: { studentKey: string; studentName?: string; testingNo: string; classNo: string },
+): Promise<{ item: { reportType: 16 | 17 | 18 | 20; classNo: string }; reportType: (typeof VENDOR_REPORT_TYPES)[16 | 17 | 18 | 20]; raw: Record<string, unknown> }> {
+  const student = await resolveStudentLive(
+    client as AcademyHttpClient,
+    principal,
+    { studentKey: input.studentKey, ...(input.studentName ? { studentName: input.studentName } : {}) },
+    { branchWide: true },
+  );
+  if (!student.studentName) {
+    refuse('invalid_input', 'student_name_unresolved', ['RegAppCommandServlet.getStudentList'], 'Pass --student-name with the LMS roster name.');
+  }
+  const item = await client.readReportItem(input.testingNo, input.studentKey, student.studentName!);
+  const reportType = VENDOR_REPORT_TYPES[item.reportType];
+  const raw = await client.readReportView(VENDOR_VIEWS[reportType], { testingNo: input.testingNo, studentKey: input.studentKey, classNo: input.classNo });
+  return { item, reportType, raw };
+}
+
+export async function readPrintedReport(
+  rt: ReaderRuntime,
+  input: { studentKey: string; studentName?: string; testingNo: string; classNo?: string; outPath?: string },
+): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
+  const started = performance.now();
+  const classNo = input.classNo ?? '0';
+  if (!KEY_DIGITS.test(input.studentKey) || !KEY_DIGITS.test(input.testingNo) || !/^(0|[1-9][0-9]{0,15})$/.test(classNo)) {
+    refuse('invalid_input', 'report_keys_invalid', ['studentKey', 'testingNo', 'classNo'], 'Pass numeric student key, --testing-no and --class-no.');
+  }
+  if (rt.cacheOnly) refuse('invalid_input', 'cache_miss', ['report_formative'], 'The printed report requires a live LMS read.');
+  const { value, lmsCalls } = await withReadOnlyLmsClient(rt, (client) =>
+    readPrintedReportWithClient(client, rt.principal, { ...input, classNo }),
+  );
+  let pdfInputPath: string | undefined;
+  if (input.outPath) {
+    try {
+      writeFileSync(
+        input.outPath,
+        JSON.stringify({ reportType: value.reportType, keys: { testingNo: input.testingNo, studentKey: input.studentKey, classNo }, blockData: value.raw }) + '\n',
+        { mode: 0o600, flag: 'wx' },
+      );
+    } catch {
+      refuse('invalid_input', 'output_exists_or_unwritable', ['--out'], 'Pass a new --out path the worker can write.');
+    }
+    pdfInputPath = input.outPath;
+  }
+  return {
+    data: {
+      vendorReportType: value.item.reportType,
+      reportType: value.reportType,
+      view: VENDOR_VIEWS[value.reportType],
+      blocks: Object.keys(value.raw).filter((k) => /^block[0-9]+$/.test(k)).length,
+      ...(pdfInputPath
+        ? { pdfInput: { savedToPath: pdfInputPath, reportType: value.reportType, next: 'edu-ops pdf report --input <savedToPath> --output <pdf>' } }
+        : {}),
+    },
+    cache: { tier: 'tier2_live', hit: false, source: 'lms_live', lmsCalls, latencyMs: Math.round((performance.now() - started) * 100) / 100, watermark: null },
+  };
 }
 
 export async function readBookReport(

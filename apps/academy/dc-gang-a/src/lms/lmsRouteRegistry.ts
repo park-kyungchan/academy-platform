@@ -1124,8 +1124,10 @@ const TESTPAGE_CREATE_FLAGS = ['incorrect', 'similar', 'advance', 'report'] as c
  * The class of one POST of `TestpageSelectExServlet` (specs/academy-mcp/gated-writes.md "Request classes").
  * The score view and the paper-creation request share an operation name and differ in the `create` flags of
  * the `condition` form member: the request is `read` only when `condition` parses to a JSON object and none
- * of `incorrect.create`, `similar.create`, `advance.create`, `report.create` equals 1; any such flag equal to 1, or an absent
- * or malformed `condition`, is `write`. `getWrongAnswerNoteResult` and `getTestExamList` are always `read`;
+ * of `incorrect.create`, `similar.create`, `advance.create` equals 1; any such flag equal to 1, or an absent
+ * or malformed `condition`, is `write`. `report.create` 1 is `read` only when `report` is exactly `{create: 1}` and no other
+ * flag creates (the vendor's [분] report request, measured 2026-12-10 with one teacher-approved call: no LMS read changed and the
+ * answer names only the report type and keys of the attempt; specs/academy-mcp/gated-writes.md "Request classes"). `getWrongAnswerNoteResult` and `getTestExamList` are always `read`;
  * an operation this function does not name is `write`. `body` is the form body as a string or a
  * URLSearchParams.
  */
@@ -1143,7 +1145,9 @@ export function testpageSelectExRequestEffect(operation: string, body?: unknown)
     if (member !== undefined && (member === null || typeof member !== 'object' || Array.isArray(member))) return 'write';
     const create = (member as Record<string, unknown> | undefined)?.create;
     if (create !== undefined && create !== 0 && create !== 1) return 'write';
-    if (create === 1) return 'write';
+    if (create === 1) {
+      if (flag !== 'report' || Object.keys(member as Record<string, unknown>).length !== 1) return 'write';
+    }
   }
   return 'read';
 }

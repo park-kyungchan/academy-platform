@@ -125,6 +125,34 @@ export function parseResultPrintList(text:string,studentKey:string):Record<strin
   });
 }
 
+/** The StudyQReport report types the vendor's report request names, and the report view and report type of this repo for each. */
+export const VENDOR_REPORT_TYPES={16:'ganga',17:'formative',18:'na_score',20:'diag'} as const;
+export type VendorReportTypeCode=keyof typeof VENDOR_REPORT_TYPES;
+/** The vendor's report request of one attempt, as the [분] button of the UserByMain page sends it (externOnOneReportButtonClick,
+ * mode S_TESTING_S_USER): the roster name as `student_name`, `report.create` 1 and every other flag 0. A read
+ * (lmsRouteRegistry.ts testpageSelectExRequestEffect): measured 2026-12-10, it changed no LMS read and answered one item of keys. */
+export function reportItemForm(testingNo:string,studentKey:string,studentName:string){
+  if(!paperNoQualified(testingNo)||!/^[1-9][0-9]{0,15}$/.test(studentKey))throw Error('paper_no_invalid');
+  if(typeof studentName!=='string'||studentName.trim()!==studentName||studentName.length<1||studentName.length>64||/[\u0000-\u001f\u007f]/.test(studentName))throw Error('report_item_student_name_invalid');
+  return {p_process:'getStudyResultSingleTestingSingleUser',condition:JSON.stringify({testing_no:Number(testingNo),pri_no:Number(studentKey),student_name:studentName,
+    score:{create:0},incorrect:{create:0},similar:{create:0},advance:{create:0},report:{create:1}})};
+}
+/** The one item of that answer: `{result:'OK',print_list:[{paper_type:'report',report_type,testing_no,pri_no,cls_no}]}`. An item of another
+ * attempt or student, another paper type or list length is `report_item_unverified`; a report type outside VENDOR_REPORT_TYPES is
+ * `report_item_type_unqualified`. */
+export function parseReportItem(text:string,testingNo:string,studentKey:string):{reportType:VendorReportTypeCode;classNo:string}{
+  let answer:unknown;try{answer=JSON.parse(text);}catch{throw Error('report_item_unverified');}
+  const a=asRecord(answer);
+  if(!a||a.result!=='OK'||!Array.isArray(a.print_list)||a.print_list.length!==1)throw Error('report_item_unverified');
+  const item=asRecord(a.print_list[0]);
+  if(!item||item.paper_type!=='report'||String(item.pri_no)!==studentKey||String(item.testing_no)!==testingNo)throw Error('report_item_unverified');
+  const cls=item.cls_no;
+  if(!(Number.isSafeInteger(cls)&&(cls as number)>=0)&&!(typeof cls==='string'&&/^(0|[1-9][0-9]{0,15})$/.test(cls)))throw Error('report_item_unverified');
+  const type=Number(item.report_type);
+  if(!Object.hasOwn(VENDOR_REPORT_TYPES,type))throw Error('report_item_type_unqualified');
+  return {reportType:type as VendorReportTypeCode,classNo:String(cls)};
+}
+
 /** `p_option_type` values `academy_paper_get` sends to `getTestExamList`: `2` (full exam rows) or a print case (`teacher_paper`, ...). */
 export const PAPER_GET_OPTION_TYPES=['2',...PAPER_PRINT_CASES] as const;
 export type PaperGetOptionType=typeof PAPER_GET_OPTION_TYPES[number];
