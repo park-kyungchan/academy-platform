@@ -568,22 +568,21 @@ export async function readTextbookResults(
     let wrongNoteRows: Record<string, unknown>[] = [];
 
     if (courseKey && bookNo) {
-      // Strictly read-only condition (create flags MUST be 0 per R10!)
-      const condition = JSON.stringify({
-        userKey: sk,
-        courseKey,
-        bookNo,
-        incorrect: { create: 0 },
-        similar: { create: 0 },
-        advance: { create: 0 },
-        report: { create: 0 },
+      // The LMS answers getWrongAnswerNoteResult only for `answerNoteResult` with string-key lists
+      // (the form of apps/academy/dc-gang-a academyReadProtocol.ts and academyHttpClient.ts); a
+      // `condition` object, or number lists, answers `result: "fail"` (direct_result_not_ok,
+      // docs/designs/academy-mcp-v3-optimize.md P1-1). The call creates nothing.
+      const answerNoteResult = JSON.stringify({
+        courseKeyList: [String(courseKey)],
+        bookNoList: [String(bookNo)],
+        userKeyList: [String(sk)],
       });
       const wnAns = await directPost(client, TESTPAGE_SELECT_EX_PATH, 'p_process', 'getWrongAnswerNoteResult', {
-        condition,
+        answerNoteResult,
       });
-      wrongNoteRows = arr(wnAns.wrong_answer_list ?? wnAns.list ?? rec(wnAns.data).wrong_answer_list).map(
-        redactSensitive,
-      );
+      wrongNoteRows = arr(
+        wnAns.noteResultList ?? wnAns.wrong_answer_list ?? wnAns.list ?? rec(wnAns.data).wrong_answer_list,
+      ).map(redactSensitive);
 
       const filteredRows = wrongNoteRows.filter((row) => {
         const title = String(row.title ?? row.testing_name ?? '');
@@ -599,9 +598,13 @@ export async function readTextbookResults(
         let wrongOrdinals: string[] = [];
 
         if (testingNo) {
+          // The score view of one attempt, in the form dc-gang-a sends (numbers, the student's name,
+          // `score.create` 1 asks for the score view and creates nothing; every other create is 0).
           const singleCond = JSON.stringify({
-            userKey: sk,
-            testingNo,
+            testing_no: Number(testingNo),
+            pri_no: Number(sk),
+            ...(student.studentName ? { student_name: student.studentName } : {}),
+            score: { create: 1 },
             incorrect: { create: 0 },
             similar: { create: 0 },
             advance: { create: 0 },
@@ -614,7 +617,10 @@ export async function readTextbookResults(
             'getStudyResultSingleTestingSingleUser',
             { condition: singleCond },
           );
-          const items = arr(detailAns.item_list ?? detailAns.exam_list ?? rec(detailAns.data).item_list);
+          const printed = arr(detailAns.print_list)[0];
+          const items = arr(
+            rec(printed).exam_list ?? detailAns.item_list ?? detailAns.exam_list ?? rec(detailAns.data).item_list,
+          );
           if (items.length > 0) {
             itemCount = items.length;
             correctCount = items.filter((it) => it.scoring_result === 'O').length;
