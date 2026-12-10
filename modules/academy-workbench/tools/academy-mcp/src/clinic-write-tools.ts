@@ -55,10 +55,9 @@ export interface ClinicRawAnswer {contentType:string;raw:Uint8Array;sha256:strin
  * `TestpageSelectExServlet` pre-write and post-write readbacks and records `wireObserved: false` in the answer and ledger.
  * Every refusal before the write sends 0 write requests (R15). With `printPdf: true` a saved call hands the `print_list` of its
  * own write answer to the paper printer (specs/academy-mcp/pc-paper-executor.md), after the attempt is recorded persisted and
- * outside the serialized section and the ledger lock; when `printPdf: true` was requested and not yet rendered (e.g. PC failure
- * or pending Stage 2 render, unlinked immediately upon Stage 2 render success), `print_list` is cached privately by `attemptId`
- * (24h TTL, `0700`/`0600`, pruned on save/load/startup, never in ledger or receipts) so `academy_paper_print_pdf_get(attemptId)`
- * can reprint read-only; when `printPdf` is omitted/false or direct render succeeds, nothing is cached on disk. A write answer
+ * outside the serialized section and the ledger lock. Every saved call caches the `print_list` of its write answer privately by
+ * `attemptId` (kept permanently: no expiry, no pruning by age, kept after a render; `0700`/`0600`, never in ledger or receipts)
+ * so `academy_paper_print_pdf_get` (`attemptId`, or `savedClinic` with the source testing) can reprint read-only. A write answer
  * that `parseWriteResponse` cannot read is kept, raw, as one private evidence file (`keepClinicWriteEvidence`).
  */
 export interface ClinicPaperBackend {
@@ -143,11 +142,11 @@ export function inferClinicKind(raw:unknown):unknown{
 export function clinicPdfNextStep(paperKeys:readonly string[],attemptId?:string):string{
   if(paperKeys.length){
     return 'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper'
-      +(attemptId?`, or with attemptId ${attemptId} (read-only, valid 24h)`:'')
+      +(attemptId?`, or with attemptId ${attemptId} (read-only, kept copy)`:'')
       +'; never call the save again.';
   }
   if(attemptId){
-    return `The save stands. Print again with academy_paper_print_pdf_get using attemptId ${attemptId} (read-only, valid 24h, 0 LMS writes); never call the save again.`;
+    return `The save stands. Print again with academy_paper_print_pdf_get using attemptId ${attemptId} (read-only, kept copy, 0 LMS writes); never call the save again.`;
   }
   return 'The save stands; this PDF part cannot be repeated (the answer names no paperKey). Never call the save again.';
 }
@@ -173,11 +172,7 @@ export class ClinicPaperService {
   async save(raw:unknown){
     const carry:PrintCarry={};
     const answer=await this.#serial(()=>this.#save(raw,carry));
-    if(!(raw!==null&&typeof raw==='object'&&(raw as {printPdf?:unknown}).printPdf===true))return answer;
-    // An unverified or refused save does not print. The PDF part runs here, after the persisted ledger record and outside the
-    // serialized section and the ledger lock, in its own try/catch: a PC error only adds a pdf member to the saved answer.
     const status=(answer as {status:string}).status;
-    if(status!=='saved'&&status!=='persisted')return answer;
     const cacheForReprint=():string|undefined=>{
       if(status!=='saved'||!this.options.reprintRoot||!carry.printList||!carry.attemptId||!carry.kind||!carry.studentKey||!carry.scopeKey||!carry.keyNo)return undefined;
       try{
@@ -187,21 +182,23 @@ export class ClinicPaperService {
         return carry.attemptId;
       }catch{return undefined;}
     };
+    // Every saved write keeps its print_list (permanent reprint cache, pc-paper-executor R16), printed or not.
+    const reprintAttemptId=cacheForReprint();
+    const withReprint=reprintAttemptId?{...(answer as Record<string,unknown>),reprintCached:true}:(answer as Record<string,unknown>);
+    if(!(raw!==null&&typeof raw==='object'&&(raw as {printPdf?:unknown}).printPdf===true)){delete carry.printList;return withReprint;}
+    // An unverified or refused save does not print. The PDF part runs here, after the persisted ledger record and outside the
+    // serialized section and the ledger lock, in its own try/catch: a PC error only adds a pdf member to the saved answer.
+    if(status!=='saved'&&status!=='persisted')return answer;
     let pdf:Record<string,unknown>;
-    let reprintAttemptId:string|undefined;
     try{
       if(status!=='saved'||!carry.printList)pdf={status:'unavailable',reasonCode:'clinic_print_list_unavailable',pdfs:[]};
       else if(!this.options.printer)pdf={status:'unavailable',reasonCode:'pc_executor_not_configured',pdfs:[]};
       else pdf=await this.options.printer.printClinicList(carry.printList,carry.keyNo!,carry.attemptId);
-      // Cache privately ONLY when PDF was requested and not yet rendered (direct failure, over-cap, or deferred Stage 2 which unlinks on render success).
-      if(pdf.status!=='rendered')reprintAttemptId=cacheForReprint();
     }catch(error){
       pdf={status:'unavailable',...readFailureResult(error,'paper_print_unqualified_no_automatic_retry'),...pcDiagnosticOf(error),pdfs:[]};
-      reprintAttemptId=cacheForReprint();
     }
     finally{delete carry.printList;}
     const paperKeys=Array.isArray((answer as {paperKeys?:unknown}).paperKeys)?(answer as {paperKeys:string[]}).paperKeys:[];
-    const withReprint=reprintAttemptId?{...(answer as Record<string,unknown>),reprintCached:true}:(answer as Record<string,unknown>);
     if(status==='saved'&&pdf.status==='pending_pc_render'&&pdf._pcRenderJob&&typeof pdf._pcRenderJob==='object'){
       const rawJob=pdf._pcRenderJob as {operation:string;payload?:Record<string,unknown>};
       const _pcRenderJob=reprintAttemptId&&rawJob.payload?{...rawJob,payload:{...rawJob.payload,reprintAttemptId}}:rawJob;
@@ -396,8 +393,8 @@ export class ClinicPaperService {
       }catch{return unverified('clinic_readback_unverified',{printListSha256:parsed.printListSha256,paperKeys:parsed.paperKeys});}
       try{this.ledger.append(record('reconciled','persisted',{wireObserved,responseSha256:parsed.responseSha256,paperKeys:parsed.paperKeys}));}
       catch{return unverified('ledger_unavailable',{printListSha256:parsed.printListSha256,paperKeys:parsed.paperKeys});}
-      if(input.printPdf===true){
-        // Hold print_list in memory for the PDF part of this call; written to reprintRoot only if printing fails or is deferred (never when printPdf is omitted/false or direct render succeeds).
+      {
+        // Hold print_list in memory: the reprint cache keeps it for every saved call, and the PDF part of this call prints it.
         try{
           const list=(JSON.parse(answer) as {print_list?:unknown}).print_list;
           const keyNo=parsed.paperKeys[0]??(change.kind==='clinic'?change.testingNo:change.testingNos[0]!);

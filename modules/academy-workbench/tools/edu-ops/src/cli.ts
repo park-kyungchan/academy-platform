@@ -578,11 +578,15 @@ Explicitly stop Tier 2 GCP Seoul Windows VM.`,
   report: `Usage: edu-ops report <book|official> [flags]
 
 Subcommands:
-  book <studentKey> --course-key <k> --book-no <n> [--student-name <name>]
+  book <studentKey> --course-key <k> --book-no <n> [--student-name <name>] [--out <file>]
   official --view <viewName> [--param key=value ...]`,
-  'report book': `Usage: edu-ops report book <studentKey> --course-key <k> --book-no <n> [--student-name <name>]
+  'report book': `Usage: edu-ops report book <studentKey> --course-key <k> --book-no <n> [--student-name <name>] [--out <file>]
 
-Direct JSON course book report (block1..12; 0 writes).`,
+Direct JSON course book report (block1..12; 0 writes). The report is verified against the student's
+roster name; without --student-name the name is read from the branch roster by key.
+  --out <file>           Also write the PDF input (reportType course_book, keys {}, blockData = the
+                         report as the server sent it) for "edu-ops pdf report --input <file> --output <pdf>".
+                         As root, use a new path under /var/lib/academy-read/edu-ops/files/.`,
   'report official': `Usage: edu-ops report official --view <viewName> [--param key=value ...]
 
 Direct JSON ReportViewServlet read (0 writes). --param is repeatable.`,
@@ -1629,7 +1633,7 @@ export async function runCli(
         if (sub === 'book') {
           const parsed = parseFlagsStrict(rest.slice(1), {
             booleans: new Set(),
-            values: new Set(['course-key', 'book-no', 'student-name']),
+            values: new Set(['course-key', 'book-no', 'student-name', 'out']),
           });
           format = resolveOutputFormat(parsed.flags);
           assertMaxPositionals(parsed.positionals, 1, 'report book');
@@ -1639,6 +1643,7 @@ export async function runCli(
             studentName: strFlag(parsed.flags, 'student-name'),
             courseKey: strFlag(parsed.flags, 'course-key') ?? '',
             bookNo: strFlag(parsed.flags, 'book-no') ?? '',
+            outPath: strFlag(parsed.flags, 'out'),
           });
           return finish('report book', res.data, res.cache);
         }

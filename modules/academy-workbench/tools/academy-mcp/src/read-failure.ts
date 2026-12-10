@@ -268,9 +268,9 @@ const catalog={
   paper_print_principal_invalid:['contract_drift','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:paperLogoUrl'],
   clinic_print_list_unavailable:['partial_coverage','src/clinic-write-tools.ts:save'],
   clinic_reprint_not_found:['partial_coverage','src/clinic-reprint-cache.ts:loadClinicReprint'],
-  clinic_reprint_expired:['partial_coverage','src/clinic-reprint-cache.ts:loadClinicReprint'],
   clinic_reprint_unqualified:['policy_denial','src/clinic-reprint-cache.ts:loadClinicReprint'],
   clinic_reprint_unavailable:['endpoint_absence','src/paper-print-pdf.ts:get'],
+  clinic_paper_not_retained:['partial_coverage','src/clinic-reprint-cache.ts:findClinicReprintByScope'],
   paper_print_mode_conflict:['input_validation','src/entity-surface-tools.ts:paperPrint'],
   paper_no_invalid:['input_validation','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:paperExamListForm'],
   paper_exam_sel_type_unqualified:['contract_drift','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:parsePaperExamList'],
@@ -381,6 +381,7 @@ function checkedFor(causeClass:CauseClass,code:string,evidenceLocator:string,sou
   return [causeClass];
 }
 function nextActionFor(causeClass:CauseClass,code:string):string{
+  if(code==='clinic_paper_not_retained')return 'The LMS keeps no copy of a saved clinic paper (its print list has no paper key) and no reprint copy is held here; printing it again needs a new clinic save (academy_clinic_paper_review, then _save with printPdf and the teacher\'s approval). Never re-save without that approval.';
   if(code==='archived_book_no_unrecorded')return 'Supply bookNo alongside courseKey or verify textbook number in LMS.';
   if(code==='authentication_required'||code==='source_authentication_failed'||code.endsWith('_authentication_required')||code==='fresh_authentication_attempt_required'||code==='source_login_challenge')return 'Refresh the owner LMS session and retry the request.';
   if(code==='prior_teacher_scope_forbidden')return 'Verify teacher scope or inspect prior teacher records from direct course/assessment endpoints.';

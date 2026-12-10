@@ -1,5 +1,6 @@
 import { JOURNAL_HTTP_SOURCE_CONTRACT } from '../../../../../apps/academy/dc-gang-a/src/lms/lessonJournalHttp.ts';
 import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import {
   AcademyHttpClient,
   OwnerSessionCache,
@@ -2371,9 +2372,60 @@ export async function readBrief(
 
 // ---- 13. report book & report official (JSON reads, R3) ----------------------------------------------
 
+/** The PDF input of a course-book report for `edu-ops pdf report` (StudyQReport type 22): the server
+ * answer verbatim as block data and no report-info keys, as academy_book_report_get renders it. */
+/** `report book --out`: the course_book PDF input, created new (`wx`, never through an existing file or symlink) with mode 0600. */
+export function writeBookReportPdfInput(outPath: string, raw: Record<string, unknown>): void {
+  try {
+    writeFileSync(outPath, JSON.stringify(bookReportPdfInput(raw)) + '\n', { mode: 0o600, flag: 'wx' });
+  } catch {
+    refuse('invalid_input', 'output_exists_or_unwritable', ['--out'], 'Pass a new --out path the worker can write.');
+  }
+}
+
+export function bookReportPdfInput(raw: Record<string, unknown>): {
+  reportType: 'course_book';
+  keys: Record<string, never>;
+  blockData: Record<string, unknown>;
+} {
+  return { reportType: 'course_book', keys: {}, blockData: raw };
+}
+
+/** Reads one course-book report with an authenticated client. The report is verified against the
+ * student's roster name (getCourseBookReport echoes it in block1), so a missing --student-name is
+ * resolved from the branch-wide roster by key; the key itself is never sent as the name. */
+export async function readBookReportWithClient(
+  client: Pick<AcademyHttpClient, 'callDirectServlet' | 'readCourseBookReport'>,
+  principal: AcademyPrincipal,
+  input: { studentKey: string; studentName?: string; courseKey: string; bookNo: string },
+): Promise<{ student: ResolvedStudent; report: Awaited<ReturnType<AcademyHttpClient['readCourseBookReport']>> }> {
+  const student = await resolveStudentLive(
+    client as AcademyHttpClient,
+    principal,
+    { studentKey: input.studentKey, ...(input.studentName ? { studentName: input.studentName } : {}) },
+    { branchWide: true },
+  );
+  if (!student.studentName) {
+    refuse(
+      'invalid_input',
+      'student_name_unresolved',
+      ['RegAppCommandServlet.getStudentList'],
+      'The student key is not on the branch roster; pass --student-name with the LMS name.',
+    );
+  }
+  const report = await client.readCourseBookReport({
+    teacherLabel: principal.teacherLabel,
+    studentKey: input.studentKey,
+    studentName: student.studentName!,
+    courseKey: input.courseKey,
+    bookNo: input.bookNo,
+  });
+  return { student, report };
+}
+
 export async function readBookReport(
   rt: ReaderRuntime,
-  input: { studentKey: string; studentName?: string; courseKey: string; bookNo: string },
+  input: { studentKey: string; studentName?: string; courseKey: string; bookNo: string; outPath?: string },
 ): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
   const started = performance.now();
   if (!KEY_DIGITS.test(input.studentKey) || !KEY_DIGITS.test(input.courseKey) || !KEY_DIGITS.test(input.bookNo)) {
@@ -2383,18 +2435,22 @@ export async function readBookReport(
     refuse('invalid_input', 'cache_miss', ['report_book'], 'Book report requires live LMS read.');
   }
   const { value, lmsCalls } = await withReadOnlyLmsClient(rt, (client) =>
-    client.readCourseBookReport({
-      teacherLabel: rt.principal.teacherLabel,
-      studentKey: input.studentKey,
-      studentName: input.studentName ?? input.studentKey,
-      courseKey: input.courseKey,
-      bookNo: input.bookNo,
-    }),
+    readBookReportWithClient(client, rt.principal, input),
   );
+  const raw = value.report.raw;
+  let pdfInputPath: string | undefined;
+  if (input.outPath) {
+    writeBookReportPdfInput(input.outPath, raw);
+    pdfInputPath = input.outPath;
+  }
   return {
     data: {
-      summary: compactBookReportSummary(value as unknown as Record<string, unknown>),
-      raw: redactSensitive(value),
+      studentSource: value.student.source,
+      summary: compactBookReportSummary(raw as unknown as Record<string, unknown>),
+      raw: redactSensitive(raw),
+      ...(pdfInputPath
+        ? { pdfInput: { savedToPath: pdfInputPath, reportType: 'course_book', next: 'edu-ops pdf report --input <savedToPath> --output <pdf>' } }
+        : {}),
     },
     cache: {
       tier: 'tier2_live',

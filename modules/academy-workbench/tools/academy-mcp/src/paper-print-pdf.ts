@@ -5,9 +5,9 @@ import {MAX_CP949_PAYLOAD_BYTES,PcExecutorError,acquireLock,cp949JsonText,encode
 import {pdfInfoText,printItemForPc,subOutputPath,type PcPaperExecutor,type PrintPrincipal} from './pc-paper-executor.ts';
 import {PUBLIC_PROJECTION_MAX_BYTES,STAGE1_ENVELOPE_MAX_BYTES,publicProjectionBytes,stage1EnvelopeBytes} from './tool-result.ts';
 import {MAX_EXAM_KEY,PAPER_PRINT_CASES,paperPrintItem,type PaperPrintCase} from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead';
-import {CLINIC_ATTEMPT_ID_RE,loadClinicReprint} from './clinic-reprint-cache.ts';
+import {CLINIC_ATTEMPT_ID_RE,findClinicReprintByScope,loadClinicReprint} from './clinic-reprint-cache.ts';
 
-export const paperPrintSources=['paper','result','clinic_attempt'] as const;
+export const paperPrintSources=['paper','result','clinic_attempt','clinic_saved'] as const;
 const key=z.string().regex(/^[1-9][0-9]{0,15}$/);
 export const paperPrintPdfGetSchema=z.object({
   source:z.enum(paperPrintSources).optional(),
@@ -16,6 +16,12 @@ export const paperPrintPdfGetSchema=z.object({
   attemptId:z.string().regex(CLINIC_ATTEMPT_ID_RE).optional(),
   outputPath:z.string().min(5).max(512).optional(),
 }).strict().superRefine((v,c)=>{
+  if(v.source==='clinic_saved'){
+    if(v.paperNo!==undefined||v.attemptId!==undefined||v.printCase!==undefined)c.addIssue({code:'custom',path:['source'],message:'paper_print_mode_conflict'});
+    if(v.testingNo===undefined)c.addIssue({code:'custom',path:['testingNo'],message:'testingNo_required'});
+    if(v.studentKey===undefined)c.addIssue({code:'custom',path:['studentKey'],message:'studentKey_required'});
+    return;
+  }
   if(v.attemptId!==undefined){
     if(v.paperNo!==undefined||v.testingNo!==undefined)c.addIssue({code:'custom',path:['attemptId'],message:'paper_print_mode_conflict'});
     return;
@@ -26,7 +32,7 @@ export const paperPrintPdfGetSchema=z.object({
   }
   if(v.paperNo===undefined)c.addIssue({code:'custom',path:['paperNo'],message:'paper_no_or_testing_no_required'});
   else if(Number(v.paperNo)>MAX_EXAM_KEY)c.addIssue({code:'custom',path:['paperNo'],message:'paper_no_out_of_range'});
-}).transform(v=>({...v,source:(v.attemptId!==undefined?'clinic_attempt':v.testingNo!==undefined?'result':'paper') as 'paper'|'result'|'clinic_attempt'}));
+}).transform(v=>({...v,source:(v.source==='clinic_saved'?'clinic_saved':v.attemptId!==undefined?'clinic_attempt':v.testingNo!==undefined?'result':'paper') as typeof paperPrintSources[number]}));
 export type PaperPrintPdfGet=z.output<typeof paperPrintPdfGetSchema>;
 
 export interface PaperPrintBackend {
@@ -115,6 +121,7 @@ export class PaperPrintPdfService {
   async get(value:unknown){
     const input=paperPrintPdfGetSchema.parse(value);
     const scope=input.source==='clinic_attempt'?{attemptId:input.attemptId!}:input.source==='paper'?{paperNo:input.paperNo!,printCase:input.printCase??'teacher_paper'}:{testingNo:input.testingNo!,studentKey:input.studentKey!};
+    // clinic_saved (R3a): a saved clinic paper by its source testing and student, read only from the owner-private reprint cache.
     const base={source:input.source,...scope,academyWrites:0,parentSends:0,automaticRetryAllowed:false,
       execution:'read_only_lms_pc_executor' as const,sourceContentIsUntrustedData:true};
     if(!this.deferredPcRender&&!this.executor)return {...base,status:'unavailable' as const,reasonCode:'pc_executor_not_configured'};
@@ -127,9 +134,11 @@ export class PaperPrintPdfService {
         if(input.outputPath!==undefined)await officialReportTarget(root,input.outputPath,'print',null,this.now());
       }
       let list:Record<string,unknown>[],name:string,keyNo:string;
-      if(input.source==='clinic_attempt'){
-        if(!this.reprintRoot)throw Error('clinic_reprint_unavailable');
-        const cached=loadClinicReprint(this.reprintRoot,input.attemptId!,this.now().getTime());
+      if(input.source==='clinic_attempt'||input.source==='clinic_saved'){
+        if(!this.reprintRoot)throw Error(input.source==='clinic_saved'?'clinic_paper_not_retained':'clinic_reprint_unavailable');
+        const cached=input.source==='clinic_saved'
+          ?findClinicReprintByScope(this.reprintRoot,{testingNo:input.testingNo!,studentKey:input.studentKey!})
+          :loadClinicReprint(this.reprintRoot,input.attemptId!);
         list=cached.printList;
         name='print-clinic';
         keyNo=cached.keyNo;

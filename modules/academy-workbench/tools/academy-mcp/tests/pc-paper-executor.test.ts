@@ -1,6 +1,6 @@
 import {afterAll,beforeAll,describe,expect,test} from 'bun:test';
 import {chmod,mkdir,mkdtemp,readFile,readdir,realpath,rm,writeFile} from 'node:fs/promises';
-import {existsSync,readFileSync} from 'node:fs';
+import {existsSync,readFileSync,statSync,writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
@@ -11,7 +11,7 @@ import {PRINT_ITEM_MEMBERS,pcPaperExecutor,pcPaperScripts,pdfInfoText,printItemF
 import {sshOptionArgv} from '../src/ssh-argv.ts';
 import {PaperPrintPdfService,paperPrintPdfGetSchema,withoutRetiredStudyqRunnerArguments,type PaperPrintBackend} from '../src/paper-print-pdf.ts';
 import {ClinicPaperService} from '../src/clinic-write-tools.ts';
-import {loadClinicReprint,pruneExpiredClinicReprints,saveClinicReprint} from '../src/clinic-reprint-cache.ts';
+import {findClinicReprintByScope,loadClinicReprint,saveClinicReprint} from '../src/clinic-reprint-cache.ts';
 import {executePcRenderOperation} from '../src/pc-render-server.ts';
 import {surfaceTools} from '../src/consolidated-tools.ts';
 import {writeForbiddenTransport} from './network-deny.ts';
@@ -778,7 +778,7 @@ describe('the print items and academy_paper_print_pdf_get',()=>{
   test('pc_paper_tool_surface_is_not_larger_than_before',()=>{
     const tool=surfaceTools.find(t=>t.name==='academy_paper_print_pdf_get')!;
     expect(Buffer.byteLength(JSON.stringify(tool),'utf8')).toBeLessThanOrEqual(795);
-    expect(Object.keys((tool.inputSchema as any).properties)).toEqual(['paperNo','printCase','testingNo','attemptId','studentKey','studentName','outputPath']);
+    expect(Object.keys((tool.inputSchema as any).properties)).toEqual(['paperNo','printCase','testingNo','attemptId','savedClinic','studentKey','studentName','outputPath']);
     const save=surfaceTools.find(t=>t.name==='academy_clinic_paper_save')!;
     expect((save.inputSchema as any).properties.printPdf).toEqual({type:'boolean'});
   });
@@ -1075,7 +1075,7 @@ describe('printPdf of academy_clinic_paper_save',()=>{
     expect(await readdir(resolve(f1.pc,'examset'))).toEqual(['theme']);
     expect(existsSync(resolve(f1.pc,'pdf.info'))).toBe(false);
 
-    // 2) Full deferred clinic save + Stage 2 executePcRenderOperation + reprint cache unlink on rendered!
+    // 2) Full deferred clinic save + Stage 2 executePcRenderOperation + the reprint copy kept after the render.
     const dir=await mkdtemp(join(tmpdir(),'pc-paper-multi-stage2-'));
     const reprintRoot=join(dir,'clinic-write','reprint');
     await mkdir(reprintRoot,{recursive:true,mode:0o700});
@@ -1106,7 +1106,8 @@ describe('printPdf of academy_clinic_paper_save',()=>{
         {paperType:'answer',pageCount:1,sha256:sha(HARU_ANSWER)},
       ]);
       expect(events).toHaveLength(2);
-      expect(existsSync(join(reprintRoot,`${saved.attemptId}.json`))).toBe(false);
+      // The reprint copy is kept after the render (permanent cache, R16).
+      expect(existsSync(join(reprintRoot,`${saved.attemptId}.json`))).toBe(true);
 
       // 3) Read-only reprint by attemptId (source: 'clinic_attempt') also accepts 2-PDF clinic result!
       saveClinicReprint(reprintRoot,{attemptId:'reprint-two-pdf-1',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:1',keyNo:TESTING,printList:[clinicItem]},now().getTime());
@@ -1118,6 +1119,25 @@ describe('printPdf of academy_clinic_paper_save',()=>{
         {paperType:'similar',pageCount:2,outputPath:resolve(dir,'reprint-pdfs','reprinted-clinic.pdf'),sha256:sha(HARU_SIMILAR)},
         {paperType:'answer',pageCount:1,outputPath:resolve(dir,'reprint-pdfs','reprinted-clinic-2.pdf'),sha256:sha(HARU_ANSWER)},
       ]);
+
+      // 3b) R3a: a saved clinic paper by its source testing + student (source 'clinic_saved'), newest entry of that scope, same 1..8 PDF path.
+      saveClinicReprint(reprintRoot,{attemptId:'saved-scope-old',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:'+TESTING,keyNo:TESTING,printList:[{...clinicItem,sub_title:'old'}]},now().getTime()-60_000);
+      saveClinicReprint(reprintRoot,{attemptId:'saved-scope-new',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:'+TESTING,keyNo:TESTING,printList:[clinicItem]},now().getTime());
+      saveClinicReprint(reprintRoot,{attemptId:'saved-scope-other-student',kind:'clinic',studentKey:'990001',scopeKey:'clinic:'+TESTING,keyNo:TESTING,printList:[clinicItem]},now().getTime()+1);
+      expect(findClinicReprintByScope(reprintRoot,{testingNo:TESTING,studentKey:STUDENT}).attemptId).toBe('saved-scope-new');
+      const f3b=await fixture(twoPdfScenario);
+      const savedSvc=new PaperPrintPdfService(backend,f3b.executor,join(dir,'saved-pdfs'),now,{reprintRoot});
+      const savedOut:any=await savedSvc.get({source:'clinic_saved',testingNo:TESTING,studentKey:STUDENT,outputPath:'saved-clinic.pdf'});
+      expect(savedOut).toMatchObject({status:'rendered',source:'clinic_saved',testingNo:TESTING,studentKey:STUDENT,academyWrites:0,pcCleanup:'done'});
+      expect(savedOut.pdfs.map((p:any)=>p.paperType)).toEqual(['similar','answer']);
+      // No copy held (the LMS keeps none): a precise refusal, never a guess and never a write.
+      const none:any=await savedSvc.get({source:'clinic_saved',testingNo:'2999999',studentKey:STUDENT});
+      expect(none).toMatchObject({status:'unavailable',reasonCode:'clinic_paper_not_retained',pdfs:[]});
+      expect(none.failure.nextAction).toContain('no paper key');
+      expect(await new PaperPrintPdfService(backend,f3b.executor,join(dir,'saved-pdfs'),now,{reprintRoot:null}).get({source:'clinic_saved',testingNo:TESTING,studentKey:STUDENT}))
+        .toMatchObject({status:'unavailable',reasonCode:'clinic_paper_not_retained'});
+      expect(()=>paperPrintPdfGetSchema.parse({source:'clinic_saved',testingNo:TESTING})).toThrow();
+      expect(()=>paperPrintPdfGetSchema.parse({source:'clinic_saved',testingNo:TESTING,studentKey:STUDENT,attemptId:'x1'})).toThrow();
 
       // 4) 2-item clinic list (similar + advance) where EACH item yields 2 PDFs -> 4 distinct non-colliding paths (-1, -1-2, -2, -2-2).
       const f4=await fixture(twoPdfScenario);
@@ -1233,39 +1253,40 @@ describe('printPdf of academy_clinic_paper_save',()=>{
       expect(()=>paperPrintPdfGetSchema.parse({attemptId:saved.attemptId,testingNo:TESTING,studentKey:STUDENT})).toThrow();
       // Unknown attemptId refuses clinic_reprint_not_found.
       expect(await paperService.get({source:'clinic_attempt',attemptId:'nonexistent-attempt-1'})).toMatchObject({status:'unavailable',reasonCode:'clinic_reprint_not_found',pdfs:[]});
-      // Expired (>24h) entry refuses clinic_reprint_expired and removes the stale file.
-      nowMs+=25*60*60*1000;
-      expect(await paperService.get({source:'clinic_attempt',attemptId:saved.attemptId})).toMatchObject({status:'unavailable',reasonCode:'clinic_reprint_expired',pdfs:[]});
-      expect(existsSync(join(reprintRoot,`${saved.attemptId}.json`))).toBe(false);
+      // The copy is kept permanently: a year later it still reprints and stays on disk (no expiry, no pruning by age).
+      nowMs+=366*24*60*60*1000;
+      expect(await paperService.get({source:'clinic_attempt',attemptId:saved.attemptId})).toMatchObject({status:'rendered',academyWrites:0});
+      expect(existsSync(join(reprintRoot,`${saved.attemptId}.json`))).toBe(true);
     }finally{await rm(dir,{recursive:true,force:true});}
   });
 
-  test('clinic_save_reprint_cache_skips_when_not_needed_and_prunes_expired_on_load_and_start',async()=>{
-    const dir=await mkdtemp(join(tmpdir(),'pc-paper-reprint-prune-'));
+  test('clinic_reprint_cache_keeps_every_saved_print_list_permanently_and_reads_legacy_entries',async()=>{
+    const dir=await mkdtemp(join(tmpdir(),'pc-paper-reprint-keep-'));
     const reprintRoot=join(dir,'clinic-write','reprint');
     await mkdir(reprintRoot,{recursive:true,mode:0o700});
     try{
       let nowMs=Date.parse('2040-01-16T09:00:00.000Z');
       const lms=fixtureLms();
       lms.state.writeAnswer=()=>JSON.stringify({result:'OK',print_list:answerItemPrintList(1)});
-      // 1) printPdf omitted or false -> 0 files written to reprintRoot, no reprintCached.
+      // 1) printPdf omitted or false: the print_list is still kept (reprintCached), 0600 in the 0700 root.
       const clinicNoPrint=new ClinicPaperService(fixturePort(lms),join(dir,'l1.jsonl'),{now:()=>nowMs,expectedWireHashes:pageHashes(),reprintRoot});
       const r1:any=await clinicNoPrint.review({kind:'clinic',studentKey:STUDENT,testingNo:TESTING,clinicMode:'multiply',createSimilar:true});
       const s1:any=await clinicNoPrint.save({reviewToken:r1.reviewToken,userApproved:true,change:r1.change,printPdf:false});
-      expect(s1.status).toBe('saved');
-      expect('reprintCached' in s1).toBe(false);
-      expect(await readdir(reprintRoot)).toEqual([]);
+      expect(s1).toMatchObject({status:'saved',reprintCached:true});
+      expect('pdf' in s1).toBe(false);
+      expect(await readdir(reprintRoot)).toEqual([`${s1.attemptId}.json`]);
+      expect((statSync(join(reprintRoot,`${s1.attemptId}.json`)).mode&0o777)).toBe(0o600);
+      expect(loadClinicReprint(reprintRoot,s1.attemptId)).not.toHaveProperty('expiresAt');
 
-      // 2) printPdf: true with direct status: 'rendered' -> 0 files written to reprintRoot, no reprintCached.
+      // 2) printPdf: true with a direct render: kept too.
       const okPrinter={printClinicList:async()=>({status:'rendered',pdfs:[{paperType:'incorrect',pageCount:1,outputPath:'/tmp/a.pdf',sha256:'a'.repeat(64)}],pcCleanup:'done'})};
       const clinicDirectOk=new ClinicPaperService(fixturePort(lms),join(dir,'l2.jsonl'),{now:()=>nowMs,expectedWireHashes:pageHashes(),printer:okPrinter,reprintRoot});
       const r2:any=await clinicDirectOk.review({kind:'clinic',studentKey:STUDENT,testingNo:TESTING,clinicMode:'multiply',createSimilar:true});
       const s2:any=await clinicDirectOk.save({reviewToken:r2.reviewToken,userApproved:true,change:r2.change,printPdf:true});
-      expect(s2).toMatchObject({status:'saved',pdf:{status:'rendered'}});
-      expect('reprintCached' in s2).toBe(false);
-      expect(await readdir(reprintRoot)).toEqual([]);
+      expect(s2).toMatchObject({status:'saved',reprintCached:true,pdf:{status:'rendered'}});
+      expect(existsSync(join(reprintRoot,`${s2.attemptId}.json`))).toBe(true);
 
-      // 3) Deferred Stage 2 caches during Stage 1 and Stage 2 pc-render-server deletes cache file on status: 'rendered'.
+      // 3) Deferred Stage 2: the copy stays after Stage 2 renders.
       const pc=await serviceFixture('reprint-stage2');
       const deferredPaper=new PaperPrintPdfService(pc.service.backend,null,join(dir,'print-pdfs'),()=>new Date(nowMs),{deferredPcRender:true,reprintRoot});
       const clinicDeferred=new ClinicPaperService(fixturePort(lms),join(dir,'l3.jsonl'),{now:()=>nowMs,expectedWireHashes:pageHashes(),printer:deferredPaper,reprintRoot});
@@ -1273,25 +1294,28 @@ describe('printPdf of academy_clinic_paper_save',()=>{
       const s3:any=await clinicDeferred.save({reviewToken:r3.reviewToken,userApproved:true,change:r3.change,printPdf:true});
       expect(s3).toMatchObject({status:'saved',reprintCached:true});
       expect(s3._pcRenderJob?.payload?.reprintAttemptId).toBe(s3.attemptId);
-      expect(existsSync(join(reprintRoot,`${s3.attemptId}.json`))).toBe(true);
       const stage2Res=await executePcRenderOperation(s3._pcRenderJob,{
         artifactsRoot:dir,lockDir:join(dir,'lock'),reportExecutor:null,paperExecutor:pc.service.executor,
         endpointIdentity:null,bundleSha256:'0'.repeat(64),now:()=>new Date(nowMs),
       });
       expect(stage2Res.status).toBe('rendered');
-      expect(existsSync(join(reprintRoot,`${s3.attemptId}.json`))).toBe(false);
+      expect(existsSync(join(reprintRoot,`${s3.attemptId}.json`))).toBe(true);
 
-      // 4) Expired files are pruned on load (even for another attemptId) AND via pruneExpiredClinicReprints (startup).
-      saveClinicReprint(reprintRoot,{attemptId:'stale-attempt-1',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:1',keyNo:TESTING,printList:answerItemPrintList(1)},nowMs);
-      saveClinicReprint(reprintRoot,{attemptId:'stale-attempt-2',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:2',keyNo:TESTING,printList:answerItemPrintList(1)},nowMs);
-      nowMs+=25*60*60*1000;
-      expect(()=>loadClinicReprint(reprintRoot,'unrelated-attempt',nowMs)).toThrow('clinic_reprint_not_found');
-      expect(await readdir(reprintRoot)).toEqual([]);
+      // 4) Nothing is pruned by age: saving and loading long after keeps every file.
+      nowMs+=400*24*60*60*1000;
+      saveClinicReprint(reprintRoot,{attemptId:'later-attempt-1',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:1',keyNo:TESTING,printList:answerItemPrintList(1)},nowMs);
+      expect(()=>loadClinicReprint(reprintRoot,'unrelated-attempt')).toThrow('clinic_reprint_not_found');
+      expect((await readdir(reprintRoot)).sort()).toEqual([s1.attemptId,s2.attemptId,s3.attemptId,'later-attempt-1'].map(a=>a+'.json').sort());
 
-      saveClinicReprint(reprintRoot,{attemptId:'stale-startup-1',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:3',keyNo:TESTING,printList:answerItemPrintList(1)},nowMs);
-      nowMs+=25*60*60*1000;
-      pruneExpiredClinicReprints(reprintRoot,nowMs);
-      expect(await readdir(reprintRoot)).toEqual([]);
+      // 5) An entry written by 85b0d03 (expiresAt 24 h after savedAt, long past) stays readable, by attemptId and by scope.
+      const legacy={schemaVersion:'academy.clinic-reprint/1',attemptId:'legacy-attempt-1',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:770077',keyNo:'770077',
+        savedAt:'2039-01-01T00:00:00.000Z',expiresAt:'2039-01-02T00:00:00.000Z',printList:answerItemPrintList(1)};
+      writeFileSync(join(reprintRoot,'legacy-attempt-1.json'),JSON.stringify(legacy)+'\n',{mode:0o600,flag:'wx'});
+      expect(loadClinicReprint(reprintRoot,'legacy-attempt-1')).toMatchObject({attemptId:'legacy-attempt-1',expiresAt:'2039-01-02T00:00:00.000Z'});
+      expect(findClinicReprintByScope(reprintRoot,{testingNo:'770077',studentKey:STUDENT}).attemptId).toBe('legacy-attempt-1');
+      expect(existsSync(join(reprintRoot,'legacy-attempt-1.json'))).toBe(true);
+      // The size bound stays: an entry over 8 MiB is refused.
+      expect(()=>saveClinicReprint(reprintRoot,{attemptId:'too-big-1',kind:'clinic',studentKey:STUDENT,scopeKey:'clinic:2',keyNo:TESTING,printList:[{blob:'x'.repeat(8*1024*1024)}]},nowMs)).toThrow('clinic_reprint_unqualified');
     }finally{await rm(dir,{recursive:true,force:true});}
   });
 });

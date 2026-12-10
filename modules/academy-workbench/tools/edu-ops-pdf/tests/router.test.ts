@@ -556,6 +556,11 @@ describe('PDF verification, CP949 encoding, and SSH argv helpers', () => {
     expect(report.text).toContain('"report_type":22');
     expect(report.text).toContain('"pri_no":77001');
 
+    // formative null cells are sent as "" (parity with academy-mcp reportInfo, spec pc-executor R13); other types stay verbatim.
+    const nullBlock = { block10: [{ '1': '1', '4': null }] };
+    expect(buildReportInfo('formative', { testingNo: '901', studentKey: '770011' }, nullBlock).text).toContain('"block10":[{"1":"1","4":""}]');
+    expect(buildReportInfo('diag', { testingNo: '901', studentKey: '770011' }, nullBlock).text).toContain('"block10":[{"1":"1","4":null}]');
+
     const pdfInfo = buildPdfInfo(
       SAMPLE_PAPER_ITEM,
       { schoolKey: '88001', teacherKey: '90001' },

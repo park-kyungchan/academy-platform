@@ -25,6 +25,7 @@ import {keyRecording,recordable,recordDirQualified,recordRefusal,writeRecord} fr
 import {NON_MCP_ENDPOINTS} from './non-mcp-endpoints.ts';
 import {bridgeBindingReader} from './historical-binding-reader.ts';
 import {preResolvedBindingsSchema,type PreResolvedBinding} from './book-key-resolver.ts';
+import {paperPrintInputRefusal} from './paper-print-input.ts';
 
 const processStartedAt=new Date().toISOString();
 const memoryBindings=bridgeBindingReader(process.argv.slice(2).filter(a=>a!=='--discover'),process.env.ACADEMY_MCP_INSTALL_DIR??'/root/.local/share/academy-mcp-host-20261106');
@@ -58,9 +59,9 @@ function withAttribution(name:string,args:Record<string,unknown>):Record<string,
 
 const outputPathSyntaxOk=(outputPath:string)=>outputPath.endsWith('.pdf')&&basename(outputPath)!=='.pdf'&&!outputPath.split(/[\\/]/).includes('..')&&!outputPath.includes('\0');
 const clinicNextStep=(paperKeys:readonly string[],attemptId?:string)=>paperKeys.length
- ?'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper'+(attemptId?`, or with attemptId ${attemptId} (read-only, valid 24h)`:'')+'; never call the save again.'
+ ?'The save stands. Print again with academy_paper_print_pdf_get, source paper and each paperKey (as paperNo) of this answer, when the LMS lists that paper'+(attemptId?`, or with attemptId ${attemptId} (read-only, kept copy)`:'')+'; never call the save again.'
  :attemptId
-  ?`The save stands. Print again with academy_paper_print_pdf_get using attemptId ${attemptId} (read-only, valid 24h, 0 LMS writes); never call the save again.`
+  ?`The save stands. Print again with academy_paper_print_pdf_get using attemptId ${attemptId} (read-only, kept copy, 0 LMS writes); never call the save again.`
   :'The save stands; this PDF part cannot be repeated (the answer names no paperKey). Never call the save again.';
 const pcNotConfigured=(locator='src/neutral-server.ts:call')=>({
  reasonCode:'pc_executor_not_configured' as const,
@@ -353,17 +354,14 @@ async function call(req:any){
   phase='routing';
   const entry=registered;
 
-  // Pre-LMS check 1: paperNo + testingNo (or attemptId mixed with either) returns status:'refused' directly via finish(...) with 0 LMS and 0 pc_render.
-  if(entry.upstreamName==='academy_paper_print_pdf_get'&&args.attemptId!==undefined&&(args.paperNo!==undefined||args.testingNo!==undefined)){
-   const checked=['attemptId',...(args.paperNo!==undefined?['paperNo']:[]),...(args.testingNo!==undefined?['testingNo']:[])];
-   const data={...structuredFailure({status:'refused',causeClass:'invalid_input',reasonCode:'paper_print_mode_conflict',checked,
-    nextAction:'Give paperNo, testingNo with the student, or attemptId (clinic reprint), not more than one.'}),contract:'academy.read-failure/1'};
-   return await finish(toolResult(data),entry);
-  }
-  if(entry.upstreamName==='academy_paper_print_pdf_get'&&args.paperNo!==undefined&&args.testingNo!==undefined){
-   const data={...structuredFailure({status:'refused',causeClass:'invalid_input',reasonCode:'paper_no_testing_no_conflict',checked:['paperNo','testingNo'],
-    nextAction:'Give paperNo (print the paper) or testingNo with the student (print that attempt\'s score paper), not both.'}),contract:'academy.read-failure/1'};
-   return await finish(toolResult(data),entry);
+  // Pre-LMS check 1 (src/paper-print-input.ts, the same check as the entity surface): a wrong mix of modes, savedClinic included,
+  // returns status:'refused' directly via finish(...) with 0 LMS and 0 pc_render.
+  if(entry.upstreamName==='academy_paper_print_pdf_get'){
+   const refusal=paperPrintInputRefusal(args as Record<string,unknown>);
+   if(refusal){
+    const data={...structuredFailure({status:'refused',causeClass:'invalid_input',reasonCode:refusal.reasonCode,checked:refusal.checked,nextAction:refusal.nextAction}),contract:'academy.read-failure/1'};
+    return await finish(toolResult(data),entry);
+   }
   }
 
   const isCatalogTool=entry.upstreamName==='academy_textbook_catalog_get';
@@ -474,8 +472,8 @@ async function call(req:any){
      if(run.timedOut)throw Error('pc_executor_timeout');
      if(!run.final)throw Error('pc_executor_failed');
      if(run.final.status==='rendered'){
-      const {reprintCached:_drop,...rest}=single.structuredContent;
-      single.structuredContent={...rest,pdf:run.final};
+      // The reprint copy is kept after a render (permanent cache, pc-paper-executor R16), so reprintCached stays in the answer.
+      single.structuredContent={...single.structuredContent,pdf:run.final};
      }else{
       const pdfs=Array.isArray(run.final.pdfs)&&run.final.pdfs.length?run.final.pdfs:completedPdfs;
       single.structuredContent={...single.structuredContent,pdf:{...run.final,pdfs,nextStep:clinicNextStep(paperKeys,reprintAttemptId)}};

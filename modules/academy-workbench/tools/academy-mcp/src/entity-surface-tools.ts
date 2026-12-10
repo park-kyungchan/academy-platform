@@ -21,6 +21,7 @@ import {needsReconciliation,studentExecutions} from './dailyrecord-workflow.ts';
 import {preResolvedBindingsSchema} from './book-key-resolver.ts';
 import type {OfficialReportPdfService} from './official-report-pdf.ts';
 import type {PaperPrintPdfService} from './paper-print-pdf.ts';
+import {paperPrintInputRefusal,savedClinicStudentKey} from './paper-print-input.ts';
 
 export interface EntityPorts {entity:EntityReadContext;html:HtmlReadPort}
 export interface SurfaceDeps {
@@ -54,7 +55,7 @@ export const officialReportSchema=z.object({
   reportType:z.enum(['cism','diag','new_diag','formative','ganga','na_score','smart_book']),...student,
   testingNo:text.optional(),classNo:text.optional(),bookCode:text.optional(),paperNo:text.optional(),applyCode:text.optional(),date:text.optional(),renderPdf:z.boolean().optional(),outputPath:z.string().max(512).optional(),
 });
-export const paperPrintSchema=z.object({paperNo:text.optional(),printCase:z.enum(['teacher_paper','student_paper','answer_paper']).optional(),testingNo:text.optional(),attemptId:text.optional(),...student,outputPath:z.string().max(512).optional()});
+export const paperPrintSchema=z.object({paperNo:text.optional(),printCase:z.enum(['teacher_paper','student_paper','answer_paper']).optional(),testingNo:text.optional(),attemptId:text.optional(),savedClinic:z.boolean().optional(),...student,outputPath:z.string().max(512).optional()});
 /** The review of a DailyRecord write, or (reconcile true / resolution given) the reconcile of uncertain dispatches. All members optional at the schema: the service names what is missing. */
 export const dailyRecordReviewToolSchema=z.object({
   ...dailyRecordReviewSchema.partial().shape,
@@ -173,15 +174,21 @@ export function registerEntitySurface(server:McpServer,deps:SurfaceDeps){
       }catch(error){return toEntityFailure(error,['academy_official_report_get']);}
     },{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true});
   add(server,'academy_paper_print_pdf_get','Print PDFs of a paper, score paper, or saved clinic attempt',
-    'Native PDFs made on the PC. paperNo (+printCase, default teacher_paper) prints the paper; testingNo + student prints that attempt\'s score paper; attemptId reprints a saved clinic paper (24h, read-only).',
+    'Native PDFs made on the PC. paperNo (+printCase, default teacher_paper) prints the paper; testingNo + student prints that attempt\'s score paper; attemptId reprints a saved clinic paper (kept copy, read-only); savedClinic true + testingNo (the clinic\'s source attempt) + student reprints the newest saved clinic paper of that attempt from the same kept copy (similar + answer, read-only; clinic_paper_not_retained when none is held).',
     paperPrintSchema,async input=>{
       try{
         const out=input.outputPath!==undefined?{outputPath:input.outputPath}:{};
-        // MJ-5: modes do not mix; neither member silently wins.
-        if(input.attemptId!==undefined&&(input.paperNo!==undefined||input.testingNo!==undefined)){
-          return invalid('paper_print_mode_conflict',['attemptId',...(input.paperNo!==undefined?['paperNo']:[]),...(input.testingNo!==undefined?['testingNo']:[])],'Give paperNo, testingNo with the student, or attemptId (clinic reprint), not more than one.').structuredContent;
+        // MJ-5: modes do not mix; neither member silently wins (src/paper-print-input.ts, shared with the neutral bridge).
+        const refusal=paperPrintInputRefusal(input);
+        if(refusal)return invalid(refusal.reasonCode,refusal.checked,refusal.nextAction).structuredContent;
+        if(input.savedClinic===true){
+          // R3a: a studentKey alone is used as given, with no roster read; a name is resolved through the roster.
+          if(!input.studentKey&&!input.studentName)return invalid('student_selector_required',['studentKey','studentName'],'Pass studentKey, studentName or both.').structuredContent;
+          if(!input.studentName&&!/^[1-9][0-9]{0,15}$/.test(input.studentKey))return invalid('student_key_invalid',['studentKey'],'studentKey is a decimal LMS key.').structuredContent;
+          if(input.studentName&&!deps.ports)return unavailableData();
+          const studentKey=await savedClinicStudentKey(input,async()=>await studentOf(deps.ports!().entity,input));
+          return await deps.paperPrint.get({source:'clinic_saved',testingNo:input.testingNo,studentKey,...out});
         }
-        if(input.testingNo!==undefined&&input.paperNo!==undefined)return invalid('paper_no_testing_no_conflict',['paperNo','testingNo'],'Give paperNo (print the paper) or testingNo with the student (print that attempt\'s score paper), not both.').structuredContent;
         if(input.attemptId!==undefined){
           return await deps.paperPrint.get({source:'clinic_attempt',attemptId:input.attemptId,...out});
         }

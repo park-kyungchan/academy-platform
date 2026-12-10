@@ -3,7 +3,7 @@ import {chmodSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,symlink
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
-import {DEFAULT_FOLDERS_CONFIG,DEFAULT_RCLONE_CONFIG,driveTarget,loadDriveFolders,uploadToDrive,type DriveFolders,type UploadOptions} from '../scripts/academy-gdrive-upload.ts';
+import {DEFAULT_FOLDERS_CONFIG,DEFAULT_RCLONE_CONFIG,classifyRcloneError,driveTarget,loadDriveFolders,uploadToDrive,type DriveFolders,type UploadOptions} from '../scripts/academy-gdrive-upload.ts';
 
 // scripts/academy-gdrive-upload.ts (specs/academy-mcp/pc-executor.md PC-R4) against a fake `rclone` shell script: no network, no Drive, no credential.
 const script=resolve(import.meta.dir,'../scripts/academy-gdrive-upload.ts');
@@ -27,6 +27,8 @@ beforeAll(()=>{
   writeFileSync(fake,`#!/bin/sh
 S=${state}
 printf '%s|%s|%s\\n' "$HOME" "$RCLONE_CONFIG" "$*" >> $S/calls.log
+if [ "$1" = copyto ] && [ -f $S/sleep ]; then cat $S/stderr >&2; sleep 5; exit 1; fi
+if [ "$1" = copyto ] && [ -f $S/stderr ]; then cat $S/stderr >&2; exit 1; fi
 case "$1" in
   mkdir) ;;
   lsjson) if [ -f $S/remote.json ]; then cat $S/remote.json; else echo '[]'; fi ;;
@@ -48,7 +50,7 @@ esac
   chmodSync(fake,0o755);
 });
 afterAll(()=>{rmSync(base,{recursive:true,force:true});for(const k of ENV_KEYS){if(savedEnv[k]===undefined)delete process.env[k];else process.env[k]=savedEnv[k];}});
-const reset=(mode='ok')=>{for(const f of ['calls.log','remote.json'])rmSync(join(state,f),{force:true});writeFileSync(join(state,'mode'),mode);};
+const reset=(mode='ok')=>{for(const f of ['calls.log','remote.json','stderr','sleep'])rmSync(join(state,f),{force:true});writeFileSync(join(state,'mode'),mode);};
 const calls=()=>existsSync(join(state,'calls.log'))?readFileSync(join(state,'calls.log'),'utf8').trim().split('\n'):[];
 const options=(over:Partial<UploadOptions>={}):UploadOptions=>({kind:'course_book',file:pdf,student:'Invented Student',book:'Invented Book 1-1',period:'2040.01-2040.03',version:'20400116',
   allowRoots:[root],rcloneBin:fake,foldersConfig:foldersPath,...over});
@@ -233,5 +235,43 @@ describe('academy-gdrive-upload (PC-R4)',()=>{
     const text=readFileSync(script,'utf8');
     expect(/@[a-z0-9-]+\.[a-z]{2,}/i.test(text)).toBe(false);
     expect(/['"`]1[A-Za-z0-9_-]{27,43}['"`]/.test(text)).toBe(false);
+  });
+});
+
+describe('academy-gdrive-upload Drive error codes (PC-R4)',()=>{
+  // Invented rclone stderr in the shapes rclone prints after its 3 retries (no real account, path or ID).
+  const LOG=(msg:string)=>[1,2,3].map(n=>`2040/01/16 09:00:0${n} ERROR : Invented file.pdf: Failed to copy: ${msg}`).join('\n')+'\n2040/01/16 09:00:04 ERROR : Attempt 3/3 failed with 1 errors and: '+msg+'\n';
+  const CASES:[string,string][]=[
+    ['googleapi: Error 403: The user\'s Drive storage quota has been exceeded., storageQuotaExceeded','drive_quota_exceeded'],
+    ['googleapi: Error 403: User Rate Limit Exceeded. Rate of requests for user exceed configured project quota., userRateLimitExceeded','drive_rate_limited'],
+    ['googleapi: Error 429: Too many requests, rateLimitExceeded','drive_rate_limited'],
+    // The API's per-minute query quota is a rate limit, not a full Drive.
+    ['googleapi: Error 403: Quota exceeded for quota metric \'Queries\' and limit \'Queries per minute\' of service \'drive.googleapis.com\', quotaExceeded','drive_rate_limited'],
+    ['googleapi: Error 429: Quota exceeded for quota metric \'Queries\', quotaExceeded','drive_rate_limited'],
+    ['couldn\'t fetch token: invalid_grant: maybe token expired? - try refreshing with "rclone config reconnect gdrive-academy:"','drive_auth_failed'],
+    ['googleapi: Error 401: Invalid Credentials, authError','drive_auth_failed'],
+    ['directory not found','drive_not_found'],
+    ['googleapi: Error 404: File not found: 1InventedFolderId000., notFound','drive_not_found'],
+    ['unexpected EOF','rclone_failed'],
+  ];
+  test('pc_executor_pcr4_rclone_stderr_maps_to_fixed_drive_codes',async()=>{
+    for(const [msg,code] of CASES){
+      expect(classifyRcloneError(LOG(msg))).toBe(code);
+      reset();writeFileSync(join(state,'stderr'),LOG(msg));
+      const result=await uploadToDrive(options());
+      expect(result.status).toBe('failed');
+      expect((result as {reasonCode:string}).reasonCode).toBe(code);
+      // Only the code: no stderr text, no path, no Drive message.
+      const text=JSON.stringify(result);
+      for(const leak of ['Invented file','ERROR','googleapi','Attempt',root,base,'rclone config'])expect(text).not.toContain(leak);
+    }
+    expect(classifyRcloneError('')).toBe('rclone_failed');
+  });
+
+  test('pc_executor_pcr4_a_killed_rclone_is_rclone_failed_whatever_its_stderr',async()=>{
+    reset();writeFileSync(join(state,'stderr'),LOG('googleapi: Error 429: Too many requests, rateLimitExceeded'));writeFileSync(join(state,'sleep'),'1');
+    const result=await uploadToDrive({...options(),timeoutMs:500});
+    expect(result).toMatchObject({status:'failed',reasonCode:'rclone_failed'});
+    expect(JSON.stringify(result)).not.toContain('googleapi');
   });
 });

@@ -12,7 +12,7 @@ import {
 import {pcPaperExecutor,type PcPaperExecutor} from './pc-paper-executor.ts';
 import {officialReportPath,outputPathSyntaxValid,qualifiedOutputRoot} from './official-report-pdf.ts';
 import {PaperPrintPdfService,type PrintedPdf} from './paper-print-pdf.ts';
-import {CLINIC_ATTEMPT_ID_RE,deleteClinicReprint} from './clinic-reprint-cache.ts';
+import {CLINIC_ATTEMPT_ID_RE} from './clinic-reprint-cache.ts';
 import {readFailureResult} from './read-failure.ts';
 
 /** Lock-free uid 10000 `pc_render` non-MCP stdio endpoint: reads one JSON operation over async stdin (<= 32 MiB),
@@ -195,9 +195,7 @@ export async function executePcRenderOperation(
       },
     });
     if(emitted.length)await Promise.all(emitted);
-    if(answer.status==='rendered'&&op.payload.reprintAttemptId){
-      deleteClinicReprint(join(ctx.artifactsRoot,'clinic-write','reprint'),op.payload.reprintAttemptId);
-    }
+    // The reprint copy is kept after a render too (permanent cache, pc-paper-executor R16).
     return answer as unknown as Record<string,unknown>;
   }catch(error){
     return {
