@@ -391,20 +391,56 @@ function createFakeLmsTransport(options?: {
 
     if (parsed.pathname === '/servlet/controller.common.TestpageSelectExServlet') {
       if (pProcess === 'getWrongAnswerNoteResult') {
+        // The live contract: `answerNoteResult` with string-key lists answers `ok`; a `condition`
+        // object or number lists answer `fail` (docs/designs/academy-mcp-v3-optimize.md P1-1).
+        let note: Record<string, unknown> | null = null;
+        try {
+          note = JSON.parse(form.get('answerNoteResult') ?? 'null');
+        } catch {
+          note = null;
+        }
+        const lists = note ? [note.courseKeyList, note.bookNoList, note.userKeyList] : [];
+        const stringLists =
+          lists.length === 3 &&
+          lists.every((l) => Array.isArray(l) && l.length === 1 && typeof l[0] === 'string');
+        if (!stringLists) return Response.json({ result: 'fail' });
         return Response.json({
-          result: 'OK',
-          wrong_answer_list: [
-            { testing_no: '6101', title: '[필수예제] 4-5 Synthetic Section', apply_date: '2026-10-12' },
+          result: 'ok',
+          noteResultList: [
+            {
+              pri_no: 77001,
+              cls_no: 0,
+              p_no: 4001,
+              testing_no: 6101,
+              testing_name: '[필수예제] 4-5 Synthetic Section',
+              apply_date: '2026-10-12',
+            },
           ],
         });
       }
       if (pProcess === 'getStudyResultSingleTestingSingleUser') {
+        let cond: Record<string, unknown> = {};
+        try {
+          cond = JSON.parse(form.get('condition') ?? '{}');
+        } catch {
+          cond = {};
+        }
+        const scoreView =
+          typeof cond.testing_no === 'number' &&
+          typeof cond.pri_no === 'number' &&
+          (cond.score as Record<string, unknown> | undefined)?.create === 1;
+        if (!scoreView) return Response.json({ result: 'fail' });
         return Response.json({
-          result: 'OK',
-          item_list: [
-            { ordinal: 1, scoring_result: 'O' },
-            { ordinal: 2, scoring_result: 'X' },
-            { ordinal: 3, scoring_result: 'O' },
+          result: 'ok',
+          print_list: [
+            {
+              sub_title: '[필수예제] 4-5 Synthetic Section',
+              exam_list: [
+                { exam_no: 1, scoring_result: 'O' },
+                { exam_no: 2, scoring_result: 'X' },
+                { exam_no: 3, scoring_result: 'O' },
+              ],
+            },
           ],
         });
       }
