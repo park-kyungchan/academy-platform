@@ -128,17 +128,23 @@ function mobileRedirectRequestRole(method:string|undefined,parsed:URL,body?:unkn
 /** TestpageSelectExServlet (specs/academy-mcp/gated-writes.md "Request classes"; lmsRouteRegistry.ts testpageSelectExRequestEffect):
  * `getWrongAnswerNoteResult` and `getTestExamList` are read; the three score and clinic operations are read only when the
  * `condition` member parses and none of `incorrect.create`, `similar.create`, `advance.create` equals 1, else write (an absent
- * or malformed `condition` is write). Any other operation is write. Never by HTTP method. */
+ * or malformed `condition`, or more than one `condition`, is write); the vendor's report request exactly as probed (single-user operation,
+ * exactly its eight keys, the four other flags exactly `{create:0}`, `report` exactly `{create:1}`) is read. Any other operation is write. Never by HTTP method. */
 const testpagePath=servlet+'common.TestpageSelectExServlet';
 const testpageConditionOperations=new Set(['getStudyResultSingleTestingSingleUser','getStudyResultSingleTestingMultiUser','getStudyResultMultiTestingMultiUser']);
+const vendorReportKeys=['testing_no','pri_no','student_name','score','incorrect','similar','advance','report'];
+const onlyCreate=(m:any,v:number)=>m!==null&&typeof m==='object'&&!Array.isArray(m)&&Object.keys(m).length===1&&m.create===v;
 export function testpageRequestRole(operation:string,body?:unknown):LmsRequestRole{
  if(operation==='getWrongAnswerNoteResult'||operation==='getTestExamList')return 'read';
  if(!testpageConditionOperations.has(operation))return 'write';
  const form=typeof body==='string'?new URLSearchParams(body):body instanceof URLSearchParams?body:null;
- const raw=form?.get('condition');
- if(typeof raw!=='string')return 'write';
- let condition:any;try{condition=JSON.parse(raw);}catch{return 'write';}
+ const all=form?.getAll('condition')??[];
+ if(all.length!==1)return 'write';
+ let condition:any;try{condition=JSON.parse(all[0]!);}catch{return 'write';}
  if(condition===null||typeof condition!=='object'||Array.isArray(condition))return 'write';
+ // The vendor's report request exactly as probed on 2026-12-10 (one form only) is read.
+ if(operation==='getStudyResultSingleTestingSingleUser'&&Object.keys(condition).length===vendorReportKeys.length&&vendorReportKeys.every(k=>Object.hasOwn(condition,k))
+  &&['score','incorrect','similar','advance'].every(k=>onlyCreate(condition[k],0))&&onlyCreate(condition.report,1))return 'read';
  for(const flag of ['incorrect','similar','advance','report']){
   const member=condition[flag];
   if(member!==undefined&&(member===null||typeof member!=='object'||Array.isArray(member)))return 'write';

@@ -26,6 +26,7 @@ import {applyJournalHttpAction,validateJournalHttpAction,assertJournalWireQualif
 import {parseItemMetadata} from './itemMetadataRead';
 import {selectSourceFunction} from './sourceFunctionText';
 import {inspectAssessmentSearchMetadata,inspectStudentNameSearch,parseScoreView} from './assessmentReadProtocol';
+import {reportItemForm,parseReportItem,type VendorReportTypeCode} from './paperPrintRead';
 import {PAPER_EXAM_LIST_PATH,paperExamListForm,parsePaperExamList,paperPrintSourceForm,parsePaperPrintSource,resultPrintListForm,parseResultPrintList,type PaperExamRow,type PaperPrintCase} from './paperPrintRead';
 import {COURSE_BOOK_REPORT_PATH,readCourseBookReportEnvelope,verifyCourseBookReport,type CourseBookReport} from './courseBookReport';
 import {isLoginOrSessionPage,isStaleSessionText} from './lmsSessionText';
@@ -1596,6 +1597,12 @@ export class AcademyHttpClient {
   async readResultPrintList(testingNo:string,studentKey:string):Promise<Record<string,unknown>[]>{
     const form=resultPrintListForm(testingNo,studentKey);
     return parseResultPrintList(await this.#historicalPost(PAPER_EXAM_LIST_PATH,form,form.p_process),studentKey);
+  }
+  /** The vendor's report request of one attempt (`report.create` 1 and nothing else created: a read, lmsRouteRegistry.ts): the
+   * StudyQReport report type the LMS prints the attempt as, and its class key (paperPrintRead.ts parseReportItem). */
+  async readReportItem(testingNo:string,studentKey:string,studentName:string):Promise<{reportType:VendorReportTypeCode;classNo:string}>{
+    const form=reportItemForm(testingNo,studentKey,studentName);
+    return parseReportItem(await this.#historicalPost(PAPER_EXAM_LIST_PATH,form,form.p_process),testingNo,studentKey);
   }
   /** The school key (`sk`) and teacher key (`uk`) of the signed-in principal, which the page passes with a print command. */
   paperPrintPrincipal():{schoolKey:string;teacherKey:string}{

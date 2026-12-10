@@ -272,6 +272,11 @@ const catalog={
   clinic_reprint_unavailable:['endpoint_absence','src/paper-print-pdf.ts:get'],
   clinic_paper_not_retained:['partial_coverage','src/clinic-reprint-cache.ts:findClinicReprintByScope'],
   formative_source_incomplete:['partial_coverage','src/pc-executor.ts:formativeInputGaps'],
+  // The LMS report request of one attempt (report.create 1 alone, a read; apps/academy/dc-gang-a/src/lms/paperPrintRead.ts).
+  report_item_unverified:['contract_drift','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:parseReportItem'],
+  report_item_type_unqualified:['contract_drift','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:parseReportItem'],
+  report_item_student_name_invalid:['input_validation','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:reportItemForm'],
+  report_item_student_name_unresolved:['input_validation','src/native-dailyrecord-backend.ts:readReportItem'],
   paper_print_mode_conflict:['input_validation','src/entity-surface-tools.ts:paperPrint'],
   paper_no_invalid:['input_validation','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:paperExamListForm'],
   paper_exam_sel_type_unqualified:['contract_drift','apps/academy/dc-gang-a/src/lms/paperPrintRead.ts:parsePaperExamList'],
@@ -382,7 +387,10 @@ function checkedFor(causeClass:CauseClass,code:string,evidenceLocator:string,sou
   return [causeClass];
 }
 function nextActionFor(causeClass:CauseClass,code:string):string{
-  if(code==='formative_source_incomplete')return 'FaView answers no data for parts StudyQReport draws for a formative report (failure.checked names them), so the PC is not used: the exe crashes on such input. Read the report without renderPdf (decoded view); a printable formative report needs the LMS report request, which this server classes as a write.';
+  if(code==='formative_source_incomplete')return 'The LMS prints this attempt as a formative report (report_type 17), and FaView answers no data for parts StudyQReport draws for it (failure.checked names them), so the PC is not used: the exe crashes on such input. Read the report without renderPdf (decoded view).';
+  if(code==='report_item_unverified')return 'The LMS report request of the attempt answered another shape, attempt or student; nothing was rendered. Check the attempt (testingNo) and the student.';
+  if(code==='report_item_type_unqualified')return 'The LMS prints this attempt as a report type this server does not render (only 16, 17, 18 and 20); nothing was rendered.';
+  if(code==='report_item_student_name_invalid'||code==='report_item_student_name_unresolved')return 'The LMS report request needs the student\'s roster name; pass studentName (or a studentKey on the roster).';
   if(code==='clinic_paper_not_retained')return 'The LMS keeps no copy of a saved clinic paper (its print list has no paper key) and no reprint copy is held here; printing it again needs a new clinic save (academy_clinic_paper_review, then _save with printPdf and the teacher\'s approval). Never re-save without that approval.';
   if(code==='archived_book_no_unrecorded')return 'Supply bookNo alongside courseKey or verify textbook number in LMS.';
   if(code==='authentication_required'||code==='source_authentication_failed'||code.endsWith('_authentication_required')||code==='fresh_authentication_attempt_required'||code==='source_login_challenge')return 'Refresh the owner LMS session and retry the request.';

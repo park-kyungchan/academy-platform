@@ -89,6 +89,7 @@ interface SourcePort {
   /** One read-only report view of ReportViewServlet (specs/academy-mcp/direct-key-lookup.md R8): its POST form is
    * made and the view name validated by the client (reportViewClient.ts); the answer is the view's JSON. */
   readReportView?(view:string,params:Record<string,unknown>):Promise<Record<string,unknown>>;
+  readReportItem?(testingNo:string,studentKey:string,studentName:string):Promise<{reportType:16|17|18|20;classNo:string}>;
 }
 type HistoricalKeys={teacherLabel:string;studentKey:string;studentName:string;courseKey:string;bookNo:string};
 type LiveBinding={courseKey:string;bookNo:string;studentKey:string;bookLabel:string};
@@ -208,7 +209,7 @@ export interface OwnerSessionBinding {
 /** Client methods that write (`applyCismField`, `applyJournalAction`, `writeExamGet`, `writeExamMultipart`, a future `save…` or `create…`): never replayed. */
 const NON_REPLAYABLE_METHOD=/^(?:apply|write|save|create|submit|update|delete|set|send)[A-Z]/;
 /** Client methods whose LMS route succeeds even on a dead Tomcat session (`TestpageSelectExServlet`); never extend `lms-session.json` TTL based on these alone. */
-const SESSIONLESS_READ_METHODS=new Set(['postTestpageSelectEx','readPaperExamList','readPaperPrintSource','readResultPrintList']);
+const SESSIONLESS_READ_METHODS=new Set(['postTestpageSelectEx','readPaperExamList','readPaperPrintSource','readResultPrintList','readReportItem']);
 const isAuthFailure=(error:unknown)=>error instanceof Error&&(error.name==='StaleSessionError'||error.constructor.name==='StaleSessionError'||error.message==='authentication_required');
 export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRecordWriteBackend {
   #ready:Promise<unknown>|undefined;
@@ -305,6 +306,15 @@ export class NativeDailyRecordBackend implements DailyRecordReadBackend,DailyRec
     await this.#authenticate();
     const raw=await this.client.readReportView(input.view,{testingNo:input.testingNo,studentKey:student.studentId,classNo:input.classNo,...(input.limitDate!==undefined?{limitDate:input.limitDate}:{})});
     return {student,raw};
+  }
+  /** The report type the LMS prints one attempt as (the vendor's report request, a read): the student by the rule of
+   * readStudentReportView, whose roster name the request carries (`report_item_student_name_unresolved` without one). */
+  async readReportItem(input:{displayName?:string;studentKey?:string;testingNo:string}):Promise<{reportType:16|17|18|20;classNo:string}>{
+    if(!this.client.readReportItem)throw Error('report_view_source_port_unavailable');
+    const student=await this.#resolveReportStudent({displayName:input.displayName,studentKey:input.studentKey});
+    if(!student.displayName)throw Error('report_item_student_name_unresolved');
+    await this.#authenticate();
+    return this.client.readReportItem(input.testingNo,student.studentId,student.displayName);
   }
   /** `SmartBookReportView` of one student and book for academy_official_report_get, under the student rule of
    * readStudentReportView. */

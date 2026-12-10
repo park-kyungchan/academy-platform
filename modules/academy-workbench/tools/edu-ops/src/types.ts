@@ -1,3 +1,4 @@
+import { isVendorReportRequest, TESTPAGE_SELECT_EX_PATH } from '../../../../../apps/academy/dc-gang-a/src/lms/lmsRouteRegistry.ts';
 import {
   assertReadModeRequest,
   requestEffect,
@@ -308,8 +309,22 @@ export function guardReadOnlyRequest(url: string, init: RequestInit = {}): void 
   } else if (init.body instanceof URLSearchParams) {
     conditions.push(...init.body.getAll('condition'));
   }
-  for (const c of conditions) {
-    assertNoTestpageCreateFlags(c);
+  // The vendor's report request exactly as probed (one form body condition, isVendorReportRequest) is the one create flag a read
+  // may send: `edu-ops report formative` (readReportItem). Every other condition with a create flag 1 is refused.
+  const formOnly = parsed.searchParams.getAll('condition').length === 0 && conditions.length === 1;
+  let vendorReport = false;
+  if (formOnly && parsed.pathname === TESTPAGE_SELECT_EX_PATH) {
+    const form = typeof init.body === 'string' ? new URLSearchParams(init.body) : (init.body as URLSearchParams);
+    try {
+      vendorReport = isVendorReportRequest(form.get('p_process') ?? '', JSON.parse(conditions[0]!));
+    } catch {
+      vendorReport = false;
+    }
+  }
+  if (!vendorReport) {
+    for (const c of conditions) {
+      assertNoTestpageCreateFlags(c);
+    }
   }
   assertReadModeRequest(init.method, parsed, init.body);
 }
