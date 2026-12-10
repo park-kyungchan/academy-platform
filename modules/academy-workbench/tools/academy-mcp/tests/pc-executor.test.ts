@@ -585,6 +585,9 @@ describe('one call streaming, ownership, recovery and caps',()=>{
     expect(await code(render(w,'word.pdf'))).toEqual({code:'pc_executor_timeout',pcCleanup:'incomplete'});
     const h=await fixture({hangAfterSent:true},{},{deadlineMs:400,recoveryGraceMs:5000});
     expect(await code(render(h,'hang.pdf'))).toEqual({code:'pc_executor_timeout',pcCleanup:'uncertain'});
+    // The step's own limit (not the deadline) passing after __ACADEMY_READY__: the PC answered, so the exe window passed.
+    const hs=await fixture({hangAfterSent:true},{},{stepTimeoutMs:100,exeWaitMs:50,deadlineMs:5000,recoveryGraceMs:5000});
+    expect(await code(render(hs,'hang-step.pdf'))).toEqual({code:'pc_executor_timeout',pcCleanup:'uncertain'});
   });
 
   test('pc_executor_unreachable_and_host_key_mismatch',async()=>{

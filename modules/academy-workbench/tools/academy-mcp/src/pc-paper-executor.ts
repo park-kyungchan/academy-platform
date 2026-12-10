@@ -347,7 +347,10 @@ export function pcPaperExecutor(config:PcExecutorConfig,options:PcExecutorOption
       throw new PcExecutorError('pc_busy','uncertain');
     }
 
-    const connErr=connectFailure(ran,byDeadline);
+    // A timeout after the PC answered __ACADEMY_READY__ is the remote program's window passing, not a lost connection
+    // (a lost connection ends ssh with 255 through ServerAliveInterval/CountMax): name it pc_executor_timeout.
+    const connErr0=connectFailure(ran,byDeadline);
+    const connErr=(connErr0==='pc_unreachable'&&ran.timedOut&&readyReceived)?'pc_executor_timeout':connErr0;
     if(connErr==='pc_host_key_mismatch'||connErr==='pc_unreachable'){
       throw new PcExecutorError(connErr,effectiveCleanup);
     }
