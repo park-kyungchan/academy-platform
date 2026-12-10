@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { ASSESSMENT_CODE_LABELS, withAssessmentLabel, withCodeLabels } from '../src/readers.ts';
+import { ASSESSMENT_CODE_LABELS, withAssessmentLabel as label0, withCodeLabels } from '../src/readers.ts';
+
+type Field = { field: string; value?: unknown; label?: unknown };
+const withAssessmentLabel = (f: Field): Field => label0<Field>(f);
 
 describe('dailyrecord code labels come from the page radio table', () => {
   test('each code of the two assessment fields gets its label; previous homework has no C+', () => {
