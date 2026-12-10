@@ -632,12 +632,13 @@ export class StreamingPdfSink {
   commit(expectedSha256:string):{ok:true;sha256:string}|{ok:false;code:string;detailCode?:PcOutputDiagnostic['detailCode']}{
     try{
       if(this.failedCode==='pc_pdf_size_exceeded')return {ok:false,code:'pc_output_invalid',detailCode:'pc_pdf_size_exceeded'};
+      if(this.failedCode==='pc_executor_failed')return {ok:false,code:'pc_executor_failed',detailCode:'pc_stream_invalid'};
       if(this.failedCode)return {ok:false,code:this.failedCode};
       if(this.fd===null||this.totalBytes===0)return {ok:false,code:'pc_output_invalid',detailCode:'pc_pdf_header_or_producer_invalid'};
       closeSync(this.fd);
       this.fd=null;
       const actualSha=this.hash.digest('hex');
-      if(!/^[0-9a-f]{64}$/.test(expectedSha256)||actualSha!==expectedSha256)return {ok:false,code:'pc_executor_failed'};
+      if(!/^[0-9a-f]{64}$/.test(expectedSha256)||actualSha!==expectedSha256)return {ok:false,code:'pc_executor_failed',detailCode:'pc_stream_invalid'};
       if(this.header.toString('latin1')!=='%PDF-'||!this.producer?.startsWith(PC_PDF_PRODUCER)){
         return {ok:false,code:'pc_output_invalid',detailCode:'pc_pdf_header_or_producer_invalid'};
       }

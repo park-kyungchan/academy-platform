@@ -228,6 +228,7 @@ const runBody=()=>{
     for(let o=0;o<pdfBytes.length;o+=49152){
       writeLine('__ACADEMY_CHUNK__:'+pdfBytes.subarray(o,Math.min(pdfBytes.length,o+49152)).toString('base64'));
     }
+    if(scenario.badChunk)writeLine('__ACADEMY_CHUNK__:!!not-base64!!');
     if(scenario.dropMidPdfStream){process.exit(255);}
     writeLine('__ACADEMY_END__:'+(scenario.emptySha?'':(scenario.corruptSha?'0'.repeat(64):ownedPdfMeta.sha256)));
     if(scenario.skipAckWait){process.exit(0);}
@@ -281,7 +282,7 @@ type Scenario={
   hang?:string[];sshFail?:Record<string,{code:number;stderr?:string}>;raceOutput?:string;busy?:boolean;
   dropPreReady?:boolean;dropPreReadyCode?:number;dropAfterReady?:boolean;dropAfterReadyCode?:number;
   dropAfterSent?:boolean;dropAfterSentCode?:number;dropAfterSentStderr?:string;hangAfterSent?:boolean;
-  dropMidPdfStream?:boolean;emptySha?:boolean;corruptSha?:boolean;skipAckWait?:boolean;cleanupFail?:boolean;
+  dropMidPdfStream?:boolean;badChunk?:boolean;emptySha?:boolean;corruptSha?:boolean;skipAckWait?:boolean;cleanupFail?:boolean;
   nativeInterferenceDuringRun?:boolean;checkToDeleteInterference?:boolean;nativePidAtDelete?:boolean;
   interveningNativePdf?:string;leaveResultUnchanged?:boolean;largeBeforePad?:number;largeResultPad?:number;
   emitUnterminatedLine?:boolean;
@@ -696,6 +697,18 @@ describe('U7b C: the report executor names the check of a pc_output_invalid',()=
       expect({label,diagnostic:error!.diagnostic as unknown}).toEqual({label,diagnostic:{detailCode,...meta} as unknown});
       const answer:any={...readFailureResult(error,'official_report_unqualified_no_automatic_retry'),...pcDiagnosticOf(error)};
       expect({label,locator:answer.failure.evidenceLocator,pcDiagnostic:answer.pcDiagnostic?.detailCode}).toEqual({label,locator:'src/pc-executor.ts:render',pcDiagnostic:detailCode});
+    }
+  });
+
+  test('pc_executor_a_broken_pdf_stream_carries_pc_stream_invalid_and_the_report_locator',async()=>{
+    for(const [label,scenario] of [['sha mismatch',{corruptSha:true}],['chunk not base64',{badChunk:true}]] as [string,Scenario][]){
+      const f=await fixture({...scenario,result:pdf(),made:[{name:N,content:HARU}]},{});
+      let error:PcExecutorError|null=null;
+      try{await render(f,'stream.pdf');}catch(e){error=e as PcExecutorError;}
+      expect({label,message:error?.message,detail:error?.diagnostic?.detailCode}).toEqual({label,message:'pc_executor_failed',detail:'pc_stream_invalid'});
+      const answer:any={...readFailureResult(error,'official_report_unqualified_no_automatic_retry'),...pcDiagnosticOf(error)};
+      expect({label,locator:answer.failure.evidenceLocator,pcDiagnostic:answer.pcDiagnostic?.detailCode}).toEqual({label,locator:'src/pc-executor.ts:render',pcDiagnostic:'pc_stream_invalid'});
+      expect(await readdir(f.out)).toEqual([]);
     }
   });
 
