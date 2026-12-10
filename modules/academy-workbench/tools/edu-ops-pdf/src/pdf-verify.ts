@@ -59,7 +59,8 @@ export type PdfOutputDetailCode =
   | 'pc_page_count_invalid'
   | 'pc_pdf_size_exceeded'
   | 'pc_pdf_header_or_producer_invalid'
-  | 'pc_pdf_checksum_mismatch';
+  | 'pc_pdf_checksum_mismatch'
+  | 'pc_stream_invalid';
 
 export interface PdfOutputDiagnostic {
   detailCode: PdfOutputDetailCode;
@@ -86,7 +87,8 @@ export type PdfRouterReasonCode =
   | 'gcp_vm_start_timeout'
   | 'output_exists'
   | 'output_path_invalid'
-  | 'invalid_arguments';
+  | 'invalid_arguments'
+  | 'formative_source_incomplete';
 
 export class PdfRouterError extends Error {
   readonly reasonCode: PdfRouterReasonCode;
@@ -94,6 +96,8 @@ export class PdfRouterError extends Error {
   readonly pcDiagnostic?: PdfOutputDiagnostic;
   readonly executor?: PdfExecutorKind;
   readonly httpStatus?: number;
+  /** Where the check that failed lives, as the MCP's failure.evidenceLocator (set whenever a pcDiagnostic is). */
+  readonly evidenceLocator?: string;
 
   constructor(
     reasonCode: PdfRouterReasonCode,
@@ -102,6 +106,7 @@ export class PdfRouterError extends Error {
       pcDiagnostic?: PdfOutputDiagnostic;
       executor?: PdfExecutorKind;
       httpStatus?: number;
+      evidenceLocator?: string;
     },
   ) {
     super(reasonCode);
@@ -111,6 +116,8 @@ export class PdfRouterError extends Error {
     this.pcDiagnostic = options?.pcDiagnostic;
     this.executor = options?.executor;
     this.httpStatus = options?.httpStatus;
+    this.evidenceLocator =
+      options?.evidenceLocator ?? (options?.pcDiagnostic ? 'edu-ops-pdf/src/transport.ts:render' : undefined);
   }
 }
 
@@ -194,6 +201,21 @@ export function decodeCp949(bytes: Uint8Array): string {
 const numberWord = (value: string | undefined): string =>
   value !== undefined && /^[0-9]{1,64}$/.test(value) ? value.replace(/^0+(?=\d)/, '') : '0';
 
+/** The parts StudyQReport.exe report_type 17 reads without a check (the same rule as academy-mcp pc-executor.ts formativeInputGaps):
+ * block1..block13 each with a first row, and block1 row 1 columns 2-4 (date, name, school logo URL). */
+export function formativeInputGaps(blockData: Record<string, unknown>): string[] {
+  const gaps: string[] = [];
+  for (let n = 1; n <= 13; n++) {
+    const rows = blockData['block' + n];
+    if (!Array.isArray(rows) || rows.length === 0 || rows[0] === null || typeof rows[0] !== 'object' || Array.isArray(rows[0])) gaps.push('block' + n);
+  }
+  const first = Array.isArray(blockData.block1) ? (blockData.block1[0] as Record<string, unknown> | undefined) : undefined;
+  if (first && typeof first === 'object' && !Array.isArray(first)) {
+    for (const c of ['2', '3', '4']) if (typeof first[c] !== 'string' || (first[c] as string).trim() === '') gaps.push('block1.' + c);
+  }
+  return gaps;
+}
+
 export function buildReportInfo(
   reportType: PcReportType,
   keys: ReportInfoKeys,
@@ -204,6 +226,10 @@ export function buildReportInfo(
   }
   if (blockData === null || typeof blockData !== 'object' || Array.isArray(blockData)) {
     throw new PdfRouterError('pc_executor_arguments_invalid');
+  }
+  // The exe crashes on a formative input that lacks what it reads; refuse before any PC run.
+  if (reportType === 'formative' && formativeInputGaps(blockData).length > 0) {
+    throw new PdfRouterError('formative_source_incomplete', { evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:formativeInputGaps' });
   }
   // formative (FaView) answers JSON null cells; they are sent as "" exactly as academy-mcp does (pc-executor.ts reportInfo, spec R13).
   const block = cp949JsonText(
@@ -382,6 +408,7 @@ export function verifyPdfBytes(
   if (bytes.length === 0 || bytes.length > MAX_PDF_BYTES) {
     throw new PdfRouterError('pc_output_invalid', {
       executor,
+      evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:verifyPdfBytes',
       pcDiagnostic: {
         detailCode:
           bytes.length > MAX_PDF_BYTES ? 'pc_pdf_size_exceeded' : 'pc_pdf_header_or_producer_invalid',
@@ -394,6 +421,7 @@ export function verifyPdfBytes(
   if (header !== PC_PDF_MAGIC) {
     throw new PdfRouterError('pc_output_invalid', {
       executor,
+      evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:verifyPdfBytes',
       pcDiagnostic: {
         detailCode: 'pc_pdf_header_or_producer_invalid',
         bytes: bytes.length,
@@ -401,10 +429,13 @@ export function verifyPdfBytes(
     });
   }
 
+  // StudyQReport writes `Haru Free PDF Library 2.0.8` (the version follows the name): the name is a prefix, as in academy-mcp
+  // (pc-executor.ts StreamingPdfSink.commit, spec pc-executor R8).
   const producer = extractPdfProducer(bytes);
-  if (producer !== PC_PDF_PRODUCER) {
+  if (producer === null || !producer.startsWith(PC_PDF_PRODUCER)) {
     throw new PdfRouterError('pc_output_invalid', {
       executor,
+      evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:verifyPdfBytes',
       pcDiagnostic: {
         detailCode: 'pc_pdf_header_or_producer_invalid',
         bytes: bytes.length,
@@ -417,6 +448,7 @@ export function verifyPdfBytes(
     if (!SHA256_HEX_RE.test(expectedSha256) || actualSha256 !== expectedSha256.toLowerCase()) {
       throw new PdfRouterError('pc_output_invalid', {
         executor,
+        evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:verifyPdfBytes',
         pcDiagnostic: {
           detailCode: 'pc_pdf_checksum_mismatch',
           bytes: bytes.length,
@@ -508,6 +540,7 @@ export function commitVerifiedTempPdfAtomically(
     if (!st.isFile() || st.size === 0 || st.size > MAX_PDF_BYTES) {
       throw new PdfRouterError('pc_output_invalid', {
         executor: options?.executor,
+        evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:commitVerifiedTempPdfAtomically',
         pcDiagnostic: {
           detailCode:
             st.size > MAX_PDF_BYTES ? 'pc_pdf_size_exceeded' : 'pc_pdf_header_or_producer_invalid',

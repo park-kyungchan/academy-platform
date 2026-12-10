@@ -22,6 +22,14 @@ import {
   type ReportInfoKeys,
 } from './pdf-verify.ts';
 
+/** The exe's `result` as a fixed word, never its text (as academy-mcp pcOutputDiagnostic): a short word, else its JS type. */
+/** A `pdf_list` entry's `pdf_type` as a fixed word (as academy-mcp pc-executor.ts does): free text becomes its type name. */
+export const pcPdfTypeWord = (e: unknown): string =>
+  e !== null && typeof e === 'object' && !Array.isArray(e) ? pcResultWord((e as { pdf_type?: unknown }).pdf_type) : 'non_object';
+
+export const pcResultWord = (v: unknown): string =>
+  typeof v === 'string' && /^[A-Za-z0-9_]{1,24}$/.test(v) ? v : typeof v;
+
 /**
  * Tailscale SSH streaming transport for unmodified StudyQ Windows executables:
  * - Official reports: `StudyQReport.exe`
@@ -262,7 +270,7 @@ export function buildReportPowerShellScript(
     "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();$sha.Dispose();",
     "  AcaOut ('__ACADEMY_END__:'+$psh);",
     '}',
-    "if($np){$pf=Join-Path $d $np;if([IO.File]::Exists($pf)){Remove-Item -LiteralPath $pf -Force -ErrorAction SilentlyContinue};if($rNew -and [IO.File]::Exists($r)){Remove-Item -LiteralPath $r -Force -ErrorAction SilentlyContinue};if([IO.File]::Exists($i)){Remove-Item -LiteralPath $i -Force -ErrorAction SilentlyContinue};AcaOut '__ACADEMY_CLEANUP__:done'}else{if([IO.File]::Exists($i)){Remove-Item -LiteralPath $i -Force -ErrorAction SilentlyContinue};AcaOut '__ACADEMY_CLEANUP__:incomplete'}",
+    "if($np){$pf=Join-Path $d $np;if([IO.File]::Exists($pf)){Remove-Item -LiteralPath $pf -Force -ErrorAction SilentlyContinue};if($rNew -and [IO.File]::Exists($r)){Remove-Item -LiteralPath $r -Force -ErrorAction SilentlyContinue};if([IO.File]::Exists($i)){Remove-Item -LiteralPath $i -Force -ErrorAction SilentlyContinue};AcaOut '__ACADEMY_CLEANUP__:done'}else{if([IO.File]::Exists($i)){Remove-Item -LiteralPath $i -Force -ErrorAction SilentlyContinue};$nw=@(Get-ChildItem -LiteralPath $d -File|Where-Object{$_.Name -like '*.pdf' -and ($bp -notcontains $_.Name)});$left=($rNew -and [IO.File]::Exists($r)) -or $nw.Count -gt 0;AcaOut ('__ACADEMY_CLEANUP__:'+$(if($left -or [IO.File]::Exists($i)){'incomplete'}else{'done'}))}",
     `AcaStampIdle ${idleMinutes};`,
     `exit $(if($to){${EXE_TIMEOUT_EXIT}}else{0})`,
     '}finally{if($lf){try{$lf.Close()}catch{}}}',
@@ -797,9 +805,18 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
     }
     if (state.streamBadChunk || ran.code !== 0) {
       closeAndUnlinkTemp();
+      // Same detail codes as academy-mcp (pc-executor.ts render): a broken stream, or a run that ended without a result.
+      const res = state.resultObj as { result?: unknown; pdf_list?: unknown } | null;
+      const resList = res && Array.isArray(res.pdf_list) ? (res.pdf_list as Array<{ pdf_type?: unknown }>) : null;
       throw new PdfRouterError('pc_executor_failed', {
         executor: params.executor,
         pcCleanup: state.cleanupState,
+        pcDiagnostic: {
+          detailCode: state.streamBadChunk ? 'pc_stream_invalid' : 'pc_result_not_ok',
+          resultStatus: res ? pcResultWord(res.result) : 'absent',
+          pdfListCount: resList ? resList.length : null,
+          pdfTypes: (resList ?? []).slice(0, 8).map(pcPdfTypeWord),
+        },
       });
     }
 
@@ -811,10 +828,9 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
     const first = list && list.length === 1 ? list[0] : null;
     const diagnosticBase = (detailCode: PdfOutputDiagnostic['detailCode']): PdfOutputDiagnostic => ({
       detailCode,
-      resultStatus:
-        parsedResult && typeof parsedResult.result === 'string' ? parsedResult.result : 'absent',
+      resultStatus: parsedResult ? pcResultWord(parsedResult.result) : 'absent',
       pdfListCount: list ? list.length : null,
-      pdfTypes: (list ?? []).slice(0, 8).map((e) => (typeof e?.pdf_type === 'string' ? e.pdf_type : 'unknown')),
+      pdfTypes: (list ?? []).slice(0, 8).map(pcPdfTypeWord),
     });
 
     if (!parsedResult || parsedResult.result !== 'ok') {

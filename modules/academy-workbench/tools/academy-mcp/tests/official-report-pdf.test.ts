@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {readFileSync} from 'node:fs';
 import {OfficialReportPdfService,officialReportPdfGetSchema,type CourseBookReportBackend} from '../src/official-report-pdf.ts';
-import {PcExecutorError,cp949JsonText,type PcExecutor,type PcRenderInput} from '../src/pc-executor.ts';
+import {PcExecutorError,cp949JsonText,formativeInputGaps,reportInfoText,type PcExecutor,type PcRenderInput} from '../src/pc-executor.ts';
 import {verifyCourseBookReport} from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport.ts';
 import {CISM_NARRATIVES,CISM_WIRE_SHA256,cismWeek,type CismBlockRead} from '../../../../../apps/academy/dc-gang-a/src/lms/cismWeeklyProtocol.ts';
 import {reportViewForm} from '../../../../../apps/academy/dc-gang-a/src/lms/reportViewClient.ts';
@@ -274,6 +274,8 @@ describe('academy_official_report_get reportType cism',()=>{
 const TESTING='901',CLASS='560077',PAPER='4401',APPLICANT='Invented Applicant',BOOK_CODE='SB-2040.inv_01';
 const viewRaw=(student=STUDENT)=>({block1:[{'1':'Invented diagnostic','2':'2040-01-10','3':student,'4':'4','5':72.5,'6':61,'7':'Line one.\\r\\nLine two.'}],
   block2:[{'1':'Invented area A','2':80,'3':60,'4':'green','5':'nice'}],block3:[{'1':2,'2':40}],block4:[{'1':1,'2':'Invented area A','3':'상','4':66,'5':'O'}],
+  // block5..block13 with a row each, so that formative (which reads every block1..block13) takes this answer too.
+  ...Object.fromEntries(Array.from({length:9},(_,i)=>['block'+(i+5),[{'1':'1','2':'Invented row'}]])),
   surplus:'kept as it is'});
 function viewFixture(name:string,raw:()=>Record<string,unknown>,fails?:PcExecutorError){
   const calls={student:[] as unknown[],applicant:[] as unknown[],book:[] as unknown[]};
@@ -289,6 +291,30 @@ function viewFixture(name:string,raw:()=>Record<string,unknown>,fails?:PcExecuto
   const root=resolve(base,name,'official-reports');
   return {calls,pc,root,service:new OfficialReportPdfService(backend,pc.executor,root,now)};
 }
+
+describe('academy_official_report_get formative input check (StudyQReport report_type 17)',()=>{
+  test('formative_with_the_parts_studyq_report_reads_missing_is_refused_before_the_pc',async()=>{
+    // The shape FaView answered on 2026-12-10 for a scored attempt (synthetic values): block1 with column 1 only, six empty blocks,
+    // block12/13 absent. StudyQReport crashes on it (0xc0000005), so the PC is never used.
+    const faView=()=>({block1:[{'1':'Invented unit test'}],block2:[],block3:[],block4:[],block5:[{'1':'','2':'','3':''}],block6:[],
+      block7:[{'1':'','2':'','3':'','4':'','5':''}],block8:[{'1':'0.0','2':'0'}],block9:[],block10:[{'1':'1','2':'3','3':'O','4':null}],block11:[]});
+    const f=viewFixture('formative-gaps',faView);
+    const answer=await f.service.get({reportType:'formative',displayName:STUDENT,params:{testingNo:TESTING,classNo:'0'},renderPdf:true}) as any;
+    expect(answer).toMatchObject({status:'unavailable',reasonCode:'formative_source_incomplete',academyWrites:0,
+      failure:{category:'partial_coverage',evidenceLocator:'src/pc-executor.ts:formativeInputGaps'}});
+    expect(answer.failure.checked).toEqual(['block2','block3','block4','block6','block9','block11','block12','block13','block1.2','block1.3','block1.4']);
+    expect(f.pc.calls).toEqual([]);
+    expect(JSON.stringify(answer)).not.toContain('Invented unit test');
+    // Without renderPdf the decoded view is still answered.
+    expect(await f.service.get({reportType:'formative',displayName:STUDENT,params:{testingNo:TESTING,classNo:'0'}})).toMatchObject({status:'observed'});
+    // The executor refuses such an input too, before any PC step.
+    expect(()=>reportInfoText('formative',{testingNo:TESTING},faView())).toThrow('formative_source_incomplete');
+    expect(formativeInputGaps(viewRaw())).toEqual([]);
+    // An array as a first row and a whitespace-only block1 column are gaps too (review 270 R1 finding 3).
+    const padded={...viewRaw(),block2:[[]],block1:[{...viewRaw().block1[0],'4':'   '}]};
+    expect(formativeInputGaps(padded)).toEqual(['block2','block1.4']);
+  });
+});
 
 describe('academy_official_report_get report views',()=>{
   test('official_report_report_views_pass_the_raw_answer_with_their_keys',async()=>{

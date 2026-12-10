@@ -19,9 +19,11 @@ import {
   PdfRouterError,
   buildPdfInfo,
   buildReportInfo,
+  commitVerifiedTempPdfAtomically,
   cp949JsonText,
   encodeCp949,
   extractPdfProducer,
+  formativeInputGaps,
   sha256Hex,
   verifyPdfBytes,
 } from '../src/pdf-verify.ts';
@@ -33,6 +35,8 @@ import {
   buildReportPowerShellScript,
   buildSshArgv,
   createSshPdfTransport,
+  pcPdfTypeWord,
+  pcResultWord,
   type PaperRenderRequest,
   type PdfEndpointConfig,
   type PdfTransport,
@@ -50,6 +54,13 @@ function makeValidHaruPdf(options: { octalEscaped?: boolean; bodyTag?: string } 
     `%PDF-1.4\n1 0 obj\n<< /Producer (${producer}) /Title (${tag}) >>\nendobj\n%%EOF\n`,
     'latin1',
   );
+}
+
+/** A synthetic formative input with every part StudyQReport reads (block1 columns 1-4 and a row in block1..block13). */
+function completeFormative(): Record<string, unknown> {
+  const b: Record<string, unknown> = { block1: [{ '1': 'x', '2': '2040.01.16', '3': 'Invented', '4': 'https://storage.invalid/logo.png' }] };
+  for (let n = 2; n <= 13; n++) b['block' + n] = [{ '1': '1' }];
+  return b;
 }
 
 const PC_ENDPOINT: PdfEndpointConfig = {
@@ -388,7 +399,7 @@ describe('2-Tier PDF Router (PC Primary + GCP Seoul Windows VM Fallback)', () =>
     const res = await router.renderReport({
       reportType: 'formative',
       keys: { testingNo: '902', studentKey: '77001' },
-      blockData: { block1: [] },
+      blockData: completeFormative(),
       outputPath: outPath,
       target: 'gcp',
     });
@@ -539,6 +550,75 @@ describe('2-Tier PDF Router (PC Primary + GCP Seoul Windows VM Fallback)', () =>
   });
 });
 
+describe('Task 3: the versioned Haru producer, the formative input check and the CLI failure detail', () => {
+  test('a StudyQReport PDF whose producer carries the library version is accepted (Haru Free PDF Library 2.0.8)', async () => {
+    // StudyQReport writes /Producer (Haru\040Free\040PDF\040Library\0402.0.8); an exact match refused every real report.
+    const versioned = Buffer.from('%PDF-1.3\n1 0 obj\n<< /Producer (Haru\\040Free\\040PDF\\040Library\\0402.0.8) >>\nendobj\n%%EOF\n', 'latin1');
+    expect(extractPdfProducer(versioned)).toBe('Haru Free PDF Library 2.0.8');
+    expect(verifyPdfBytes(versioned).producer).toBe('Haru Free PDF Library 2.0.8');
+    const transport = new FakeSshTransport(['reachable']);
+    transport.nextPdfBytes = versioned;
+    const router = createPdfRouter(BASE_CONFIG, { transport, gcpVm: new FakeGcpVm('TERMINATED') });
+    const out = join(tempDir, 'course-book-208.pdf');
+    const res = await router.renderReport({ reportType: 'course_book', keys: {}, blockData: { block1: [{ '1': 'ok' }] }, outputPath: out, target: 'pc' });
+    expect(res).toMatchObject({ status: 'rendered', producer: 'Haru Free PDF Library 2.0.8' });
+    // Another producer that merely contains the name is still refused, with the locator of the check.
+    expect(() => verifyPdfBytes(Buffer.from('%PDF-1.4\n/Producer (Not Haru Free PDF Library)\n', 'latin1'))).toThrow(PdfRouterError);
+    try { verifyPdfBytes(Buffer.from('%PDF-1.4\n/Producer (Chromium)\n', 'latin1')); } catch (e) {
+      expect((e as PdfRouterError).evidenceLocator).toBe('edu-ops-pdf/src/pdf-verify.ts:verifyPdfBytes');
+    }
+  });
+
+  test('a formative input without what StudyQReport reads is refused before any probe or PC run', async () => {
+    const transport = new FakeSshTransport(['reachable']);
+    const gcpVm = new FakeGcpVm('TERMINATED');
+    const router = createPdfRouter(BASE_CONFIG, { transport, gcpVm });
+    const faView = { block1: [{ '1': 'Invented unit test' }], block2: [], block10: [{ '1': '1', '4': null }] };
+    await expect(router.renderReport({ reportType: 'formative', keys: { testingNo: '901' }, blockData: faView, outputPath: join(tempDir, 'fa.pdf'), target: 'auto' }))
+      .rejects.toMatchObject({ reasonCode: 'formative_source_incomplete', evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:formativeInputGaps' });
+    expect(transport.pcProbeCalls).toBe(0);
+    expect(transport.renderCalls).toEqual([]);
+    expect(gcpVm.getStatusCalls).toBe(0);
+    expect(formativeInputGaps(faView)).toEqual(['block2', 'block3', 'block4', 'block5', 'block6', 'block7', 'block8', 'block9', 'block11', 'block12', 'block13', 'block1.2', 'block1.3', 'block1.4']);
+    const complete: Record<string, unknown> = { block1: [{ '1': 'x', '2': '2040.01.16', '3': 'Invented', '4': 'https://storage.invalid/logo.png' }] };
+    for (let n = 2; n <= 13; n++) complete['block' + n] = [{ '1': '1' }];
+    expect(formativeInputGaps(complete)).toEqual([]);
+  });
+
+  test('review 270 R1: pdfTypes are fixed words; a local refusal keeps pcCleanup; the temp check names its own locator; padded inputs stay gaps', async () => {
+    // Finding 1: a free-text pdf_type never leaves as text.
+    expect(['report', 'Invented free text', 7, null, ['x']].map((t) => pcPdfTypeWord({ pdf_type: t }))).toEqual(['report', 'string', 'number', 'object', 'object']);
+    expect(pcPdfTypeWord('report')).toBe('non_object');
+    // Finding 2a: the PC cleaned up (done), then the local producer check refused: pcCleanup stays in the answer.
+    const transport = new FakeSshTransport(['reachable']);
+    transport.nextPdfBytes = Buffer.from('%PDF-1.4\n/Producer (Chromium)\n%%EOF\n', 'latin1');
+    const router = createPdfRouter(BASE_CONFIG, { transport, gcpVm: new FakeGcpVm('TERMINATED') });
+    await expect(router.renderReport({ reportType: 'course_book', keys: {}, blockData: {}, outputPath: join(tempDir, 'r1.pdf'), target: 'pc' }))
+      .rejects.toMatchObject({ reasonCode: 'pc_output_invalid', pcCleanup: 'done', evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:verifyPdfBytes' });
+    // Finding 2b: an empty streamed temp file is refused by commitVerifiedTempPdfAtomically under its own locator.
+    const tmp = join(tempDir, '.pc-executor-0011223344556677.tmp');
+    writeFileSync(tmp, '');
+    let caught: unknown;
+    try { commitVerifiedTempPdfAtomically(tmp, join(tempDir, 'r2.pdf')); } catch (e) { caught = e; }
+    expect(caught).toMatchObject({ reasonCode: 'pc_output_invalid', evidenceLocator: 'edu-ops-pdf/src/pdf-verify.ts:commitVerifiedTempPdfAtomically' });
+    expect(existsSync(tmp)).toBe(false);
+    // Finding 3: an array as a row and a whitespace-only block1 column are gaps.
+    const padded = completeFormative();
+    padded.block2 = [[]];
+    (padded.block1 as Array<Record<string, unknown>>)[0]['4'] = '   ';
+    expect(formativeInputGaps(padded)).toEqual(['block2', 'block1.4']);
+  });
+
+  test('a PdfRouterError with a pcDiagnostic carries an evidenceLocator into the CLI answer', () => {
+    const e = new PdfRouterError('pc_executor_failed', { executor: 'pc_local', pcCleanup: 'done', pcDiagnostic: { detailCode: 'pc_result_not_ok', resultStatus: 'absent', pdfListCount: null, pdfTypes: [] } });
+    expect(e.evidenceLocator).toBe('edu-ops-pdf/src/transport.ts:render');
+    expect(new PdfRouterError('pc_unreachable').evidenceLocator).toBeUndefined();
+    expect(pcResultWord('fail')).toBe('fail');
+    expect(pcResultWord('Invented free text with spaces')).toBe('string');
+    expect(pcResultWord(undefined)).toBe('undefined');
+  });
+});
+
 describe('PDF verification, CP949 encoding, and SSH argv helpers', () => {
   test('decodes octal and hex PDF /Producer strings and escapes non-CP949 Unicode', () => {
     expect(extractPdfProducer(makeValidHaruPdf({ octalEscaped: true }))).toBe(PC_PDF_PRODUCER);
@@ -557,7 +637,7 @@ describe('PDF verification, CP949 encoding, and SSH argv helpers', () => {
     expect(report.text).toContain('"pri_no":77001');
 
     // formative null cells are sent as "" (parity with academy-mcp reportInfo, spec pc-executor R13); other types stay verbatim.
-    const nullBlock = { block10: [{ '1': '1', '4': null }] };
+    const nullBlock = { ...completeFormative(), block10: [{ '1': '1', '4': null }] };
     expect(buildReportInfo('formative', { testingNo: '901', studentKey: '770011' }, nullBlock).text).toContain('"block10":[{"1":"1","4":""}]');
     expect(buildReportInfo('diag', { testingNo: '901', studentKey: '770011' }, nullBlock).text).toContain('"block10":[{"1":"1","4":null}]');
 

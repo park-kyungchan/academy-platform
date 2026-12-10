@@ -50,6 +50,11 @@ export interface CliRefusal {
   reasonCode: string;
   checked: string[];
   nextAction: string;
+  /** `pdf` failures: the PC router's structural detail, as academy-mcp answers it (no student value, no remote output). */
+  executor?: string;
+  pcCleanup?: string;
+  pcDiagnostic?: Record<string, unknown>;
+  evidenceLocator?: string;
 }
 
 export type CliResult<T = Record<string, unknown>> = CliSuccess<T> | CliRefusal;
@@ -61,6 +66,7 @@ export class EduOpsError extends Error {
     readonly reasonCode: string,
     readonly checked: readonly string[],
     readonly nextAction: string,
+    readonly detail: Pick<CliRefusal, 'executor' | 'pcCleanup' | 'pcDiagnostic' | 'evidenceLocator'> = {},
   ) {
     super(reasonCode);
     this.name = 'EduOpsError';
@@ -76,6 +82,7 @@ export class EduOpsError extends Error {
       reasonCode: this.reasonCode,
       checked: [...this.checked],
       nextAction: this.nextAction,
+      ...this.detail,
     };
   }
 }
