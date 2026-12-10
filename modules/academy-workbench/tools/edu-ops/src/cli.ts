@@ -1,3 +1,5 @@
+import { readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import {
   OwnerSessionCache,
   type AcademyCredential,
@@ -301,6 +303,29 @@ Global Flags:
   return `Help for "edu-ops ${topic}":\n\n${general}`;
 }
 
+
+/** The installed release this process runs (the root front and the worker run the same bundle). */
+function readReleaseProvenance(): { entry: string | null; release: string | null; sourceCommit: string | null } {
+  const entryArg = process.argv[1] ?? null;
+  let entry: string | null = null;
+  try {
+    entry = entryArg ? realpathSync(entryArg) : null;
+  } catch {
+    entry = entryArg;
+  }
+  const release = entry && entry.startsWith('/opt/edu-ops/releases/') ? dirname(entry) : null;
+  let sourceCommit: string | null = null;
+  if (release) {
+    try {
+      const p = JSON.parse(readFileSync(join(release, 'provenance.json'), 'utf8')) as { sourceCommit?: unknown };
+      sourceCommit = typeof p.sourceCommit === 'string' && /^[0-9a-f]{40}$/.test(p.sourceCommit) ? p.sourceCommit : null;
+    } catch {
+      sourceCommit = null;
+    }
+  }
+  return { entry, release, sourceCommit };
+}
+
 export async function runCli(
   argv: readonly string[],
   overrides: CliRuntimeOverrides = {},
@@ -514,6 +539,7 @@ export async function runCli(
           cmd,
           {
             ...health,
+            release: readReleaseProvenance(),
             academyReadSchemaVersion: 3,
             sqlCacheTierHealth: watermarks,
             watermarkCount: watermarks.length,
