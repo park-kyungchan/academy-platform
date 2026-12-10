@@ -30,6 +30,8 @@ Run only when the teacher asks to create a paper for one student, in two phases:
 ### Phase 2: `academy_clinic_paper_save`
 Show both `change` and `postedParameters` to the teacher. Only after the teacher approves, call `academy_clinic_paper_save` with `reviewToken`, `userApproved: true`, and the reviewed `change` unchanged. Add `printPdf: true` when the teacher also wants the papers printed.
 
+Several papers in one approval: show all the reviews for the approval, then for each paper in turn take a fresh review right before its save (review, save, next). A save with `printPdf: true` can take minutes, so reviews taken together expire (`review_token_expired`, 15 min) before the last saves; a fresh review of an approved target with the same `change` is not a new approval.
+
 ### Outcomes, Reconciliation & Refusal Codes
 
 | Outcome / Code | Meaning & Next Step |

@@ -1258,6 +1258,20 @@ describe('alimtalk plan --student resolves report_seq from the DailyRecord row',
     expect(dr.exitCode).toBe(EXIT_OK);
     expect(JSON.parse(dr.stdout).data.records[0].reportSeq).toBe('6601');
     expect(JSON.parse(dr.stdout).data.records[0].reportState).toBe('created');
+    // Code labels come from the read (the page's radio table), as the skills require.
+    const drData = JSON.parse(dr.stdout).data;
+    expect(drData.assessmentCodeLabels.previousHomeworkAssessment['1']).toBe('숙제 수행도 C');
+    expect(Object.values(drData.assessmentCodeLabels.previousHomeworkAssessment)).not.toContain('숙제 수행도 C⁺');
+    expect(drData.assessmentCodeLabels.dailyTestAssessment['0']).toBe('미실시');
+    for (const f of drData.records[0].fields as Array<{ field: string; value: string; label?: string }>) {
+      const table = drData.assessmentCodeLabels[f.field] as Record<string, string> | undefined;
+      if (table && Object.hasOwn(table, f.value)) expect(f.label).toBe(table[f.value]);
+    }
+    expect(
+      (drData.records[0].fields as Array<{ field: string }>).some(
+        (f) => f.field === 'previousHomeworkAssessment' || f.field === 'dailyTestAssessment',
+      ),
+    ).toBe(true);
 
     const plan = await runCli(['alimtalk', 'plan', '--date', date, '--student', '77001', '--store-dir', storeDir], overrides);
     expect(plan.exitCode).toBe(EXIT_OK);

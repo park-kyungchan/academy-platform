@@ -1,3 +1,4 @@
+import { JOURNAL_HTTP_SOURCE_CONTRACT } from '../../../../../apps/academy/dc-gang-a/src/lms/lessonJournalHttp.ts';
 import { createHash } from 'node:crypto';
 import {
   AcademyHttpClient,
@@ -1699,7 +1700,7 @@ export async function readDailyRecord(
           // StudyReport key for `alimtalk plan --target`; null until the report is created (report_seq 0 on the page).
           reportSeq: row.reportState === 'created' ? (row.reportSeq ?? null) : null,
           reportState: row.reportState ?? 'no_control',
-          fields: row.fields,
+          fields: row.fields.map(withAssessmentLabel),
         });
 
         const fieldVal = (name: string) => row.fields.find((f) => f.field === name)?.value ?? '';
@@ -1746,6 +1747,7 @@ export async function readDailyRecord(
       teacherKey: requestedTeacher,
       forWrite: input.forWrite === true,
       records,
+      assessmentCodeLabels: ASSESSMENT_CODE_LABELS,
       totalCount: records.length,
       observedAt: new Date(nowMs).toISOString(),
     };
@@ -2531,4 +2533,22 @@ export async function runSync(
       latencyMs: Math.round((performance.now() - started) * 100) / 100,
     },
   };
+}
+
+/**
+ * The DayRecord page's own radio labels, by code, for the two assessment fields (the same table the
+ * write path qualifies, dc-gang-a lessonJournalHttp.ts). A code field's label comes from this table,
+ * never from memory: previousHomeworkAssessment has C, B, B+, A, A+ and no C+.
+ */
+export const ASSESSMENT_CODE_LABELS: Readonly<Record<'dailyTestAssessment' | 'previousHomeworkAssessment', Readonly<Record<string, string>>>> = {
+  dailyTestAssessment: JOURNAL_HTTP_SOURCE_CONTRACT.assessmentLabels.daily_test_radio,
+  previousHomeworkAssessment: JOURNAL_HTTP_SOURCE_CONTRACT.assessmentLabels.homework_radio,
+};
+
+function withAssessmentLabel<T extends { field: string; value?: unknown; label?: unknown }>(f: T): T {
+  if (f.field !== 'dailyTestAssessment' && f.field !== 'previousHomeworkAssessment') return f;
+  if (f.label !== undefined) return f;
+  const table = ASSESSMENT_CODE_LABELS[f.field] as Readonly<Record<string, string>>;
+  const value = typeof f.value === 'string' ? f.value : '';
+  return Object.hasOwn(table, value) ? { ...f, label: table[value] } : f;
 }
