@@ -20,6 +20,8 @@
  *   academy-gdrive-upload --kind course_book --file <pdf> --student <name> --book <book> --period <period> --version <label>
  *   academy-gdrive-upload --kind cism --file <pdf> --period <period> --version <label>
  *   academy-gdrive-upload --kind student_paper --file <pdf> --student <name> --title <title> --version <label> [--date <YYYY-MM-DD>]
+ *   academy-gdrive-upload --remove --kind student_paper --student <name> [--date <YYYY-MM-DD>] --file-name <exact name> --drive-file-id <id>
+ *     (a wrong upload goes to the Drive trash, restorable for 30 days; exactly one file of that name and ID must be listed; readback: gone)
  * Overrides for offline tests only (need ACADEMY_GDRIVE_UPLOAD_TEST=1): `--allow-root <dir>` (repeatable), `--rclone-bin <path>`, `--config <path>`,
  * `--folders-config <path>`, and the variables `RCLONE_CONFIG`, `ACADEMY_GDRIVE_FOLDERS_CONFIG`. */
 import {execFile} from 'node:child_process';
@@ -159,6 +161,52 @@ function listing(text:string):Listing[]{
   return parsed as Listing[];
 }
 
+export interface RemoveOptions {
+  kind:'student_paper';student:string;date?:string;fileName:string;driveFileId:string;
+  config?:string;foldersConfig?:string;rcloneBin?:string;env?:NodeJS.ProcessEnv;timeoutMs?:number;
+}
+export type RemoveResult=
+  |{status:'trashed';driveFileId:string;fileName:string;folderPath:string;restore:string}
+  |{status:'failed';reasonCode:string;fileName?:string;matches?:number;hint?:string};
+const REMOVE_HINT:Readonly<Record<string,string>>={
+  drive_target_mismatch:'The folder must hold exactly one file of that name, and its ID must be --drive-file-id (the driveFileId of the upload answer). Nothing was moved.',
+  drive_remove_readback_present:'The file is still listed after the move to trash; look in Drive before any retry.',
+  file_name_invalid:'--file-name is the exact Drive file name ending in .pdf (at most 200 characters, none of \\ / : * ? " < > |).',
+  drive_file_id_invalid:'--drive-file-id is the driveFileId of the upload answer.',
+};
+/** Moves one student paper the agent uploaded by mistake to the Drive trash (restorable for 30 days), never deleting it for good:
+ * the folder must list exactly one file of that name whose ID is the given one; after the move the name must be gone. */
+export async function removeFromDrive(o:RemoveOptions):Promise<RemoveResult>{
+  const fail=(reasonCode:string,extra:Record<string,unknown>={}):RemoveResult=>({status:'failed',reasonCode,fileName:o.fileName,...extra,...(REMOVE_HINT[reasonCode]!==undefined?{hint:REMOVE_HINT[reasonCode]}:{})});
+  try{
+    refuseOverrides({kind:'student_paper',file:'',...(o.config!==undefined?{config:o.config}:{}),...(o.foldersConfig!==undefined?{foldersConfig:o.foldersConfig}:{}),...(o.rcloneBin!==undefined?{rcloneBin:o.rcloneBin}:{})},process.env);
+    if(o.kind!=='student_paper')throw new UploadRefusal('kind_invalid');
+    const name=typeof o.fileName==='string'?o.fileName.normalize('NFC'):'';
+    if(name.length<5||name.length>200||!name.endsWith('.pdf')||/[\x00-\x1f\x7f/\\:*?"<>|]/.test(name)||name.startsWith('.')||name.includes('..'))return fail('file_name_invalid');
+    if(typeof o.driveFileId!=='string'||!DRIVE_ID.test(o.driveFileId))return fail('drive_file_id_invalid');
+    const folders=loadDriveFolders(o.foldersConfig??process.env.ACADEMY_GDRIVE_FOLDERS_CONFIG??DEFAULT_FOLDERS_CONFIG);
+    // The folder of the upload: driveTarget checks student and date exactly as the upload did.
+    const folderPath=driveTarget({kind:'student_paper',student:o.student,title:'x',version:'x',...(o.date!==undefined?{date:o.date}:{})},folders).folderPath!;
+    const config=o.config??process.env.RCLONE_CONFIG??DEFAULT_RCLONE_CONFIG;
+    if(!isAbsolute(config))throw new UploadRefusal('config_path_invalid');
+    const bin=o.rcloneBin??'rclone',timeout=o.timeoutMs??180000;
+    const env:NodeJS.ProcessEnv={PATH:'/usr/local/bin:/usr/bin:/bin',LANG:'C.UTF-8',HOME:o.env?.HOME??process.env.HOME??'/root',RCLONE_CONFIG:config};
+    const base=`${RCLONE_REMOTE}:${folderPath}`;
+    // Names are compared in NFC so that an NFC and an NFD spelling of the same name count as two matches (refused), and rclone is told
+    // not to normalise, so the path it deletes is the one listed.
+    const list=async()=>listing(await run(bin,['lsjson','--files-only','--no-unicode-normalization','--config',config,base],env,timeout))
+      .filter(e=>typeof e.Name==='string'&&e.Name.normalize('NFC')===name&&e.IsDir!==true);
+    const before=await list();
+    if(before.length!==1||before[0]!.ID!==o.driveFileId||before[0]!.Name!==name)return fail('drive_target_mismatch',{matches:before.length});
+    // --drive-use-trash is rclone's default; it is pinned here so no config or variable can turn the move into a permanent delete.
+    await run(bin,['deletefile','--drive-use-trash=true','--no-unicode-normalization','--config',config,`${base}/${name}`],env,timeout);
+    if((await list()).length!==0)return fail('drive_remove_readback_present');
+    return {status:'trashed',driveFileId:o.driveFileId,fileName:name,folderPath,restore:'In the Drive trash for 30 days; restore it there.'};
+  }catch(error){
+    return fail(error instanceof UploadRefusal?error.reasonCode:'remove_unavailable');
+  }
+}
+
 /** Uploads one PDF and reads it back. Never throws for an expected refusal: the result carries `reasonCode`. */
 export async function uploadToDrive(o:UploadOptions):Promise<UploadResult>{
   let fileName:string|undefined;
@@ -217,7 +265,30 @@ function parseArguments(argv:readonly string[]):{options:UploadOptions}|{error:s
   return {options:o};
 }
 
-if(import.meta.main){
+function parseRemove(argv:readonly string[]):{options:RemoveOptions}|{error:string}{
+  const valued=new Set(['--kind','--student','--date','--file-name','--drive-file-id','--config','--folders-config','--rclone-bin']);
+  const values=new Map<string,string>();
+  for(let i=0;i<argv.length;i+=2){
+    const flag=argv[i]!;
+    if(!valued.has(flag)||i+1>=argv.length)return {error:'usage'};
+    if(values.has(flag))return {error:'duplicate_option'};
+    values.set(flag,argv[i+1]!);
+  }
+  if(values.get('--kind')!=='student_paper')return {error:'kind_invalid'};
+  const testing=process.env.ACADEMY_GDRIVE_UPLOAD_TEST==='1';
+  if(!testing&&(values.has('--folders-config')||values.has('--config')||values.has('--rclone-bin')))return {error:'test_override_refused'};
+  const o:RemoveOptions={kind:'student_paper',student:values.get('--student')??'',fileName:values.get('--file-name')??'',driveFileId:values.get('--drive-file-id')??'',
+    ...(values.has('--date')?{date:values.get('--date')!}:{}),...(values.has('--config')?{config:values.get('--config')!}:{}),
+    ...(values.has('--folders-config')?{foldersConfig:values.get('--folders-config')!}:{}),...(values.has('--rclone-bin')?{rcloneBin:values.get('--rclone-bin')!}:{})};
+  return {options:o};
+}
+
+if(import.meta.main&&process.argv[2]==='--remove'){
+  const parsed=parseRemove(process.argv.slice(3));
+  const result:RemoveResult='error' in parsed?{status:'failed',reasonCode:parsed.error}:await removeFromDrive(parsed.options);
+  process.stdout.write(JSON.stringify(result)+'\n');
+  process.exit(result.status==='trashed'?0:1);
+}else if(import.meta.main){
   const parsed=parseArguments(process.argv.slice(2));
   const result:UploadResult|{status:'failed';reasonCode:string}='error' in parsed?{status:'failed',reasonCode:parsed.error}:await uploadToDrive(parsed.options);
   process.stdout.write(JSON.stringify(result)+'\n');
