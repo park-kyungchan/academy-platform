@@ -1042,6 +1042,18 @@ describe('edu-ops Wave 1 CLI & 3-Tier academy_read@3 Cache', () => {
     const paper = await runCli(['paper', 'show', '--paper-no', '4001', '--store-dir', storeDir], overrides);
     expect(paper.exitCode).toBe(EXIT_OK);
     expect(JSON.parse(paper.stdout).data.examList).toHaveLength(2);
+    // a printed code with or without '#', any case, names the same paper (positional or --paper-code)
+    for (const args of [['#5X3'], ['5X3'], ['5x3'], ['--paper-code', '5X3']]) {
+      const byCode = await runCli(['paper', 'show', ...args, '--store-dir', storeDir], overrides);
+      expect({ args, exit: byCode.exitCode }).toEqual({ args, exit: EXIT_OK });
+      expect(JSON.parse(byCode.stdout).data.examList).toHaveLength(2);
+      expect(JSON.parse(byCode.stdout).data.paperCode).toBe('#5X3');
+    }
+    // digits stay a paperNo even with spaces around them (never decoded as a code), and --paper-no never takes a code
+    for (const args of [[' 3456 '], ['--paper-no', '#5X3']]) {
+      const refused = await runCli(['paper', 'show', ...args, '--store-dir', storeDir], overrides);
+      expect({ args, ok: refused.exitCode === EXIT_OK }).toEqual({ args, ok: false });
+    }
 
     // items (item info)
     const items = await runCli(['items', '1234567', '--store-dir', storeDir], overrides);

@@ -1,0 +1,47 @@
+# Design: edu-paper-identity (paper kinds + server-set filing)
+
+Intent: `edu-paper-identity` (Medium tier). Origin: teacher words act-rq-f27cb800 (2026-12-11) and added scope act-rq-c7f531c3 (06:11Z, "Design부터").
+Entry: requirements_first for part A (agent rules), design_first for part B (filing command).
+
+## 0. Facts read (2026-12-11)
+- A paper code is the paperNo in base 32 over `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (`apps/academy/dc-gang-a/src/lms/printedPaperCode.ts:2-24`, `decodePaperCode`/`encodePaperCode`). So #8E9SB=6692617, #8E9SC=6692618 (LMS: not found), #8E9SD=6692619. Code<->paperNo needs no LMS call; it is not identity proof (file comment line 1).
+- `edu-ops paper` already accepts `#code` (`modules/academy-workbench/tools/edu-ops/src/cli.ts:1167-1172`); a bare code is refused `paper_code_invalid` (`src/readers.ts:1020`).
+- Printed PDFs carry the code as text on page 1: `pdftotext -f 1 -l 1` of today's prints of 6692617, 6692619, 6725858 gives `#8E9SB`, `#8E9SD`, `#8FA94` (Producer Haru Free PDF Library 2.0.8). A page-1 code check is cheap and deterministic.
+- `academy_paper_print_pdf_get` (`academy-mcp/src/entity-surface-tools.ts:176-203`) prints one paperNo per call on the PC; output under `<owner artifacts>/print-pdfs/print-student-paper-<paperNo>-<UTC>.pdf`.
+- `academy-gdrive-upload` (`academy-mcp/scripts/academy-gdrive-upload.ts`): `part()` refuses `/\\:*?"<>|` as `<name>_invalid` (line ~96), never overwrites (`drive_file_exists`), reads back size + ID. No remove/replace mode; today's wrong upload was removed by hand with `rclone deletefile`.
+- Remote `gdrive-academy`: scope `drive.file`, rooted at 01-학원; rclone `--drive-use-trash` defaults true, so a delete moves the file to Drive trash (30 days, recoverable).
+- LMS list routes exist (`lmsRouteRegistry.ts`: FA_TEST_PAPER_LIST_GRP, DA_DIAGNOST_LIST) but none is known to list DT/ZT sets by unit; unverified.
+
+## 1. Part A: paper kinds (agent rules)
+- New `content/skills/academy-lesson-day/references/paper-kinds.md`: the three kinds (book-linked pre-registered; server DT/ZT unit set; teacher-made print), how to tell them (title prefix, theme, sub_title, paperNo block), the rule "find by code/kind, never by title match among a student's results", and the teacher's term "학원 서버 대단원 총괄평가" = the DT/ZT set.
+- `SKILL.md`: a two-line pointer only (shared-file rule; grade-lead edits other sections; whoever merges second rebases and regenerates `content/SHA256SUMS`).
+- `edu-ops paper` and `academy_paper_get`: accept a bare code (`8E9SB`) by prefixing `#`.
+
+## 2. Part B: one filing command (`academy-paper-file`)
+Reuse, not rebuild: render = the existing paper print port (same as `academy_paper_print_pdf_get` source `paper`); upload = `uploadToDrive` imported from `academy-gdrive-upload.ts`.
+
+```
+academy-paper-file --student <LMS name> --date <YYYY-MM-DD> --version <label> (--codes #A,#B,... | --set <#code>) [--print-case student_paper] [--dry-run]
+```
+Per code, in order, stop at the first failure (no retry of an unchanged step):
+1. Resolve: decode code -> paperNo; read the paper (read-only) -> title, sub_title, item count. `--set <#code>`: probe paperNo-k..+k (k<=8) and keep the run of codes with the same sub_title and the DT/ZT title; not-found codes are skipped and listed.
+2. Render on the PC (print case default `student_paper`).
+3. Verify: `%PDF-`, Haru producer, and the page-1 text holds exactly this code; else `pdf_code_mismatch` and no upload.
+4. Upload with a canonical name built here: `<student> <code> <kind label> <sub_title> <n>문항 (<version>).pdf`; a title part has `/` replaced by `-` (DT/ZT -> DT-ZT), other forbidden characters still refuse with a hint naming the character.
+5. Read back (existing check) and print one JSON line per code plus a summary.
+`--dry-run` does 1 and prints the names and folder, renders and uploads nothing.
+
+## 3. Part B: safe replace/remove of a wrong upload
+`academy-gdrive-upload --remove --kind student_paper --student <n> --date <d> --file-name <exact name> --drive-file-id <id>`:
+- lists the folder; refuses unless exactly one file has that name AND that ID (`drive_target_mismatch`);
+- deletes with use_trash forced on (`--drive-use-trash=true`), never permanent;
+- reads back: the name is gone (`drive_remove_readback_present` else); answers `{status:'trashed',driveFileId,fileName}` with "restorable from Drive trash for 30 days".
+`academy-paper-file --replace <driveFileId>`: upload the new file first (readback), then trash the old one; the old is never removed before the new one is read back.
+
+## 4. Not included
+No LMS write; no permanent Drive delete; no other kind than student_paper for remove in this wave; no listing endpoint built on an unverified LMS route.
+
+## 5. Checks
+- Unit tests: code codec round trip, bare-code normalisation, title `/` normalisation, page-1 code check (fixture PDF text), remove refusal matrix (name/ID mismatch, two files, readback present) with the fake rclone of `tests/academy-gdrive-upload.test.ts`.
+- Real use (after install, user word): the next teacher request of a server unit set -> one `academy-paper-file --set` run, no teacher correction.
+- Review: one cross-family diff review, <=3 rounds.

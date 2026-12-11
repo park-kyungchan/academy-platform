@@ -6,7 +6,7 @@
  * Two reads are outside U1's direct allowlist (`TestPageShowExServlet` `GetLectureList`, `DiagnostManageServlet` `TestResultList`):
  * they are injected readers (`ItemRowSource`, `NewDiagSource`) that U4 wires to the existing qualified client reads. */
 import {compactBookReportSummary} from '../../../../../apps/academy/dc-gang-a/src/lms/courseBookReport';
-import {decodePaperCode} from '../../../../../apps/academy/dc-gang-a/src/lms/printedPaperCode';
+import {decodePaperCode,encodePaperCode,normalizePaperCode} from '../../../../../apps/academy/dc-gang-a/src/lms/printedPaperCode';
 import {clinicReadbackFields} from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite';
 import {
   COURSE_D_MANAGE_PATH,OBJECT_SELECT_PATH,REG_APP_COMMAND_PATH,TESTPAGE_SELECT_EX_PATH,
@@ -475,7 +475,7 @@ export function readPaperGet(ctx:EntityReadContext,input:PaperGetInput){
     let paperNo=input.paperNo;
     if(input.paperCode!==undefined){
       let decoded:string;
-      try{decoded=decodePaperCode(input.paperCode);}catch{return fail('invalid_input','paper_code_invalid',['decodePaperCode'],'paperCode is the printed code starting with # (for example #3).');}
+      try{decoded=decodePaperCode(normalizePaperCode(input.paperCode));}catch{return fail('invalid_input','paper_code_invalid',['decodePaperCode'],'paperCode is the printed code, with or without # (for example #8E9SB or 8E9SB); letters I, O and digits 0, 1 never occur.');}
       if(paperNo!==undefined&&paperNo!==decoded)fail('invalid_input','paper_no_code_conflict',['paperNo','paperCode'],'paperNo and paperCode name different papers; pass one.');
       paperNo=decoded;
     }
@@ -502,7 +502,8 @@ export function readPaperGet(ctx:EntityReadContext,input:PaperGetInput){
         attemptDetail={source:'actTestingResultDetail',...stripSensitive(await direct(ctx,REG_APP_COMMAND_PATH,'reqCmd','actTestingResultDetail',{p_no:paperNo,testing_no:input.testingNo,multiple_count:count('obj'),subjective_count:count('sbj')}) as Record<string,unknown>)};
       }
     }else omitted.push('attempt detail (pass testingNo, optionally with a student, to read one attempt)');
-    return {paperNo,paperCode:input.paperCode??null,printCase,header:stripSensitive(header),examsetTitle:header.examset_title,subTitle:header.sub_title,examsetType:header.examset_type,testCode:header.test_code,
+    // paperCode is always the printed form of paperNo (#8E9SB), whether the caller gave a paperNo or a code in any form.
+    return {paperNo,paperCode:encodePaperCode(paperNo),printCase,header:stripSensitive(header),examsetTitle:header.examset_title,subTitle:header.sub_title,examsetType:header.examset_type,testCode:header.test_code,
       examList:exams.map(e=>stripSensitive(e)),scoreList,...(attemptDetail?{attemptDetail}:{}),observedAt:observedAt(ctx),coverage:coverageNotice('exam rows of one paper',omitted)};
   });
 }

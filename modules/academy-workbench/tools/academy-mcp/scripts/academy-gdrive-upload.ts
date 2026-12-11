@@ -43,7 +43,7 @@ export interface UploadOptions {
 }
 export type UploadResult=
   |{status:'uploaded';driveFileId:string;fileName:string;folderId:string;bytes:number;sha256:string}
-  |{status:'failed';reasonCode:string;fileName?:string;bytes?:number;remoteBytes?:number|null};
+  |{status:'failed';reasonCode:string;fileName?:string;bytes?:number;remoteBytes?:number|null;hint?:string};
 const MAX_BYTES=200*1024*1024;
 
 export class UploadRefusal extends Error {constructor(readonly reasonCode:string){super(reasonCode);}}
@@ -89,6 +89,13 @@ function refuseOverrides(o:UploadOptions,env:NodeJS.ProcessEnv):void{
   if(o.config!==undefined||env.RCLONE_CONFIG!==undefined||o.allowRoots!==undefined||o.rcloneBin!==undefined)throw new UploadRefusal('test_override_refused');
 }
 
+/** The fix of a refused name part, put in the answer: the refusal names the part, this names the rule. */
+const PART_RULE='at most 80 characters, no control characters, none of \\ : * ? " < > |, no leading dot and no "..";';
+export const NAME_PART_HINT:Readonly<Record<string,string>>={
+  title_invalid:`--title: ${PART_RULE} "/" is turned into "-" (DT/ZT -> DT-ZT).`,
+  student_invalid:`--student: ${PART_RULE} no "/".`,book_invalid:`--book: ${PART_RULE} no "/".`,
+  period_invalid:`--period: ${PART_RULE} no "/".`,version_invalid:`--version: ${PART_RULE} no "/".`,
+};
 /** One part of a Drive file name: printable, no path or control characters, no leading dot. */
 function part(name:string,value:string|undefined):string{
   if(value===undefined||value.trim()==='')throw new UploadRefusal(name+'_required');
@@ -104,7 +111,8 @@ export function driveTarget(o:Pick<UploadOptions,'kind'|'student'|'book'|'title'
   if(o.kind==='student_paper'){
     const student=part('student',o.student);
     if(o.date!==undefined&&!LESSON_DATE.test(o.date))throw new UploadRefusal('date_invalid');
-    return {fileName:`${student} ${part('title',o.title)} (${version}).pdf`,folderPath:`${folders.studentPaperRoot}/${student}${o.date!==undefined?'/'+o.date:''}`};
+    // A title like 'DT/ZT' is a paper title, not a path: '/' becomes '-' (DT-ZT) rather than a refusal.
+    return {fileName:`${student} ${part('title',o.title?.replace(/\//g,'-'))} (${version}).pdf`,folderPath:`${folders.studentPaperRoot}/${student}${o.date!==undefined?'/'+o.date:''}`};
   }
   throw new UploadRefusal('kind_invalid');
 }
@@ -180,7 +188,8 @@ export async function uploadToDrive(o:UploadOptions):Promise<UploadResult>{
     if(typeof remote.ID!=='string'||remote.ID==='')return {status:'failed',reasonCode:'drive_readback_no_id',fileName,bytes:source.bytes};
     return {status:'uploaded',driveFileId:remote.ID,fileName,folderId:where.folderId,bytes:source.bytes,sha256:source.sha256};
   }catch(error){
-    return {status:'failed',reasonCode:error instanceof UploadRefusal?error.reasonCode:'upload_unavailable',...(fileName!==undefined?{fileName}:{})};
+    const reasonCode=error instanceof UploadRefusal?error.reasonCode:'upload_unavailable';
+    return {status:'failed',reasonCode,...(fileName!==undefined?{fileName}:{}),...(NAME_PART_HINT[reasonCode]!==undefined?{hint:NAME_PART_HINT[reasonCode]}:{})};
   }
 }
 

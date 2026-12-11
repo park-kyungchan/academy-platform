@@ -209,7 +209,9 @@ describe('academy_paper_get (F07)',()=>{
     const code=encodePaperCode('31');
     const h=harness({getTestExamList:(p)=>{expect(p).toEqual({p_no:'31',p_option_type:'2'});return examList();},actExamofScoreList:()=>ok({score_list:[{score:'5'}]})});
     const r:any=await readPaperGet(h.ctx,{paperCode:code});
-    expect(r).toMatchObject({status:'ok',paperNo:'31',examsetTitle:'Invented Paper',examsetType:'FA'});
+    expect(r).toMatchObject({status:'ok',paperNo:'31',paperCode:'#Z',examsetTitle:'Invented Paper',examsetType:'FA'});
+    // a bare lower-case code, and a paperNo alone, answer the same printed code
+    for(const input of [{paperCode:' z '},{paperNo:'31'}])expect(await readPaperGet(h.ctx,input) as any).toMatchObject({status:'ok',paperNo:'31',paperCode:'#Z'});
     expect(r.examList).toHaveLength(2);expect(r.examList[0].futureField).toBe('kept');expect(r.scoreList).toEqual([{score:'5'}]);
   });
   test('print_case_and_student_attempt_use_score_create_1',async()=>{
@@ -231,6 +233,9 @@ describe('academy_paper_get (F07)',()=>{
     const h=harness({getTestExamList:()=>ok({exam_list:[]}),actExamofScoreList:()=>ok({score_list:[]})});
     expect(await readPaperGet(h.ctx,{paperNo:'31'})).toMatchObject({causeClass:'no_data',reasonCode:'paper_not_found'});
     expect(await readPaperGet(h.ctx,{paperCode:'#22'})).toMatchObject({causeClass:'invalid_input',reasonCode:'paper_code_invalid'});
+    // a bare or lower-case code decodes like the printed one (then the paper is looked up: not found here)
+    expect(await readPaperGet(h.ctx,{paperCode:'z'})).toMatchObject({causeClass:'no_data',reasonCode:'paper_not_found'});
+    expect(await readPaperGet(h.ctx,{paperCode:'ß'})).toMatchObject({causeClass:'invalid_input',reasonCode:'paper_code_invalid'});
     expect(await readPaperGet(h.ctx,{paperNo:'30',paperCode:encodePaperCode('31')})).toMatchObject({reasonCode:'paper_no_code_conflict'});
     expect(await readPaperGet(h.ctx,{})).toMatchObject({reasonCode:'paper_no_or_code_required'});
     expect(await readPaperGet(h.ctx,{paperNo:'31',printCase:'bogus' as never})).toMatchObject({reasonCode:'print_case_invalid'});
