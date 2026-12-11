@@ -831,7 +831,11 @@ fn brief_stays_within_6000_bytes_on_a_full_store() {
             .unwrap()
             .starts_with("- 2040-01-05 local_state: nnn")
     );
-    assert!(parts[4].starts_with("## grades (6 first)\n"), "{}", parts[4]);
+    assert!(
+        parts[4].starts_with("## grades (6 first)\n"),
+        "{}",
+        parts[4]
+    );
     assert_eq!(parts[4].lines().count(), 8, "{}", parts[4]);
     assert!(
         parts[4]
@@ -2220,10 +2224,7 @@ fn brief_prints_the_score_of_record() {
     // Final 67 against the server's 83; a written test still waiting; a
     // test the server scored alone.
     grade_server(&s, "9000001", "83", "Invented Test", "2040-11-27");
-    assert_eq!(
-        grade_final(&s, "67", REQ_A, SAID_AT).outcome(),
-        "applied"
-    );
+    assert_eq!(grade_final(&s, "67", REQ_A, SAID_AT).outcome(), "applied");
     grade_server(&s, "9000002", "70", "Second Invented Test", "2040-11-20");
     grade_written(&s, "9000002", REQ_B);
     grade_server(&s, "9000003", "55", "Third Invented Test", "2040-11-10");
@@ -2272,10 +2273,7 @@ fn due_names_written_grading() {
     assert_eq!(due(&s)["written_grading"], json!([]));
 
     grade_server(&s, "9000001", "83", "Invented Test", "2040-11-27");
-    assert_eq!(
-        grade_final(&s, "67", REQ_A, SAID_AT).outcome(),
-        "applied"
-    );
+    assert_eq!(grade_final(&s, "67", REQ_A, SAID_AT).outcome(), "applied");
     grade_server(&s, "9000002", "70", "Second Invented Test", "2040-11-20");
     grade_server(&s, "9000003", "55", "Third Invented Test", "2040-11-10");
     // Final and server-only grades are not waiting.
@@ -2411,7 +2409,10 @@ fn grades_lists_every_row() {
         s.run(&["grades", "stu-none"]).code_of_error(),
         "student_missing"
     );
-    assert_eq!(s.run(&["grades", "Bad Slug"]).code_of_error(), "invalid_input");
+    assert_eq!(
+        s.run(&["grades", "Bad Slug"]).code_of_error(),
+        "invalid_input"
+    );
     assert_eq!(s.run(&["grades"]).code_of_error(), "usage");
 
     // Eight grades: more than a brief prints.
@@ -2424,10 +2425,7 @@ fn grades_lists_every_row() {
             &format!("2040-03-{n:02}"),
         );
     }
-    assert_eq!(
-        grade_final(&s, "67", REQ_A, SAID_AT).outcome(),
-        "applied"
-    );
+    assert_eq!(grade_final(&s, "67", REQ_A, SAID_AT).outcome(), "applied");
     grade_written(&s, "9000003", REQ_B);
     let out = s.run(&["grades", "stu-a"]);
     assert_eq!(out.code, 0, "{}", out.stderr);

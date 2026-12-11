@@ -1257,7 +1257,14 @@ fn brief_stays_within_its_budgets() {
         .collect();
     stage.answer(found("inquiry", &inquiries, None));
     let grades: Vec<Value> = (0..8)
-        .map(|i| grade_row("11", &format!("{}", 9_000_000 + i), "server_only", &"g".repeat(300)))
+        .map(|i| {
+            grade_row(
+                "11",
+                &format!("{}", 9_000_000 + i),
+                "server_only",
+                &"g".repeat(300),
+            )
+        })
         .collect();
     stage.answer(grades_answer(&grades));
 
@@ -1411,7 +1418,12 @@ fn brief_grades_keep_scores_when_the_label_is_cut() {
         .take(7)
         .enumerate()
         .map(|(i, state)| {
-            let mut row = grade_row("1234567890", &format!("{}", 9_876_543_210_u64 - i as u64), state, &"L".repeat(200));
+            let mut row = grade_row(
+                "1234567890",
+                &format!("{}", 9_876_543_210_u64 - i as u64),
+                state,
+                &"L".repeat(200),
+            );
             row["server_score"] = json!("100");
             if *state == "final" {
                 row["final_score"] = json!("100");
@@ -1429,10 +1441,15 @@ fn brief_grades_keep_scores_when_the_label_is_cut() {
     assert_eq!(lines[6], "(+1 more)");
     // The section with its separator and heading fits its 800 bytes.
     assert!("\n## grades (6 first)\n".len() + section.len() + 1 <= 800);
-    for (line, state) in lines[..6].iter().zip(["final", "written_pending", "server_only"].iter().cycle()) {
+    for (line, state) in lines[..6]
+        .iter()
+        .zip(["final", "written_pending", "server_only"].iter().cycle())
+    {
         assert!(line.len() < 120, "{line}");
         // The scores and the state stay whole; the label is what is cut.
-        let (prefix, label) = line.split_once(" 2040-03-01: ").unwrap_or_else(|| panic!("{line}"));
+        let (prefix, label) = line
+            .split_once(" 2040-03-01: ")
+            .unwrap_or_else(|| panic!("{line}"));
         assert!(label.starts_with("LLL") && label.contains("… (+"), "{line}");
         match *state {
             "final" => assert!(
@@ -1443,7 +1460,10 @@ fn brief_grades_keep_scores_when_the_label_is_cut() {
                 prefix.contains(" 서술형 채점 대기 | server 100 reference |"),
                 "{line}"
             ),
-            _ => assert!(prefix.contains("/9876543") && prefix.contains(" server 100 |"), "{line}"),
+            _ => assert!(
+                prefix.contains("/9876543") && prefix.contains(" server 100 |"),
+                "{line}"
+            ),
         }
     }
     assert!(lines[0].starts_with("- 1234567890/9876543210 final 100 teacher_confirmed"));
