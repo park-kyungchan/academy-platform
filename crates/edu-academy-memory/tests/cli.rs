@@ -1440,7 +1440,8 @@ fn brief_grades_keep_scores_when_the_label_is_cut() {
     assert_eq!(lines.len(), 7, "{section}");
     assert_eq!(lines[6], "(+1 more)");
     // The section with its separator and heading fits its 800 bytes.
-    assert!("\n## grades (6 first)\n".len() + section.len() + 1 <= 800);
+    // (the section here lacks the newline its last line ends with)
+    assert!("\n## grades (6 first)\n".len() + section.len() < 800);
     for (line, state) in lines[..6]
         .iter()
         .zip(["final", "written_pending", "server_only"].iter().cycle())
