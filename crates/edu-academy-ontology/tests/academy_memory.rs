@@ -1723,9 +1723,11 @@ impl Env {
     /// The rows of `sql_student_grades` for a slug, read with the role `academy`.
     fn grades(&self, slug: &str) -> Vec<Value> {
         let body = json!({"domain":"academy_memory","parameters":{"student":slug}});
-        let req =
-            ont::function::FnRequest::parse_stdin("sql_student_grades", body.to_string().as_bytes())
-                .unwrap();
+        let req = ont::function::FnRequest::parse_stdin(
+            "sql_student_grades",
+            body.to_string().as_bytes(),
+        )
+        .unwrap();
         let ans = ont::function::call_sql(&self.context(Some("academy")), &req, &self.store())
             .unwrap_or_else(|e| panic!("sql_student_grades: {e:?}"));
         let answer = match ans {
@@ -1848,7 +1850,11 @@ fn grade_schema_declares_version_5() {
         ),
         ("functions", vec!["sql_student_grades"]),
     ] {
-        assert_eq!(with(new, list, &[]), with(old, list, &extra), "grant {list}");
+        assert_eq!(
+            with(new, list, &[]),
+            with(old, list, &extra),
+            "grant {list}"
+        );
     }
 
     // R2: the value types, the properties and their forms.
@@ -1937,7 +1943,8 @@ fn only_open_grade_sets_identity() {
     );
     // An existing key is refused whatever else changes; a missing student is refused.
     env.refused("open_grade", open, "revision_conflict", &[]);
-    let mut other = json!({"grade":grade,"student":student("stu-g1"),"ass_no":"1","testing_no":"2"});
+    let mut other =
+        json!({"grade":grade,"student":student("stu-g1"),"ass_no":"1","testing_no":"2"});
     env.refused("open_grade", other.clone(), "revision_conflict", &[]);
     other["grade"] = grade_id("stu-ghost", "1001", "9000001");
     other["student"] = student("stu-ghost");
@@ -1964,7 +1971,10 @@ fn only_open_grade_sets_identity() {
                 continue;
             }
             assert!(rule.get("create_object").is_none(), "{name}: {rule}");
-            assert!(rule.get("create_or_modify_object").is_none(), "{name}: {rule}");
+            assert!(
+                rule.get("create_or_modify_object").is_none(),
+                "{name}: {rule}"
+            );
             for identity in ["student", "ass_no", "testing_no"] {
                 assert!(
                     rule["set"].get(identity).is_none(),
@@ -2035,9 +2045,8 @@ fn a_server_reread_keeps_the_teachers_final_score() {
     assert_eq!(rows[0]["server_score"], "85");
 
     // R4 refusals: a missing grade, a negative score; nothing is written.
-    let reread = |g: Value, score: i64| {
-        json!({"grade":g,"server_score":score,"server_observed_at":utc(30)})
-    };
+    let reread =
+        |g: Value, score: i64| json!({"grade":g,"server_score":score,"server_observed_at":utc(30)});
     env.refused(
         "record_server_score",
         reread(grade_id("stu-g1", "1001", "9999999"), 80),
@@ -2092,12 +2101,8 @@ fn a_teacher_write_needs_its_word_and_form() {
     env.server_score(&grade, 83, 5);
     let snapshot = || env.fields("assessment_grade", key);
     let untouched = snapshot();
-    let mark = |provenance: &str, request: &str, at: &str| {
-        json!({"grade":grade,"provenance":provenance,"written_request":request,"written_at":at})
-    };
-    let fin = |provenance: &str, score: i64, basis: &str, request: &str, at: &str| {
-        json!({"grade":grade,"final_score":score,"basis":basis,"provenance":provenance,"final_request":request,"final_at":at})
-    };
+    let mark = |provenance: &str, request: &str, at: &str| json!({"grade":grade,"provenance":provenance,"written_request":request,"written_at":at});
+    let fin = |provenance: &str, score: i64, basis: &str, request: &str, at: &str| json!({"grade":grade,"final_score":score,"basis":basis,"provenance":provenance,"final_request":request,"final_at":at});
 
     // grade_unconfirmed: any provenance but the teacher's own word, enum values included.
     for provenance in ["server_observed", "unconfirmed", "local_state", "planned"] {
@@ -2141,7 +2146,12 @@ fn a_teacher_write_needs_its_word_and_form() {
             &[],
         );
     }
-    for bad in ["2040-01-01 00:06:00", "2040-01-01T00:06:00", "2040-01-01T00:06:00+09:00", ""] {
+    for bad in [
+        "2040-01-01 00:06:00",
+        "2040-01-01T00:06:00",
+        "2040-01-01T00:06:00+09:00",
+        "",
+    ] {
         env.refused(
             "mark_written_items",
             mark(TEACHER_WORD, REQ_WRITTEN, bad),
@@ -2201,20 +2211,36 @@ fn a_teacher_write_needs_its_word_and_form() {
     assert_eq!(marked["test_label"], "Invented test A");
     assert_eq!(marked["server_score"], 83);
     for absent in ["final_score", "basis", "final_request", "final_at"] {
-        assert!(marked.get(absent).is_none_or(Value::is_null), "{absent}: {marked}");
+        assert!(
+            marked.get(absent).is_none_or(Value::is_null),
+            "{absent}: {marked}"
+        );
     }
     assert_eq!(env.grades("stu-g1")[0]["grade_state"], "written_pending");
 
     env.applied(
         "record_final_score",
-        fin(TEACHER_WORD, 0, "teacher_graded_written_answers", REQ_FINAL, &utc(7)),
+        fin(
+            TEACHER_WORD,
+            0,
+            "teacher_graded_written_answers",
+            REQ_FINAL,
+            &utc(7),
+        ),
     );
     let finished = snapshot();
     assert_eq!(finished["final_score"], 0);
     assert_eq!(finished["basis"], "teacher_graded_written_answers");
     assert_eq!(finished["final_request"], REQ_FINAL);
     assert_eq!(finished["final_at"], utc(7));
-    for kept in ["written_items", "written_request", "written_at", "server_score", "server_observed_at", "test_label"] {
+    for kept in [
+        "written_items",
+        "written_request",
+        "written_at",
+        "server_score",
+        "server_observed_at",
+        "test_label",
+    ] {
         assert_eq!(finished[kept], marked[kept], "{kept}");
     }
     let rows = env.grades("stu-g1");
@@ -2240,9 +2266,7 @@ fn withdraw_grade_needs_the_teachers_word() {
     env.server_score(&grade, 83, 5);
     env.written(&grade, 6);
     env.final_score(&grade, 67, REQ_FINAL, 7);
-    let withdraw = |provenance: &str, request: &str| {
-        json!({"grade":grade,"provenance":provenance,"request":request})
-    };
+    let withdraw = |provenance: &str, request: &str| json!({"grade":grade,"provenance":provenance,"request":request});
     for provenance in ["server_observed", "unconfirmed", "local_state", "planned"] {
         env.refused(
             "withdraw_grade",
@@ -2251,7 +2275,12 @@ fn withdraw_grade_needs_the_teachers_word() {
             &["grade_unconfirmed"],
         );
     }
-    env.refused("withdraw_grade", withdraw("teacher", REQ_FIX), "invalid_parameter", &[]);
+    env.refused(
+        "withdraw_grade",
+        withdraw("teacher", REQ_FIX),
+        "invalid_parameter",
+        &[],
+    );
     env.refused(
         "withdraw_grade",
         withdraw(TEACHER_WORD, "act-rq-XYZ"),
@@ -2300,7 +2329,10 @@ fn withdraw_grade_needs_the_teachers_word() {
     let fields = env.fields("assessment_grade", key);
     assert_eq!(fields["server_score"], 83);
     for absent in ["written_items", "final_score", "final_request"] {
-        assert!(fields.get(absent).is_none_or(Value::is_null), "{absent}: {fields}");
+        assert!(
+            fields.get(absent).is_none_or(Value::is_null),
+            "{absent}: {fields}"
+        );
     }
     assert_eq!(env.grades("stu-g1")[0]["grade_state"], "server_only");
 }
@@ -2563,7 +2595,11 @@ fn a_restore_of_the_backup_returns_version_4() {
             }
         })
         .unwrap_or_else(|| panic!("no timestamped academy_memory backup in {bkp}"));
-    assert!(backup_path.is_file(), "missing backup {}", backup_path.display());
+    assert!(
+        backup_path.is_file(),
+        "missing backup {}",
+        backup_path.display()
+    );
 
     // 4. Install version 5 and write a grade.
     let (code, inst5) = run(&["schema", "install", &v5_file.display().to_string()], b"");
@@ -2615,7 +2651,9 @@ fn a_restore_of_the_backup_returns_version_4() {
     let mut ctx = ont::Context::new(store.clone(), NOW);
     ctx.role = Some("academy".into());
     let req = ont::search::SearchRequest::parse(
-        json!({"object_type": "assessment_grade"}).to_string().as_bytes(),
+        json!({"object_type": "assessment_grade"})
+            .to_string()
+            .as_bytes(),
     )
     .unwrap();
     assert!(ont::search::search(&ctx, &req).is_err());
