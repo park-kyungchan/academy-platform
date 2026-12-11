@@ -21,7 +21,8 @@ beforeAll(()=>{
   writeFileSync(join(state,'papers.json'),JSON.stringify(PAPERS));
   // edu-ops paper <code> --print-case student_paper --json: decode the code with the same alphabet, answer like the real CLI.
   fakeEduOps=join(base,'edu-ops');
-  writeFileSync(fakeEduOps,`#!/usr/bin/env bun
+  // The fakes run with the bun that runs this test (absolute path): the upload runs rclone with a fixed PATH that need not hold bun.
+  writeFileSync(fakeEduOps,`#!${process.execPath}
 const A='23456789ABCDEFGHJKLMNPQRSTUVWXYZ';const c=process.argv[3];let n=0;for(const ch of c.slice(1))n=n*32+A.indexOf(ch);
 require('fs').appendFileSync('${state}/edu-ops.log',c+'\\n');
 const p=JSON.parse(require('fs').readFileSync('${state}/papers.json','utf8'))[String(n)];
@@ -32,7 +33,7 @@ console.log(JSON.stringify(p?{ok:true,status:'ok',data:{paperNo:String(n),paperC
   fakeText=join(base,'pdftotext');writeFileSync(fakeText,'#!/bin/sh\nsed -n 2p "$5"\n');chmodSync(fakeText,0o755);
   // rclone: a folder listing in <state>/remote.json kept across calls; copyto adds a file, deletefile removes the named one (unless <state>/stuck).
   fakeRclone=join(base,'rclone');
-  writeFileSync(fakeRclone,`#!/usr/bin/env bun
+  writeFileSync(fakeRclone,`#!${process.execPath}
 const fs=require('fs'),S='${state}',a=process.argv.slice(2);
 fs.appendFileSync(S+'/rclone.log',a.join(' ')+'\\n');
 const R=S+'/remote.json',rows=()=>fs.existsSync(R)?JSON.parse(fs.readFileSync(R,'utf8')):[];
