@@ -1166,7 +1166,7 @@ export async function runCli(
         assertMaxPositionals(parsed.positionals, 1, 'paper');
         const paperNoArg = strFlag(parsed.flags, 'paper-no') ?? parsed.positionals[0];
         const positionalIsCode =
-          strFlag(parsed.flags, 'paper-no') === undefined && paperNoArg !== undefined && !/^[0-9]+$/.test(paperNoArg);
+          strFlag(parsed.flags, 'paper-no') === undefined && paperNoArg !== undefined && !/^[0-9]+$/.test(paperNoArg.trim());
         const sel = parseStudentSelectorArg(strFlag(parsed.flags, 'student'));
         const res = await readPaper(buildRuntime(parsed.flags), {
           ...sel,

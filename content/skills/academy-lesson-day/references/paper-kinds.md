@@ -5,7 +5,7 @@ Read this reference before you name, print or file an LMS paper (`시험지`, `�
 ## 1. A code is a paperNo
 
 - The printed code is the paperNo written in base 32 over `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (no `0`, `1`, `I`, `O`), after `#`: `#8E9SB` = paperNo `6692617`. Consecutive codes are consecutive paperNo (`#8E9SB`, `#8E9SC`, `#8E9SD` = 6692617, 6692618, 6692619).
-- `edu-ops paper <code>` and `academy_paper_get` (`paperCode`) take the code with or without `#`, in any case (`8E9SB`, `#8e9sb`). A positional of digits only is a paperNo.
+- `edu-ops paper <code>` and `academy_paper_get` (`paperCode`) take the code with or without `#`, in any case (`8E9SB`, `#8e9sb`). A positional of digits only is a paperNo: a printed code made only of digits (`#83456`) keeps its `#` or goes in `--paper-code`. The answer's `paperCode` is always the printed form of its paperNo (`#8E9SB`), also when you asked by paperNo.
 - A decoded code is not proof that the paper exists or is the one meant: read it (`edu-ops paper <code>`, 0 writes) and check its title, `sub_title` and item count before printing.
 - The printed PDF shows the code on page 1; after printing, `pdftotext -f 1 -l 1 <pdf> -` must show that code before the file is uploaded.
 

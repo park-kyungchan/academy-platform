@@ -7,6 +7,9 @@ it('normalizes a code typed without #, in lower case or with spaces', () => {
   }
   expect(() => decodePaperCode(normalizePaperCode('22'))).toThrow('invalid_printed_paper_code');
   expect(() => decodePaperCode(normalizePaperCode('8E9SO'))).toThrow('invalid_printed_paper_code');
+  // non-ASCII letters never fold into code symbols ('ß' -> 'SS', 'ﬀ' -> 'FF', 'ſ' -> 'S' under toUpperCase)
+  for (const typed of ['ß', 'ﬀ', 'ſ', 'ﬂ']) expect(() => decodePaperCode(normalizePaperCode(typed))).toThrow('invalid_printed_paper_code');
+  expect(normalizePaperCode(' 8e9sb ')).toBe('#8E9SB');
 });
 
 it('decodes the reviewed custom alphabet instead of standard base32 or base36', () => {

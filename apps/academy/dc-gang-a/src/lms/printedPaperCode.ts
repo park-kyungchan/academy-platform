@@ -13,7 +13,8 @@ export function decodePaperCode(code: string): string {
 /** A printed code as an agent may type it: '#8E9SB', '8E9SB' or '8e9sb' all name the same paper. Trims, upper-cases and adds the
  * leading '#'; the result still goes through decodePaperCode, which refuses what is no code. */
 export function normalizePaperCode(input: string): string {
-  const v = input.trim().toUpperCase();
+  // ASCII-only upper-casing: toUpperCase() would fold 'ß' to 'SS' or 'ﬀ' to 'FF', which are code symbols.
+  const v = input.trim().replace(/[a-z]/g, (c) => c.toUpperCase());
   return v.startsWith('#') ? v : '#' + v;
 }
 export function encodePaperCode(key: string): string {

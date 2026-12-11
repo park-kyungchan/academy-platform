@@ -129,6 +129,7 @@ describe('academy-gdrive-upload (PC-R4)',()=>{
     // a paper title 'DT/ZT' is not a path: '/' becomes '-' in the title only
     expect(driveTarget({kind:'student_paper',student:'A',title:'#3 DT/ZT 2-4',version:'V'},FOLDERS)).toEqual({fileName:'A #3 DT-ZT 2-4 (V).pdf',folderPath:'04-학생별/A'});
     expect(()=>driveTarget({kind:'student_paper',student:'A/B',title:'T',version:'V'},FOLDERS)).toThrow('student_invalid');
+    for(const title of ['../x','.hidden/a','a/../b','T:1'])expect(()=>driveTarget({kind:'student_paper',student:'A',title,version:'V'},FOLDERS)).toThrow('title_invalid');
     for(const bad of [{student:'../A'},{student:'A/B'},{student:'.hidden'},{student:'A\nB'},{student:''},{student:'x'.repeat(81)},{book:'B:C'}])
       expect(()=>driveTarget({kind:'course_book',student:'A',book:'B',period:'P',version:'V',...bad},FOLDERS)).toThrow();
     expect(()=>driveTarget({kind:'course_book',student:'A',book:'B',period:'P'},FOLDERS)).toThrow('version_required');

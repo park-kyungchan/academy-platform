@@ -1047,6 +1047,12 @@ describe('edu-ops Wave 1 CLI & 3-Tier academy_read@3 Cache', () => {
       const byCode = await runCli(['paper', 'show', ...args, '--store-dir', storeDir], overrides);
       expect({ args, exit: byCode.exitCode }).toEqual({ args, exit: EXIT_OK });
       expect(JSON.parse(byCode.stdout).data.examList).toHaveLength(2);
+      expect(JSON.parse(byCode.stdout).data.paperCode).toBe('#5X3');
+    }
+    // digits stay a paperNo even with spaces around them (never decoded as a code), and --paper-no never takes a code
+    for (const args of [[' 3456 '], ['--paper-no', '#5X3']]) {
+      const refused = await runCli(['paper', 'show', ...args, '--store-dir', storeDir], overrides);
+      expect({ args, ok: refused.exitCode === EXIT_OK }).toEqual({ args, ok: false });
     }
 
     // items (item info)

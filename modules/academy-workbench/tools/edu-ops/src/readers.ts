@@ -46,7 +46,7 @@ import {
   prestudyDirectRows,
   prestudyRowsForStudent,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead.ts';
-import { decodePaperCode, normalizePaperCode } from '../../../../../apps/academy/dc-gang-a/src/lms/printedPaperCode.ts';
+import { decodePaperCode, encodePaperCode, normalizePaperCode } from '../../../../../apps/academy/dc-gang-a/src/lms/printedPaperCode.ts';
 import {
   TEXTBOOK_CATALOG_PATH,
   TEXTBOOK_SCHOOL_LEVELS,
@@ -1040,8 +1040,9 @@ export async function readPaper(
   if (!rt.fresh) {
     const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
     if (cached) {
+      // paperCode is always the printed form of paperNo, so an entry cached by an older release (null or as typed) answers the same.
       return {
-        data: cached.payload,
+        data: { ...cached.payload, paperCode: encodePaperCode(paperNo!) },
         cache: {
           tier: 'tier0_immutable',
           hit: true,
@@ -1073,7 +1074,7 @@ export async function readPaper(
 
     return {
       paperNo,
-      paperCode: input.paperCode ?? null,
+      paperCode: encodePaperCode(paperNo!),
       printCase,
       header: redactSensitive(header),
       examList: exams,
