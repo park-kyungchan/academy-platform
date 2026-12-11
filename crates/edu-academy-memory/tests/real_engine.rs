@@ -1789,3 +1789,336 @@ fn an_apply_names_the_session_of_the_environment() {
         find_row("set_surface")
     );
 }
+
+// ---------------------------------------------------------------- grade
+
+const REQ_A: &str = "act-rq-00000000000000000000000000000001";
+const REQ_B: &str = "act-rq-00000000000000000000000000000002";
+const READ_AT: &str = "2040-01-02T08:00:00Z";
+const SAID_AT: &str = "2040-01-03T04:05:06Z";
+const BASIS: &str = "teacher_graded_written_answers";
+
+fn grade_student(s: &Scratch) {
+    assert_eq!(
+        s.run(&[
+            "student",
+            "stu-a",
+            "--name",
+            "Invented Student",
+            "--status",
+            "active"
+        ])
+        .outcome(),
+        "applied"
+    );
+}
+
+/// The rows of `sql_student_grades` for `stu-a`.
+fn grade_rows(s: &Scratch) -> Vec<Value> {
+    let answer = s.ont(
+        &["fn", "sql_student_grades"],
+        &json!({"parameters": {"student": "stu-a"}}),
+    );
+    answer["answer"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"))
+        .clone()
+}
+
+fn grade_answer(testing_no: &str, outcome: &str, applied: &[&str]) -> Value {
+    json!({"action": "grade", "key": format!("stu-a|11|{testing_no}"), "outcome": outcome,
+           "applied": applied})
+}
+
+fn grade_final(s: &Scratch, score: &str, request: &str, said: &str) -> Out {
+    s.run(&[
+        "grade",
+        "stu-a",
+        "11",
+        "9000001",
+        "--written",
+        "--final-score",
+        score,
+        "--basis",
+        BASIS,
+        "--provenance",
+        "teacher_confirmed",
+        "--request",
+        request,
+        "--said-at",
+        said,
+    ])
+}
+
+const WITHDRAW: [&str; 8] = [
+    "grade",
+    "stu-a",
+    "11",
+    "9000001",
+    "--withdraw",
+    "--provenance",
+    "teacher_confirmed",
+    "--request",
+];
+
+fn grade_withdraw(s: &Scratch, request: &str) -> Out {
+    let mut args = WITHDRAW.to_vec();
+    args.push(request);
+    s.run(&args)
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn grade_writes_and_keeps_the_final_score() {
+    let s = Scratch::new();
+    // A version 4 store refuses the function; this one is version 5.
+    grade_student(&s);
+    assert_eq!(
+        s.run_with_session(
+            "sess-invented:7",
+            &[
+                "grade",
+                "stu-a",
+                "11",
+                "9000001",
+                "--server-score",
+                "83",
+                "--observed-at",
+                READ_AT,
+                "--label",
+                "Invented Test",
+                "--taken",
+                "2040-01-02",
+            ],
+        )
+        .json(),
+        grade_answer("9000001", "applied", &["open_grade", "record_server_score"])
+    );
+    // The written mark: the test waits for the teacher's grading.
+    let out = s.run(&[
+        "grade",
+        "stu-a",
+        "11",
+        "9000001",
+        "--written",
+        "--provenance",
+        "teacher_confirmed",
+        "--request",
+        REQ_A,
+        "--said-at",
+        SAID_AT,
+    ]);
+    assert_eq!(
+        out.json(),
+        grade_answer("9000001", "applied", &["mark_written_items"])
+    );
+    let rows = grade_rows(&s);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["grade_state"], "written_pending");
+    assert_eq!(rows[0]["score_of_record"], "");
+    assert_eq!(rows[0]["server_score"], "83");
+    assert_eq!(rows[0]["test_label"], "Invented Test");
+
+    // The teacher's final score, repeating --written: the mark is not
+    // repeated and the final score is stored.
+    let out = grade_final(&s, "67", REQ_A, SAID_AT);
+    assert_eq!(
+        out.json(),
+        grade_answer("9000001", "applied", &["record_final_score"])
+    );
+    let rows = grade_rows(&s);
+    assert_eq!(rows[0]["grade_state"], "final");
+    assert_eq!(rows[0]["score_of_record"], "67");
+    assert_eq!(rows[0]["server_score"], "83");
+    assert_eq!(rows[0]["basis"], BASIS);
+    assert_eq!(rows[0]["final_request"], REQ_A);
+    // The same words again, and the mark again under a new request, change nothing.
+    assert_eq!(
+        grade_final(&s, "67", REQ_A, SAID_AT).json(),
+        grade_answer("9000001", "already_applied", &[])
+    );
+    let out = s.run(&[
+        "grade",
+        "stu-a",
+        "11",
+        "9000001",
+        "--written",
+        "--provenance",
+        "teacher_confirmed",
+        "--request",
+        REQ_B,
+        "--said-at",
+        "2040-01-04T00:00:00Z",
+    ]);
+    assert_eq!(out.json(), grade_answer("9000001", "already_applied", &[]));
+
+    // A server re-read keeps the teacher's final score.
+    let out = s.run(&[
+        "grade",
+        "stu-a",
+        "11",
+        "9000001",
+        "--server-score",
+        "85",
+        "--observed-at",
+        "2040-01-05T08:00:00Z",
+    ]);
+    assert_eq!(
+        out.json(),
+        grade_answer("9000001", "applied", &["record_server_score"])
+    );
+    let rows = grade_rows(&s);
+    assert_eq!(rows[0]["score_of_record"], "67");
+    assert_eq!(rows[0]["server_score"], "85");
+
+    // A correction, and the correction back to the first value: each applies.
+    assert_eq!(
+        grade_final(&s, "70", REQ_B, "2040-01-06T00:00:00Z").json(),
+        grade_answer("9000001", "applied", &["record_final_score"])
+    );
+    assert_eq!(grade_rows(&s)[0]["score_of_record"], "70");
+    assert_eq!(
+        grade_final(&s, "67", REQ_A, SAID_AT).json(),
+        grade_answer("9000001", "applied", &["record_final_score"])
+    );
+    assert_eq!(grade_rows(&s)[0]["score_of_record"], "67");
+
+    // A negative score reaches the engine, which refuses it; nothing changes.
+    let out = s.run(&[
+        "grade",
+        "stu-a",
+        "11",
+        "9000002",
+        "--server-score",
+        "-1",
+        "--observed-at",
+        READ_AT,
+    ]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(out.stderr.contains("score_negative"), "{}", out.stderr);
+    assert_eq!(grade_rows(&s).len(), 1);
+    // A student the store does not hold.
+    let out = s.run(&[
+        "grade",
+        "stu-x",
+        "11",
+        "9000001",
+        "--server-score",
+        "1",
+        "--observed-at",
+        READ_AT,
+    ]);
+    assert_eq!(out.code_of_error(), "submission_criteria");
+    assert!(out.stderr.contains("student_missing"), "{}", out.stderr);
+
+    // The first call's session rides on its batch's actions.
+    let log = s.ont(&["log"], &json!({"domain": "academy_memory"}));
+    assert_eq!(log["status"], "ok", "{log}");
+    let rows = log["result"]["rows"].as_array().unwrap();
+    let open = rows
+        .iter()
+        .find(|r| r["action_type"] == "open_grade")
+        .unwrap_or_else(|| panic!("{log}"));
+    assert_eq!(open["actor"]["session"], "sess-invented:7");
+    let marks = rows
+        .iter()
+        .filter(|r| r["action_type"] == "record_final_score")
+        .count();
+    assert_eq!(marks, 3, "{log}");
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn grade_withdraw_removes_a_wrong_grade() {
+    let s = Scratch::new();
+    grade_student(&s);
+    let write = |testing_no: &str, score: &str| {
+        s.run(&[
+            "grade",
+            "stu-a",
+            "11",
+            testing_no,
+            "--server-score",
+            score,
+            "--observed-at",
+            READ_AT,
+        ])
+    };
+    assert_eq!(
+        write("9000001", "91").json(),
+        grade_answer("9000001", "applied", &["open_grade", "record_server_score"])
+    );
+    assert_eq!(write("9000002", "50").outcome(), "applied");
+    assert_eq!(grade_rows(&s).len(), 2);
+
+    // Alone: the word is required.
+    let out = s.run(&["grade", "stu-a", "11", "9000001", "--withdraw"]);
+    assert_eq!(out.code_of_error(), "usage");
+    assert_eq!(grade_rows(&s).len(), 2);
+    let out = grade_withdraw(&s, REQ_A);
+    assert_eq!(
+        out.json(),
+        grade_answer("9000001", "applied", &["withdraw_grade"])
+    );
+    let rows = grade_rows(&s);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["testing_no"], "9000002");
+    // Withdrawing again, and a grade that never existed, apply nothing.
+    assert_eq!(
+        grade_withdraw(&s, REQ_A).json(),
+        grade_answer("9000001", "already_applied", &[])
+    );
+    let mut never = WITHDRAW.to_vec();
+    never[3] = "9000009";
+    never.push(REQ_A);
+    assert_eq!(
+        s.run(&never).json(),
+        grade_answer("9000009", "already_applied", &[])
+    );
+    // The action log keeps what the grade held.
+    let log = s.ont(&["log"], &json!({"domain": "academy_memory"}));
+    let rows = log["result"]["rows"].as_array().unwrap();
+    for action in ["open_grade", "record_server_score", "withdraw_grade"] {
+        assert!(rows.iter().any(|r| r["action_type"] == action), "{action}");
+    }
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn grade_after_a_withdrawal_writes_again() {
+    let s = Scratch::new();
+    grade_student(&s);
+    let first = grade_final(&s, "78", REQ_A, SAID_AT);
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert_eq!(
+        first.json(),
+        grade_answer(
+            "9000001",
+            "applied",
+            &["open_grade", "mark_written_items", "record_final_score"]
+        )
+    );
+    assert_eq!(grade_withdraw(&s, REQ_B).outcome(), "applied");
+    assert!(grade_rows(&s).is_empty());
+    // The same words after the withdrawal: a new batch id, so it is applied
+    // and not replayed as the first batch.
+    let again = grade_final(&s, "78", REQ_A, SAID_AT);
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert_eq!(
+        again.json(),
+        grade_answer(
+            "9000001",
+            "applied",
+            &["open_grade", "mark_written_items", "record_final_score"]
+        )
+    );
+    let rows = grade_rows(&s);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["score_of_record"], "78");
+    assert_eq!(rows[0]["grade_state"], "final");
+    // Withdrawn and written again: held now.
+    assert_eq!(
+        grade_final(&s, "78", REQ_A, SAID_AT).json(),
+        grade_answer("9000001", "already_applied", &[])
+    );
+}

@@ -164,6 +164,50 @@ fn main() {
             "session_env_is_sent_only_when_valid",
             session_env_is_sent_only_when_valid,
         ),
+        (
+            "grade_builds_one_batch_in_order",
+            grade_builds_one_batch_in_order,
+        ),
+        (
+            "grade_refuses_a_teacher_write_without_its_word",
+            grade_refuses_a_teacher_write_without_its_word,
+        ),
+        (
+            "grade_retry_is_already_applied",
+            grade_retry_is_already_applied,
+        ),
+        (
+            "grade_retry_after_a_lost_answer_is_already_applied",
+            grade_retry_after_a_lost_answer_is_already_applied,
+        ),
+        (
+            "grade_needs_a_score_or_a_mark",
+            grade_needs_a_score_or_a_mark,
+        ),
+        (
+            "grade_correction_repeating_written_keeps_the_new_final",
+            grade_correction_repeating_written_keeps_the_new_final,
+        ),
+        (
+            "grade_correction_back_to_an_earlier_value_is_written",
+            grade_correction_back_to_an_earlier_value_is_written,
+        ),
+        (
+            "grade_withdraw_applies_alone_and_a_withdrawn_grade_counts_as_missing",
+            grade_withdraw_applies_alone_and_a_withdrawn_grade_counts_as_missing,
+        ),
+        (
+            "grade_on_a_version_4_store_stops_before_any_write",
+            grade_on_a_version_4_store_stops_before_any_write,
+        ),
+        (
+            "grade_label_passes_the_stored_name_guard",
+            grade_label_passes_the_stored_name_guard,
+        ),
+        (
+            "grade_batch_is_all_or_none_and_keeps_the_engines_refusal",
+            grade_batch_is_all_or_none_and_keeps_the_engines_refusal,
+        ),
     ];
     let filters: Vec<String> = std::env::args()
         .skip(1)
@@ -241,9 +285,18 @@ fn fake(dir: &Path, args: &[String], input: &[u8]) -> ! {
         ["get"] => fake_get(&state, &request),
         ["search"] => fake_search(&state, &request),
         ["action", "apply"] => fake_apply(&mut state, &request),
+        ["action", "batch"] => fake_batch(&mut state, &request),
+        // A function answers without a `status` member.
+        ["fn", "sql_student_grades"] => {
+            json!({"function": "sql_student_grades", "domain": "academy_memory", "answer": [], "elapsed_ms": 0})
+        }
         _ => json!({"status": "refused", "code": "stand_in_unknown"}),
     };
     fs::write(&path, state.to_string()).unwrap();
+    if args == ["action", "batch"] && dir.join("lose_answer").exists() {
+        // The batch is applied and its answer never arrives.
+        std::process::exit(2);
+    }
     std::io::stdout()
         .write_all(answer.to_string().as_bytes())
         .unwrap();
@@ -258,7 +311,13 @@ fn fake_get(state: &Value, request: &Value) -> Value {
     let ty = request["id"]["object_type"].as_str().unwrap();
     let key = request["id"]["native_key"].as_str().unwrap();
     match state["objects"].get(fake_slot(ty, key)) {
-        Some(o) => object(ty, key, o["head"].as_str().unwrap(), o["fields"].clone()),
+        Some(o) => {
+            let mut answer = object(ty, key, o["head"].as_str().unwrap(), o["fields"].clone());
+            if o["retracted"] == true {
+                answer["result"]["objects"][0]["observations"][1]["change"] = json!("retraction");
+            }
+            answer
+        }
         None => unavailable(),
     }
 }
@@ -394,6 +453,128 @@ fn fake_apply(state: &mut Value, request: &Value) -> Value {
     applied("applied")
 }
 
+/// `action batch` on the fake store: the grade actions in order, all or none;
+/// a request id already applied answers `already_applied`.
+fn fake_batch(state: &mut Value, request: &Value) -> Value {
+    let rid = request["request_id"].as_str().unwrap().to_owned();
+    if let Some(items) = state["batches"].get(&rid) {
+        return json!({"status": "ok", "result": {"outcome": "already_applied", "request_id": rid, "items": items}});
+    }
+    let mut next = state.clone();
+    let mut items = Vec::new();
+    for (i, item) in request["actions"].as_array().unwrap().iter().enumerate() {
+        if let Err(mut refusal) = fake_grade_action(&mut next, item) {
+            refusal["item"] = json!(i);
+            return refusal;
+        }
+        items.push(json!({"outcome": "applied", "action_type": item["action_type"]}));
+    }
+    next["batches"][&rid] = json!(items);
+    *state = next;
+    json!({"status": "ok", "result": {"outcome": "applied", "request_id": rid, "items": items}})
+}
+
+fn fake_grade_action(state: &mut Value, item: &Value) -> Result<(), Value> {
+    let action = item["action_type"].as_str().unwrap();
+    let p = item["parameters"].as_object().unwrap();
+    let key = p["grade"]["native_key"].as_str().unwrap().to_owned();
+    let slot = fake_slot("assessment_grade", &key);
+    let live = state["objects"]
+        .get(&slot)
+        .filter(|o| o["retracted"] != true)
+        .map(|o| o["fields"].clone());
+    let text = |name: &str| p.get(name).and_then(Value::as_str).unwrap_or("");
+    let unconfirmed = || text("provenance") != "teacher_confirmed";
+    let mut fields = live.clone().unwrap_or_else(|| json!({}));
+    let describe = |fields: &mut Value| {
+        for name in ["test_label", "taken_date"] {
+            if let Some(v) = p.get(name) {
+                fields[name] = v.clone();
+            }
+        }
+    };
+    let retract = action == "withdraw_grade";
+    match action {
+        "open_grade" => {
+            if live.is_some() {
+                return Err(fake_refusal("revision_conflict", "grade"));
+            }
+            let student = p["student"]["native_key"].as_str().unwrap();
+            if state["objects"]
+                .get(fake_slot("student", student))
+                .is_none()
+            {
+                return Err(fake_refusal("submission_criteria", "student_missing"));
+            }
+            for name in ["student", "ass_no", "testing_no"] {
+                fields[name] = p[name].clone();
+            }
+            describe(&mut fields);
+        }
+        "record_server_score" => {
+            if live.is_none() {
+                return Err(fake_refusal("submission_criteria", "grade_missing"));
+            }
+            if p["server_score"].as_i64().unwrap() < 0 {
+                return Err(fake_refusal("submission_criteria", "score_negative"));
+            }
+            for name in ["server_score", "server_observed_at"] {
+                fields[name] = p[name].clone();
+            }
+            describe(&mut fields);
+        }
+        "mark_written_items" => {
+            if live.is_none() {
+                return Err(fake_refusal("rule_reference_unavailable", "grade"));
+            }
+            if unconfirmed() {
+                return Err(fake_refusal("submission_criteria", "grade_unconfirmed"));
+            }
+            if fields.get("final_score").is_some() {
+                return Err(fake_refusal("submission_criteria", "grade_already_final"));
+            }
+            fields["written_items"] = json!(true);
+            fields["written_request"] = p["written_request"].clone();
+            fields["written_at"] = p["written_at"].clone();
+            describe(&mut fields);
+        }
+        "record_final_score" => {
+            if live.is_none() {
+                return Err(fake_refusal("submission_criteria", "grade_missing"));
+            }
+            if unconfirmed() {
+                return Err(fake_refusal("submission_criteria", "grade_unconfirmed"));
+            }
+            if p["final_score"].as_i64().unwrap() < 0 {
+                return Err(fake_refusal("submission_criteria", "score_negative"));
+            }
+            for name in ["final_score", "basis", "final_request", "final_at"] {
+                fields[name] = p[name].clone();
+            }
+            describe(&mut fields);
+        }
+        "withdraw_grade" => {
+            if live.is_none() {
+                return Err(fake_refusal("submission_criteria", "grade_missing"));
+            }
+            if unconfirmed() {
+                return Err(fake_refusal("submission_criteria", "grade_unconfirmed"));
+            }
+            fields = json!({});
+        }
+        other => panic!("the fake store does not know {other}"),
+    }
+    let counter = state["counter"].as_u64().unwrap() + 1;
+    state["counter"] = json!(counter);
+    state["objects"][&slot] =
+        json!({"head": format!("r{counter}"), "fields": fields, "retracted": retract});
+    state["applied"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"action": action, "key": key}));
+    Ok(())
+}
+
 struct Stage {
     dir: PathBuf,
     engine: PathBuf,
@@ -451,7 +632,7 @@ impl Stage {
         let stage = Self::new();
         fs::write(
             stage.dir.join("fake.json"),
-            json!({"counter": 0, "objects": {}, "applied": []}).to_string(),
+            json!({"counter": 0, "objects": {}, "applied": [], "batches": {}}).to_string(),
         )
         .unwrap();
         stage
@@ -2435,4 +2616,783 @@ fn session_env_is_sent_only_when_valid() {
         let (_, apply) = stage.call(stage.calls());
         assert!(apply.get("session").is_none(), "{bad}: {apply}");
     }
+}
+
+// ---------------------------------------------------------------- grade
+
+const REQ_A: &str = "act-rq-00000000000000000000000000000001";
+const REQ_B: &str = "act-rq-00000000000000000000000000000002";
+const READ_AT: &str = "2040-01-02T08:00:00Z";
+const SAID_AT: &str = "2040-01-03T04:05:06Z";
+const SAID_LATER: &str = "2040-01-04T04:05:06Z";
+const GRADE: [&str; 4] = ["grade", "stu-a", "11", "9000001"];
+const GRADE_KEY: &str = "stu-a|11|9000001";
+const BASIS: &str = "teacher_graded_written_answers";
+
+/// A fake store with the student `stu-a`.
+fn grade_stage() -> Stage {
+    let stage = Stage::fake();
+    let mut state = stage.store();
+    state["objects"][fake_slot("student", "stu-a")] = json!({
+        "head": "r0",
+        "fields": {"slug": "stu-a", "name": "Invented Name", "status": "active"}
+    });
+    fs::write(stage.dir.join("fake.json"), state.to_string()).unwrap();
+    stage
+}
+
+fn grade_run(stage: &Stage, more: &[&str]) -> Out {
+    let args: Vec<&str> = GRADE.iter().chain(more).copied().collect();
+    stage.run(&args)
+}
+
+/// `--written --final-score <score>` on the teacher's word.
+fn grade_final(stage: &Stage, score: &str, request: &str, said: &str) -> Out {
+    grade_run(
+        stage,
+        &[
+            "--written",
+            "--final-score",
+            score,
+            "--basis",
+            BASIS,
+            "--provenance",
+            "teacher_confirmed",
+            "--request",
+            request,
+            "--said-at",
+            said,
+        ],
+    )
+}
+
+fn grade_answer(outcome: &str, applied: &[&str]) -> Value {
+    json!({"action": "grade", "key": GRADE_KEY, "outcome": outcome, "applied": applied})
+}
+
+/// The `action batch` requests the stage's engine received, in order.
+fn batches(stage: &Stage) -> Vec<Value> {
+    (1..=stage.calls())
+        .map(|n| stage.call(n))
+        .filter(|(argv, _)| argv == "action\nbatch")
+        .map(|(_, request)| request)
+        .collect()
+}
+
+fn grade_fields(stage: &Stage) -> Value {
+    stage.stored("assessment_grade", GRADE_KEY).unwrap()
+}
+
+fn grade_builds_one_batch_in_order() {
+    let stage = grade_stage();
+    let out = grade_run(
+        &stage,
+        &[
+            "--server-score",
+            "91",
+            "--observed-at",
+            READ_AT,
+            "--label",
+            "Invented Test",
+            "--taken",
+            "2040-01-02",
+            "--written",
+            "--final-score",
+            "78",
+            "--basis",
+            BASIS,
+            "--provenance",
+            "teacher_confirmed",
+            "--request",
+            REQ_A,
+            "--said-at",
+            SAID_AT,
+        ],
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        out.json(),
+        grade_answer(
+            "applied",
+            &[
+                "open_grade",
+                "record_server_score",
+                "mark_written_items",
+                "record_final_score"
+            ]
+        )
+    );
+    // The function first, then the student (the label's guard), then the
+    // grade, then one batch.
+    let argv: Vec<String> = (1..=stage.calls()).map(|n| stage.call(n).0).collect();
+    assert_eq!(
+        argv,
+        ["fn\nsql_student_grades", "get", "get", "action\nbatch"]
+    );
+    assert_eq!(stage.call(1).1, json!({"parameters": {"student": "stu-a"}}));
+    assert_eq!(stage.call(2).1["id"], id("student", "stu-a"));
+    assert_eq!(stage.call(3).1["id"], id("assessment_grade", GRADE_KEY));
+    let batch = &batches(&stage)[0];
+    let rid = batch["request_id"].as_str().unwrap();
+    assert!(rid.starts_with("eam-") && rid.len() == 64, "{rid}");
+    assert!(batch.get("session").is_none());
+    let grade = id("assessment_grade", GRADE_KEY);
+    let describe = json!({"test_label": "Invented Test", "taken_date": "2040-01-02"});
+    let with = |mut p: Value| {
+        for (k, v) in describe.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        p
+    };
+    assert_eq!(
+        batch["actions"],
+        json!([
+            {"action_type": "open_grade", "request_id": "open_grade", "parameters": with(json!({
+                "grade": grade, "student": id("student", "stu-a"),
+                "ass_no": "11", "testing_no": "9000001"}))},
+            {"action_type": "record_server_score", "request_id": "record_server_score",
+             "parameters": with(json!({"grade": grade, "server_score": 91,
+                "server_observed_at": READ_AT}))},
+            {"action_type": "mark_written_items", "request_id": "mark_written_items",
+             "parameters": with(json!({"grade": grade, "provenance": "teacher_confirmed",
+                "written_request": REQ_A, "written_at": SAID_AT}))},
+            {"action_type": "record_final_score", "request_id": "record_final_score",
+             "parameters": with(json!({"grade": grade, "final_score": 78, "basis": BASIS,
+                "provenance": "teacher_confirmed", "final_request": REQ_A,
+                "final_at": SAID_AT}))},
+        ])
+    );
+    let stored = grade_fields(&stage);
+    assert_eq!(stored["final_score"], 78);
+    assert_eq!(stored["server_score"], 91);
+    assert_eq!(stored["written_items"], true);
+
+    // A grade that exists gets no open_grade; the session rides on the batch.
+    let out = stage.run_with_session(
+        "sess-1:abc",
+        &[
+            "grade",
+            "stu-a",
+            "11",
+            "9000001",
+            "--server-score",
+            "93",
+            "--observed-at",
+            "2040-01-05T08:00:00Z",
+        ],
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        out.json(),
+        grade_answer("applied", &["record_server_score"])
+    );
+    let sent = batches(&stage);
+    assert_eq!(sent[1]["session"], "sess-1:abc");
+    // A server re-read keeps the teacher's final score.
+    let stored = grade_fields(&stage);
+    assert_eq!(
+        (
+            stored["server_score"].clone(),
+            stored["final_score"].clone()
+        ),
+        (json!(93), json!(78))
+    );
+}
+
+fn grade_refuses_a_teacher_write_without_its_word() {
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        // The teacher's word is required, whole and exact.
+        (vec!["--written"], "usage"),
+        (
+            vec!["--written", "--provenance", "teacher_confirmed"],
+            "usage",
+        ),
+        (
+            vec![
+                "--written",
+                "--provenance",
+                "teacher_confirmed",
+                "--request",
+                REQ_A,
+            ],
+            "usage",
+        ),
+        (
+            vec![
+                "--written",
+                "--provenance",
+                "human_confirmed",
+                "--request",
+                REQ_A,
+                "--said-at",
+                SAID_AT,
+            ],
+            "usage",
+        ),
+        (
+            vec![
+                "--final-score",
+                "78",
+                "--basis",
+                BASIS,
+                "--provenance",
+                "planned",
+                "--request",
+                REQ_A,
+                "--said-at",
+                SAID_AT,
+            ],
+            "usage",
+        ),
+        (
+            vec![
+                "--final-score",
+                "78",
+                "--basis",
+                BASIS,
+                "--request",
+                REQ_A,
+                "--said-at",
+                SAID_AT,
+            ],
+            "usage",
+        ),
+        (vec!["--withdraw"], "usage"),
+        (
+            vec!["--withdraw", "--provenance", "teacher_confirmed"],
+            "usage",
+        ),
+        (
+            vec![
+                "--withdraw",
+                "--provenance",
+                "human_confirmed",
+                "--request",
+                REQ_A,
+            ],
+            "usage",
+        ),
+        // A word that goes with nothing a teacher says.
+        (
+            vec![
+                "--server-score",
+                "91",
+                "--observed-at",
+                READ_AT,
+                "--provenance",
+                "teacher_confirmed",
+                "--request",
+                REQ_A,
+                "--said-at",
+                SAID_AT,
+            ],
+            "usage",
+        ),
+        (
+            vec![
+                "--server-score",
+                "91",
+                "--observed-at",
+                READ_AT,
+                "--provenance",
+                "teacher_confirmed",
+            ],
+            "usage",
+        ),
+        // A flag without its pair.
+        (vec!["--server-score", "91"], "usage"),
+        (vec!["--observed-at", READ_AT, "--written"], "usage"),
+        (
+            vec![
+                "--final-score",
+                "78",
+                "--provenance",
+                "teacher_confirmed",
+                "--request",
+                REQ_A,
+                "--said-at",
+                SAID_AT,
+            ],
+            "usage",
+        ),
+        (
+            vec![
+                "--basis",
+                BASIS,
+                "--server-score",
+                "91",
+                "--observed-at",
+                READ_AT,
+            ],
+            "usage",
+        ),
+        (
+            vec![
+                "--final-score",
+                "78",
+                "--basis",
+                BASIS,
+                "--provenance",
+                "teacher_confirmed",
+                "--said-at",
+                SAID_AT,
+            ],
+            "usage",
+        ),
+        // --withdraw stands alone.
+        (
+            vec![
+                "--withdraw",
+                "--provenance",
+                "teacher_confirmed",
+                "--request",
+                REQ_A,
+                "--server-score",
+                "91",
+                "--observed-at",
+                READ_AT,
+            ],
+            "usage",
+        ),
+        (
+            vec![
+                "--withdraw",
+                "--written",
+                "--provenance",
+                "teacher_confirmed",
+                "--request",
+                REQ_A,
+                "--said-at",
+                SAID_AT,
+            ],
+            "usage",
+        ),
+        (
+            vec![
+                "--withdraw",
+                "--withdraw",
+                "--provenance",
+                "teacher_confirmed",
+                "--request",
+                REQ_A,
+            ],
+            "usage",
+        ),
+        // Forms.
+        (
+            vec!["--server-score", "9x", "--observed-at", READ_AT],
+            "usage",
+        ),
+        (
+            vec!["--server-score", "9.5", "--observed-at", READ_AT],
+            "usage",
+        ),
+        (
+            vec!["--server-score", "91", "--observed-at", "2040-01-02 08:00"],
+            "invalid_input",
+        ),
+        (
+            vec![
+                "--server-score",
+                "91",
+                "--observed-at",
+                READ_AT,
+                "--taken",
+                "2040-1-2",
+            ],
+            "invalid_input",
+        ),
+        (
+            vec![
+                "--written",
+                "--provenance",
+                "teacher_confirmed",
+                "--request",
+                REQ_A,
+                "--said-at",
+                "2040-01-03",
+            ],
+            "invalid_input",
+        ),
+    ];
+    let stage = grade_stage();
+    for (more, code) in cases {
+        let out = grade_run(&stage, &more);
+        assert_eq!(out.code, 2, "{more:?}: {}", out.stderr);
+        assert_eq!(out.error()["code"], code, "{more:?}");
+    }
+    for bad in [
+        ["grade", "stu-a", "x1", "9000001"],
+        ["grade", "stu-a", "11", "9000 001"],
+        ["grade", "Bad Slug", "11", "9000001"],
+    ] {
+        let mut args = bad.to_vec();
+        args.extend(["--server-score", "91", "--observed-at", READ_AT]);
+        let out = stage.run(&args);
+        assert_eq!(out.code, 2, "{bad:?}");
+        assert_eq!(out.error()["code"], "invalid_input", "{bad:?}");
+    }
+    // None of it reached the engine.
+    assert_eq!(stage.calls(), 0);
+}
+
+fn grade_retry_is_already_applied() {
+    let stage = grade_stage();
+    let args = [
+        "--server-score",
+        "83",
+        "--observed-at",
+        READ_AT,
+        "--written",
+        "--provenance",
+        "teacher_confirmed",
+        "--request",
+        REQ_A,
+        "--said-at",
+        SAID_AT,
+    ];
+    let out = grade_run(&stage, &args);
+    assert_eq!(
+        out.json(),
+        grade_answer(
+            "applied",
+            &["open_grade", "record_server_score", "mark_written_items"]
+        )
+    );
+    let calls = stage.calls();
+    let out = grade_run(&stage, &args);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.json(), grade_answer("already_applied", &[]));
+    // The retry read the function and the grade and applied nothing.
+    assert_eq!(stage.calls() - calls, 2);
+    assert_eq!(batches(&stage).len(), 1);
+    assert_eq!(stage.applied_actions().len(), 3);
+
+    // The mark held, the score read again later is a new value.
+    let out = grade_run(
+        &stage,
+        &[
+            "--server-score",
+            "83",
+            "--observed-at",
+            "2040-01-05T08:00:00Z",
+        ],
+    );
+    assert_eq!(
+        out.json(),
+        grade_answer("applied", &["record_server_score"])
+    );
+    // The mark alone, under a new request: held, so nothing is applied.
+    let out = grade_run(
+        &stage,
+        &[
+            "--written",
+            "--provenance",
+            "teacher_confirmed",
+            "--request",
+            REQ_B,
+            "--said-at",
+            SAID_LATER,
+        ],
+    );
+    assert_eq!(out.json(), grade_answer("already_applied", &[]));
+    assert_eq!(batches(&stage).len(), 2);
+    assert_eq!(grade_fields(&stage)["written_request"], REQ_A);
+}
+
+fn grade_retry_after_a_lost_answer_is_already_applied() {
+    let stage = grade_stage();
+    fs::write(stage.dir.join("lose_answer"), "").unwrap();
+    let out = grade_final(&stage, "78", REQ_A, SAID_AT);
+    // The batch was applied; the answer never came.
+    assert_eq!(out.code, 3, "{}", out.stderr);
+    assert_eq!(out.error()["code"], "engine_missing");
+    assert_eq!(grade_fields(&stage)["final_score"], 78);
+    fs::remove_file(stage.dir.join("lose_answer")).unwrap();
+    let out = grade_final(&stage, "78", REQ_A, SAID_AT);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.json(), grade_answer("already_applied", &[]));
+    assert_eq!(batches(&stage).len(), 1);
+    assert_eq!(stage.applied_actions().len(), 3);
+}
+
+fn grade_needs_a_score_or_a_mark() {
+    let stage = grade_stage();
+    for more in [
+        vec![],
+        vec!["--label", "Invented Test"],
+        vec!["--taken", "2040-01-02"],
+        vec!["--label", "Invented Test", "--taken", "2040-01-02"],
+        vec![
+            "--provenance",
+            "teacher_confirmed",
+            "--request",
+            REQ_A,
+            "--said-at",
+            SAID_AT,
+        ],
+    ] {
+        let out = grade_run(&stage, &more);
+        assert_eq!(out.code, 2, "{more:?}");
+        assert_eq!(out.error()["code"], "usage", "{more:?}");
+    }
+    assert_eq!(stage.calls(), 0);
+
+    // A label or a date alone changes nothing the grade holds: it needs a
+    // score to ride on.
+    assert_eq!(grade_final(&stage, "78", REQ_A, SAID_AT).code, 0);
+    let before = batches(&stage).len();
+    let out = grade_run(
+        &stage,
+        &[
+            "--written",
+            "--label",
+            "Another Invented Test",
+            "--provenance",
+            "teacher_confirmed",
+            "--request",
+            REQ_B,
+            "--said-at",
+            SAID_LATER,
+        ],
+    );
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert_eq!(out.error()["code"], "usage");
+    assert!(
+        out.error()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("--server-score or --final-score")
+    );
+    assert_eq!(batches(&stage).len(), before);
+    assert!(grade_fields(&stage).get("test_label").is_none());
+    // The same label with a score is written.
+    let out = grade_run(
+        &stage,
+        &[
+            "--server-score",
+            "91",
+            "--observed-at",
+            READ_AT,
+            "--label",
+            "Another Invented Test",
+        ],
+    );
+    assert_eq!(
+        out.json(),
+        grade_answer("applied", &["record_server_score"])
+    );
+    assert_eq!(grade_fields(&stage)["test_label"], "Another Invented Test");
+}
+
+fn grade_correction_repeating_written_keeps_the_new_final() {
+    let stage = grade_stage();
+    let out = grade_run(
+        &stage,
+        &[
+            "--server-score",
+            "83",
+            "--observed-at",
+            READ_AT,
+            "--written",
+            "--final-score",
+            "70",
+            "--basis",
+            BASIS,
+            "--provenance",
+            "teacher_confirmed",
+            "--request",
+            REQ_A,
+            "--said-at",
+            SAID_AT,
+        ],
+    );
+    assert_eq!(
+        out.json(),
+        grade_answer(
+            "applied",
+            &[
+                "open_grade",
+                "record_server_score",
+                "mark_written_items",
+                "record_final_score"
+            ]
+        )
+    );
+    // The correction repeats --written; the mark is left out of its batch.
+    let out = grade_final(&stage, "78", REQ_B, SAID_LATER);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.json(), grade_answer("applied", &["record_final_score"]));
+    let stored = grade_fields(&stage);
+    assert_eq!(stored["final_score"], 78);
+    assert_eq!(stored["final_request"], REQ_B);
+    assert_eq!(stored["written_request"], REQ_A);
+    assert_eq!(stored["server_score"], 83);
+    // --written alone on a marked grade, under a new request, is held.
+    let before = stage.applied_actions().len();
+    let out = grade_run(
+        &stage,
+        &[
+            "--written",
+            "--provenance",
+            "teacher_confirmed",
+            "--request",
+            "act-rq-00000000000000000000000000000003",
+            "--said-at",
+            "2040-01-06T00:00:00Z",
+        ],
+    );
+    assert_eq!(out.json(), grade_answer("already_applied", &[]));
+    assert_eq!(stage.applied_actions().len(), before);
+    assert_eq!(grade_fields(&stage)["final_score"], 78);
+}
+
+fn grade_correction_back_to_an_earlier_value_is_written() {
+    let stage = grade_stage();
+    let first = grade_final(&stage, "78", REQ_A, SAID_AT);
+    assert_eq!(
+        first.json(),
+        grade_answer(
+            "applied",
+            &["open_grade", "mark_written_items", "record_final_score"]
+        )
+    );
+    let second = grade_final(&stage, "70", REQ_B, SAID_LATER);
+    assert_eq!(
+        second.json(),
+        grade_answer("applied", &["record_final_score"])
+    );
+    // The same words as the first: the grade's head moved, so the id is new
+    // and the batch is applied, not replayed.
+    let third = grade_final(&stage, "78", REQ_A, SAID_AT);
+    assert_eq!(third.code, 0, "{}", third.stderr);
+    assert_eq!(
+        third.json(),
+        grade_answer("applied", &["record_final_score"])
+    );
+    assert_eq!(grade_fields(&stage)["final_score"], 78);
+    let sent = batches(&stage);
+    assert_eq!(sent.len(), 3);
+    assert_ne!(sent[0]["request_id"], sent[2]["request_id"]);
+    assert_ne!(sent[1]["request_id"], sent[2]["request_id"]);
+}
+
+fn grade_withdraw_applies_alone_and_a_withdrawn_grade_counts_as_missing() {
+    let stage = grade_stage();
+    let write = ["--server-score", "91", "--observed-at", READ_AT];
+    let withdraw = [
+        "--withdraw",
+        "--provenance",
+        "teacher_confirmed",
+        "--request",
+        REQ_A,
+    ];
+    // Nothing to withdraw: nothing is applied.
+    let out = grade_run(&stage, &withdraw);
+    assert_eq!(out.json(), grade_answer("already_applied", &[]));
+    assert!(batches(&stage).is_empty());
+
+    assert_eq!(
+        grade_run(&stage, &write).json(),
+        grade_answer("applied", &["open_grade", "record_server_score"])
+    );
+    let out = grade_run(&stage, &withdraw);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.json(), grade_answer("applied", &["withdraw_grade"]));
+    let sent = batches(&stage);
+    assert_eq!(
+        sent[1]["actions"],
+        json!([{"action_type": "withdraw_grade", "request_id": "withdraw_grade",
+                "parameters": {"grade": id("assessment_grade", GRADE_KEY),
+                    "provenance": "teacher_confirmed", "request": REQ_A}}])
+    );
+    // The withdrawn grade reads as missing: withdrawing again is held ...
+    let out = grade_run(&stage, &withdraw);
+    assert_eq!(out.json(), grade_answer("already_applied", &[]));
+    assert_eq!(batches(&stage).len(), 2);
+    // ... and the first write's words write again, under a new id.
+    let out = grade_run(&stage, &write);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        out.json(),
+        grade_answer("applied", &["open_grade", "record_server_score"])
+    );
+    let sent = batches(&stage);
+    assert_ne!(sent[0]["request_id"], sent[2]["request_id"]);
+    assert_eq!(grade_fields(&stage)["server_score"], 91);
+}
+
+fn grade_on_a_version_4_store_stops_before_any_write() {
+    let mut stage = Stage::new();
+    stage.answer(
+        json!({"status": "refused", "code": "unknown_function", "field": "/name",
+                        "message": "a function of a domain listed by describe"}),
+    );
+    let out = grade_run(&stage, &["--server-score", "91", "--observed-at", READ_AT]);
+    assert_eq!(out.code, 2);
+    assert_eq!(out.error()["code"], "unknown_function");
+    assert_eq!(stage.calls(), 1);
+    assert_eq!(stage.call(1).0, "fn\nsql_student_grades");
+}
+
+fn grade_label_passes_the_stored_name_guard() {
+    let stage = grade_stage();
+    let out = grade_run(
+        &stage,
+        &[
+            "--server-score",
+            "91",
+            "--observed-at",
+            READ_AT,
+            "--label",
+            "Review of Invented Name",
+        ],
+    );
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert_eq!(out.error()["code"], "pii_in_text");
+    assert_eq!(out.error()["field"], "--label");
+    assert!(!out.stderr.contains("Invented"));
+    assert!(!out.stderr.contains("Review"));
+    assert!(batches(&stage).is_empty());
+    assert!(stage.stored("assessment_grade", GRADE_KEY).is_none());
+}
+
+fn grade_batch_is_all_or_none_and_keeps_the_engines_refusal() {
+    let stage = grade_stage();
+    // A negative score reaches the engine, which refuses the whole batch.
+    let out = grade_run(&stage, &["--server-score", "-5", "--observed-at", READ_AT]);
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert_eq!(out.error()["code"], "submission_criteria");
+    assert!(
+        out.error()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("score_negative")
+    );
+    assert_eq!(
+        batches(&stage)[0]["actions"][1]["parameters"]["server_score"],
+        -5
+    );
+    // open_grade, applied first, was rolled back with it.
+    assert!(stage.stored("assessment_grade", GRADE_KEY).is_none());
+    assert!(stage.applied_actions().is_empty());
+    // A student the store does not hold is refused by open_grade.
+    let out = stage.run(&[
+        "grade",
+        "stu-z",
+        "11",
+        "9000001",
+        "--server-score",
+        "91",
+        "--observed-at",
+        READ_AT,
+    ]);
+    assert_eq!(out.code, 2);
+    assert_eq!(out.error()["code"], "submission_criteria");
+    assert!(
+        out.error()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("student_missing")
+    );
 }
