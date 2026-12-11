@@ -316,13 +316,13 @@ Flags:
   --unit <code>          Filter by unit code
   --teacher <teacherKey> Colleague/transfer read scope
   --answers              Include per-item answer sheet`,
-  paper: `Usage: edu-ops paper [show] [<paperNo|#code>] [flags]
+  paper: `Usage: edu-ops paper [show] [<paperNo|code>] [flags]
 
 Paper exam rows, score weights, and optional attempt score list (0 writes).
 
 Flags:
   --paper-no <n>         Numeric paper number
-  --paper-code <#code>   Printed paper code (#...)
+  --paper-code <code>    Printed paper code, # optional (#8E9SB or 8E9SB); a positional of digits only is a paperNo
   --print-case <case>    teacher_paper|student_paper|answer_paper (or 1|2|3)
   --testing-no <n>       Include attempt score list
   --student <key|name>   Student selector when querying --testing-no`,
@@ -1165,11 +1165,14 @@ export async function runCli(
         format = resolveOutputFormat(parsed.flags);
         assertMaxPositionals(parsed.positionals, 1, 'paper');
         const paperNoArg = strFlag(parsed.flags, 'paper-no') ?? parsed.positionals[0];
+        const positionalIsCode =
+          strFlag(parsed.flags, 'paper-no') === undefined && paperNoArg !== undefined && !/^[0-9]+$/.test(paperNoArg.trim());
         const sel = parseStudentSelectorArg(strFlag(parsed.flags, 'student'));
         const res = await readPaper(buildRuntime(parsed.flags), {
           ...sel,
-          paperNo: paperNoArg?.startsWith('#') ? undefined : paperNoArg,
-          paperCode: strFlag(parsed.flags, 'paper-code') ?? (paperNoArg?.startsWith('#') ? paperNoArg : undefined),
+          // --paper-no is always a paperNo; a positional of digits only is a paperNo, any other (#8E9SB, 8E9SB) a printed code.
+          paperNo: positionalIsCode ? undefined : paperNoArg,
+          paperCode: strFlag(parsed.flags, 'paper-code') ?? (positionalIsCode ? paperNoArg : undefined),
           printCase: strFlag(parsed.flags, 'print-case') as PaperPrintCase | '1' | '2' | '3' | undefined,
           testingNo: strFlag(parsed.flags, 'testing-no'),
         });
