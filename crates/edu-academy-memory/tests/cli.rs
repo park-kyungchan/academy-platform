@@ -58,6 +58,10 @@ fn main() {
             "brief_stays_within_its_budgets",
             brief_stays_within_its_budgets,
         ),
+        (
+            "brief_grades_keep_scores_when_the_label_is_cut",
+            brief_grades_keep_scores_when_the_label_is_cut,
+        ),
         ("brief_of_nothing_says_none", brief_of_nothing_says_none),
         ("show_prints_one_object", show_prints_one_object),
         (
@@ -763,6 +767,25 @@ fn found(ty: &str, objects: &[(String, Value)], continuation: Option<&str>) -> V
         .collect();
     json!({"status": "ok", "result": {"kind": "object_set", "objects": objects, "continuation": continuation}})
 }
+/// The answer of `ont fn sql_student_grades`: no `status` member on success.
+fn grades_answer(rows: &[Value]) -> Value {
+    json!({"function": "sql_student_grades", "domain": "academy_memory", "answer": rows, "elapsed_ms": 0})
+}
+/// What a store before version 5 answers to the function.
+fn unknown_function() -> Value {
+    json!({"status": "refused", "code": "unknown_function", "field": "/name",
+           "message": "a function of a domain listed by describe"})
+}
+fn grade_row(ass_no: &str, testing_no: &str, state: &str, label: &str) -> Value {
+    json!({
+        "ass_no": ass_no, "testing_no": testing_no, "test_label": label,
+        "taken_date": "2040-03-01", "grade_state": state,
+        "score_of_record": if state == "final" { "53" } else { "" },
+        "final_score": if state == "final" { "53" } else { "" },
+        "server_score": "79", "basis": "", "final_request": "", "final_at": "",
+        "written_request": "", "server_observed_at": "", "written_at": ""
+    })
+}
 fn applied(outcome: &str) -> Value {
     json!({"status": "ok", "result": {"outcome": outcome}})
 }
@@ -1233,25 +1256,37 @@ fn brief_stays_within_its_budgets() {
         })
         .collect();
     stage.answer(found("inquiry", &inquiries, None));
+    let grades: Vec<Value> = (0..8)
+        .map(|i| {
+            grade_row(
+                "11",
+                &format!("{}", 9_000_000 + i),
+                "server_only",
+                &"g".repeat(300),
+            )
+        })
+        .collect();
+    stage.answer(grades_answer(&grades));
 
     let out = stage.run(&["brief", "stu-a"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let brief = out.stdout;
-    assert!(brief.len() <= 6000, "{}", brief.len());
+    assert!(brief.len() <= 6800, "{}", brief.len());
     let headings: Vec<&str> = brief.lines().filter(|l| l.starts_with("## ")).collect();
-    assert_eq!(headings.len(), 7);
+    assert_eq!(headings.len(), 8);
     assert!(headings.iter().all(|h| h.len() <= 40));
+    assert_eq!(headings[4], "## grades (6 first)");
     let parts: Vec<&str> = brief.split("\n\n").collect();
-    assert_eq!(parts.len(), 7);
+    assert_eq!(parts.len(), 8);
     // Each section's bytes: the split took the blank line between two
     // sections, the newline ending one and the separator opening the next.
     let mut total = 0;
     for (index, (part, budget)) in parts
         .iter()
-        .zip([1000, 700, 2000, 1200, 400, 300, 400])
+        .zip([1000, 700, 2000, 1200, 800, 400, 300, 400])
         .enumerate()
     {
-        let size = part.len() + usize::from(index > 0) + usize::from(index < 6);
+        let size = part.len() + usize::from(index > 0) + usize::from(index < 7);
         assert!(size <= budget, "{size} {part}");
         total += size;
     }
@@ -1264,9 +1299,10 @@ fn brief_stays_within_its_budgets() {
     entries(parts[1], 160);
     entries(parts[2], 180);
     entries(parts[3], 370);
-    entries(parts[4], 110);
-    entries(parts[5], 120);
-    entries(parts[6], 130);
+    entries(parts[4], 120);
+    entries(parts[5], 110);
+    entries(parts[6], 120);
+    entries(parts[7], 130);
     // The surface is cut with its count; the whole is read by show.
     let surface = parts[0]
         .lines()
@@ -1316,37 +1352,122 @@ fn brief_stays_within_its_budgets() {
             .unwrap()
             .starts_with("- 2040-01-05 teacher_confirmed: nnn")
     );
-    assert!(!parts[4].contains("r-other"));
+    // The first six grades, the two left out counted once.
+    let grade_lines: Vec<&str> = parts[4].lines().skip(1).collect();
+    assert_eq!(grade_lines.len(), 7, "{}", parts[4]);
     assert!(
-        parts[4]
+        grade_lines[0].starts_with("- 11/9000000 server 79 | 2040-03-01: ggg"),
+        "{}",
+        grade_lines[0]
+    );
+    assert_eq!(grade_lines[6], "(+2 more)");
+    assert!(!parts[5].contains("r-other"));
+    assert!(
+        parts[5]
             .lines()
             .nth(1)
             .unwrap()
             .starts_with("- r-00 (class): ttt")
     );
-    assert!(parts[4].lines().last().unwrap().ends_with(" more)"));
+    assert!(parts[5].lines().last().unwrap().ends_with(" more)"));
     assert!(
-        parts[5]
+        parts[6]
             .lines()
             .nth(1)
             .unwrap()
             .starts_with("- 2040-02-04 prepared: ppp")
     );
     assert!(
-        parts[6]
+        parts[7]
             .lines()
             .nth(1)
             .unwrap()
             .starts_with("- 2040-02-05|6 open schedule parent: ask 6 qqq"),
         "{}",
-        parts[6]
+        parts[7]
     );
-    assert!(parts[6].lines().last().unwrap().ends_with(" more)"));
-    for n in 1..=stage.calls() {
+    assert!(parts[7].lines().last().unwrap().ends_with(" more)"));
+    for n in 1..=stage.calls() - 1 {
         let (argv, _) = stage.call(n);
         assert!(argv == "get" || argv == "search", "{argv}");
     }
-    assert_eq!(stage.calls(), 8);
+    let (argv, request) = stage.call(9);
+    assert_eq!(argv, "fn\nsql_student_grades");
+    assert_eq!(request, json!({"parameters": {"student": "stu-a"}}));
+    assert_eq!(stage.calls(), 9);
+}
+
+fn brief_grades_keep_scores_when_the_label_is_cut() {
+    let mut stage = Stage::new();
+    stage.answer(student("stu-a", json!({})));
+    for ty in [
+        "textbook_binding",
+        "observation",
+        "lesson_note",
+        "reminder",
+        "counseling",
+        "inquiry",
+    ] {
+        stage.answer(found(ty, &[], None));
+    }
+    // Six lines with 10-digit keys, 3-digit scores and 200-byte labels, then a
+    // seventh row that is not printed.
+    let rows: Vec<Value> = ["final", "written_pending", "server_only"]
+        .iter()
+        .cycle()
+        .take(7)
+        .enumerate()
+        .map(|(i, state)| {
+            let mut row = grade_row(
+                "1234567890",
+                &format!("{}", 9_876_543_210_u64 - i as u64),
+                state,
+                &"L".repeat(200),
+            );
+            row["server_score"] = json!("100");
+            if *state == "final" {
+                row["final_score"] = json!("100");
+            }
+            row
+        })
+        .collect();
+    stage.answer(grades_answer(&rows));
+    let out = stage.run(&["brief", "stu-a"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let (_, rest) = out.stdout.split_once("## grades (6 first)\n").unwrap();
+    let section = rest.split("\n\n").next().unwrap();
+    let lines: Vec<&str> = section.lines().collect();
+    assert_eq!(lines.len(), 7, "{section}");
+    assert_eq!(lines[6], "(+1 more)");
+    // The section with its separator and heading fits its 800 bytes.
+    // (the section here lacks the newline its last line ends with)
+    assert!("\n## grades (6 first)\n".len() + section.len() < 800);
+    for (line, state) in lines[..6]
+        .iter()
+        .zip(["final", "written_pending", "server_only"].iter().cycle())
+    {
+        assert!(line.len() < 120, "{line}");
+        // The scores and the state stay whole; the label is what is cut.
+        let (prefix, label) = line
+            .split_once(" 2040-03-01: ")
+            .unwrap_or_else(|| panic!("{line}"));
+        assert!(label.starts_with("LLL") && label.contains("… (+"), "{line}");
+        match *state {
+            "final" => assert!(
+                prefix.contains(" final 100 teacher_confirmed | server 100 reference |"),
+                "{line}"
+            ),
+            "written_pending" => assert!(
+                prefix.contains(" 서술형 채점 대기 | server 100 reference |"),
+                "{line}"
+            ),
+            _ => assert!(
+                prefix.contains("/9876543") && prefix.contains(" server 100 |"),
+                "{line}"
+            ),
+        }
+    }
+    assert!(lines[0].starts_with("- 1234567890/9876543210 final 100 teacher_confirmed"));
 }
 
 fn brief_of_nothing_says_none() {
@@ -1366,9 +1487,10 @@ fn brief_of_nothing_says_none() {
     ] {
         stage.answer(found(ty, &[], None));
     }
+    stage.answer(grades_answer(&[]));
     let out = stage.run(&["brief", "stu-a"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert_eq!(out.stdout.lines().filter(|l| *l == "none").count(), 6);
+    assert_eq!(out.stdout.lines().filter(|l| *l == "none").count(), 7);
     assert!(out.stdout.contains("memory_as_of: none"));
 }
 
@@ -1409,6 +1531,7 @@ fn due_names_the_missing_kinds_and_exact_keys() {
     stage.answer(found("textbook_binding", &[
         ("stu-a|77".to_owned(), json!({"book_no": "77", "course_key": "CK-7", "book_label": "Invented Book, Part 2 (full)"})),
     ], None));
+    stage.answer(grades_answer(&[]));
     let out = stage.run(&["due", "stu-a", "2040-01-02"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(
@@ -1420,6 +1543,7 @@ fn due_names_the_missing_kinds_and_exact_keys() {
             "have": [{"kind": "dailytest", "observed_at": "2040-01-02T08:00:00Z"}, {"kind": "prestudy_report", "observed_at": "2040-01-02T09:00:00Z"}],
             "due": ["dailyrecord", "prestudy", "section_results", "clinic"],
             "bindings": [{"book_no": "77", "course_key": "CK-7", "book_label": "Invented Book, Part 2 (full)"}],
+            "written_grading": [],
         })
     );
     let (argv, search) = stage.call(2);
@@ -2383,6 +2507,7 @@ fn brief_leaves_out_inquiries_on_v3_unavailable() {
         stage.answer(found(ty, &[], None));
     }
     stage.answer(unavailable());
+    stage.answer(unknown_function());
     let out = stage.run(&["brief", "stu-a"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let headings: Vec<&str> = out

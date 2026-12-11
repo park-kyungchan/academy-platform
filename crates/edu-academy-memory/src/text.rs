@@ -79,6 +79,14 @@ pub fn line(entry: &Entry, limit: usize) -> Option<String> {
 
 /// The section within its budget, whatever its entries hold.
 pub fn render(section: &Section, entries: &[Entry]) -> String {
+    render_first(section, entries, entries.len())
+}
+
+/// The section within its budget, printing at most the first `first` entries.
+/// The section ends with at most one `(+<k> more)` line, `k` being the entries
+/// given minus the lines printed: the entries past `first` and those that do
+/// not fit, with every entry after them.
+pub fn render_first(section: &Section, entries: &[Entry], first: usize) -> String {
     let mut out = String::new();
     if section.separated {
         out.push('\n');
@@ -89,7 +97,7 @@ pub fn render(section: &Section, entries: &[Entry]) -> String {
         out.push_str("none\n");
         return bounded(out, section.budget);
     }
-    for (index, entry) in entries.iter().enumerate() {
+    for (index, entry) in entries.iter().enumerate().take(first) {
         let after = entries.len() - index - 1;
         let reserve = if after > 0 { more(after).len() } else { 0 };
         let left = section.budget.saturating_sub(out.len() + reserve);
@@ -104,9 +112,13 @@ pub fn render(section: &Section, entries: &[Entry]) -> String {
             Some(text) => out.push_str(&text),
             None => {
                 out.push_str(&more(entries.len() - index));
-                break;
+                return bounded(out, section.budget);
             }
         }
+    }
+    // Every printed line reserved room for this marker.
+    if entries.len() > first {
+        out.push_str(&more(entries.len() - first));
     }
     bounded(out, section.budget)
 }
@@ -208,6 +220,42 @@ mod tests {
                 .filter(|l| l.starts_with("- "))
                 .all(|l| l.len() < 110)
         );
+    }
+
+    #[test]
+    fn the_first_entries_end_with_one_marker_counting_every_row_left_out() {
+        let section = Section {
+            heading: "## test",
+            budget: 800,
+            bound: Some(120),
+            separated: true,
+        };
+        let entries: Vec<Entry> = (0..9)
+            .map(|i| Entry::new(format!("- {i}: "), "x".repeat(40)))
+            .collect();
+        let out = render_first(&section, &entries, 6);
+        assert_eq!(out.lines().filter(|l| l.starts_with("- ")).count(), 6);
+        assert_eq!(out.lines().filter(|l| l.contains("more)")).count(), 1);
+        assert_eq!(out.lines().last().unwrap(), "(+3 more)");
+        // Six rows given, six printed: no marker.
+        let out = render_first(&section, &entries[..6], 6);
+        assert!(!out.contains("more)"), "{out}");
+        // Rows that do not fit count with the rows past the first six.
+        let long: Vec<Entry> = (0..9)
+            .map(|i| Entry::new(format!("- {i}: "), "y".repeat(100)))
+            .collect();
+        let tight = Section {
+            budget: 300,
+            ..section
+        };
+        let out = render_first(&tight, &long, 6);
+        let shown = out.lines().filter(|l| l.starts_with("- ")).count();
+        assert!(shown < 6 && out.len() <= 300, "{out}");
+        assert_eq!(
+            out.lines().last().unwrap(),
+            format!("(+{} more)", 9 - shown)
+        );
+        assert_eq!(out.lines().filter(|l| l.contains("more)")).count(), 1);
     }
 
     #[test]

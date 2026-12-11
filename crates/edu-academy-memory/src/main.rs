@@ -18,7 +18,13 @@ const SCHEMA: &str = include_str!("../../../ontology/academy-memory.schema.json"
 const REQUEST_PREFIX: &str = "eam-";
 /// The engine's limit on a request id.
 const REQUEST_MAX: usize = 64;
-const BRIEF_MAX: usize = 6000;
+/// The sum of every section budget of a brief on a version 5 store (6,000
+/// bytes without `## grades`, on a version 4 store).
+const BRIEF_MAX: usize = 6800;
+/// The grades a brief prints and the bytes of their section and of one line.
+const GRADES_FIRST: usize = 6;
+const GRADES_BUDGET: usize = 800;
+const GRADES_LINE_MAX: usize = 120;
 const SLUG_MAX: usize = 32;
 /// The live reads a lesson day needs, in this order.
 const DUE_KINDS: [&str; 5] = [
@@ -28,7 +34,7 @@ const DUE_KINDS: [&str; 5] = [
     "dailytest",
     "clinic",
 ];
-const USAGE: &str = "edu-academy-memory [--store <path>] (brief <slug> | show <type> <key> | roster | due <slug> <lesson_date> | inquiry log|approval-request|approve|decide|done|list | scan | import <directory> [--dry-run] | grade | student | surface | bind | unbind | observed | note | remind open|close | counsel prepare|result|close | day-close <lesson_date> <slug>...); see README.md";
+const USAGE: &str = "edu-academy-memory [--store <path>] (brief <slug> | show <type> <key> | roster | due <slug> <lesson_date> | grades <slug> | inquiry log|approval-request|approve|decide|done|list | scan | import <directory> [--dry-run] | grade | student | surface | bind | unbind | observed | note | remind open|close | counsel prepare|result|close | day-close <lesson_date> <slug>...); see README.md";
 const INQUIRY_LIST_MAX: usize = 4000;
 const INQUIRY_LINE_MAX: usize = 130;
 const INQUIRY_LOG_CONFLICT_RETRIES: usize = 20;
@@ -228,6 +234,10 @@ fn run() -> Result<i32, Refusal> {
         "scan" => scan(&engine, rest),
         "grade" => grade(&engine, rest).map(|answer| {
             println!("{answer}");
+            0
+        }),
+        "grades" => grades(&engine, rest).map(|text| {
+            print!("{text}");
             0
         }),
         "day-close" => {
@@ -512,6 +522,45 @@ fn newest(mut found: Vec<Found>, by: &str, count: usize) -> Vec<Found> {
     found
 }
 
+/// The rows of `sql_student_grades`, or `None` on a store where the engine
+/// refuses the function (`unknown_function`: before version 5).
+fn grade_rows(engine: &Engine, slug: &str) -> Result<Option<Vec<Value>>, Refusal> {
+    match engine.function("sql_student_grades", &json!({"student": slug})) {
+        Ok(answer) => Ok(Some(answer.as_array().cloned().unwrap_or_default())),
+        Err(refusal) if refusal.code == "unknown_function" => Ok(None),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// A text column of a function row; an absent column is empty.
+fn column<'a>(row: &'a Value, name: &str) -> &'a str {
+    row.get(name).and_then(Value::as_str).unwrap_or("")
+}
+
+/// A column for a brief line: `-` when empty.
+fn dash(text: &str) -> &str {
+    if text.is_empty() { "-" } else { text }
+}
+
+/// One grade of a brief: the keys, the scores and the state in the prefix, the
+/// label (cut first) as the text.
+fn grade_entry(row: &Value) -> Entry {
+    let keys = format!("{}/{}", column(row, "ass_no"), column(row, "testing_no"));
+    let server = dash(column(row, "server_score"));
+    let date = dash(column(row, "taken_date"));
+    let prefix = match column(row, "grade_state") {
+        "final" => format!(
+            "- {keys} final {} teacher_confirmed | server {server} reference | {date}: ",
+            dash(column(row, "final_score"))
+        ),
+        "written_pending" => {
+            format!("- {keys} 서술형 채점 대기 | server {server} reference | {date}: ")
+        }
+        _ => format!("- {keys} server {server} | {date}: "),
+    };
+    Entry::new(prefix, dash(column(row, "test_label")))
+}
+
 fn brief(engine: &Engine, args: &[String]) -> Result<String, Refusal> {
     let args = Args::parse(args, &[], &["slug"])?;
     let slug = args.positional[0].as_str();
@@ -556,6 +605,7 @@ fn brief(engine: &Engine, args: &[String]) -> Result<String, Refusal> {
         Err(refusal) if refusal.code == "unavailable" => None,
         Err(refusal) => return Err(refusal),
     };
+    let grades = grade_rows(engine, slug)?;
 
     let fields = &student.fields;
     let mut card = vec![Entry::new("slug: ", slug)];
@@ -685,17 +735,34 @@ fn brief(engine: &Engine, args: &[String]) -> Result<String, Refusal> {
     if let Some(entries) = &inquiry_entries {
         sections.push(("## inquiries (open)", 400, Some(INQUIRY_LINE_MAX), entries));
     }
+    // The grades come after the notes; a store before version 5 has none.
+    let grade_entries: Option<Vec<Entry>> = grades
+        .as_ref()
+        .map(|rows| rows.iter().map(grade_entry).collect());
+    if let Some(entries) = &grade_entries {
+        sections.insert(
+            4,
+            (
+                "## grades (6 first)",
+                GRADES_BUDGET,
+                Some(GRADES_LINE_MAX),
+                entries,
+            ),
+        );
+    }
     let mut out = String::new();
     for (index, (heading, budget, bound, entries)) in sections.into_iter().enumerate() {
-        out.push_str(&text::render(
-            &Section {
-                heading,
-                budget,
-                bound,
-                separated: index > 0,
-            },
-            entries,
-        ));
+        let section = Section {
+            heading,
+            budget,
+            bound,
+            separated: index > 0,
+        };
+        out.push_str(&if heading.starts_with("## grades") {
+            text::render_first(&section, entries, GRADES_FIRST)
+        } else {
+            text::render(&section, entries)
+        });
     }
     debug_assert!(out.len() <= BRIEF_MAX);
     out.truncate(BRIEF_MAX.min(out.len()));
@@ -797,14 +864,50 @@ fn due(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
             })
         })
         .collect();
-    Ok(json!({
+    let grades = grade_rows(engine, slug)?;
+    let mut answer = json!({
         "student": slug,
         "lesson_date": date,
         "memory_as_of": value(&student.fields, "memory_as_of"),
         "have": have.iter().map(|(at, kind)| json!({"kind": kind, "observed_at": at})).collect::<Vec<_>>(),
         "due": due,
         "bindings": bindings,
-    }))
+    });
+    // A store before version 5 has no grades: the member is left out.
+    if let Some(rows) = grades {
+        answer["written_grading"] = rows
+            .iter()
+            .filter(|row| column(row, "grade_state") == "written_pending")
+            .map(|row| {
+                json!({
+                    "ass_no": column(row, "ass_no"),
+                    "testing_no": column(row, "testing_no"),
+                    "test_label": column(row, "test_label"),
+                    "taken_date": column(row, "taken_date"),
+                    "server_score": column(row, "server_score"),
+                })
+            })
+            .collect::<Vec<_>>()
+            .into();
+    }
+    Ok(answer)
+}
+
+/// `grades <slug>` (R10): every row of `sql_student_grades`, one JSON object a
+/// line. The function is called first (a store before version 5 refuses it
+/// `unknown_function`), then the student is read, since the function answers
+/// no row for a missing student.
+fn grades(engine: &Engine, args: &[String]) -> Result<String, Refusal> {
+    let args = Args::parse(args, &[], &["slug"])?;
+    let slug = args.positional[0].as_str();
+    check_slug(slug, "slug")?;
+    let rows = engine
+        .function("sql_student_grades", &json!({"student": slug}))?
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    student_of(engine, slug)?;
+    Ok(rows.iter().map(|row| format!("{row}\n")).collect())
 }
 
 // ---------------------------------------------------------------- writes
