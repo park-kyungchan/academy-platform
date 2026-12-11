@@ -46,7 +46,7 @@ import {
   prestudyDirectRows,
   prestudyRowsForStudent,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/prestudyRead.ts';
-import { decodePaperCode } from '../../../../../apps/academy/dc-gang-a/src/lms/printedPaperCode.ts';
+import { decodePaperCode, normalizePaperCode } from '../../../../../apps/academy/dc-gang-a/src/lms/printedPaperCode.ts';
 import {
   TEXTBOOK_CATALOG_PATH,
   TEXTBOOK_SCHOOL_LEVELS,
@@ -1015,9 +1015,9 @@ export async function readPaper(
   if (input.paperCode !== undefined) {
     let decoded: string;
     try {
-      decoded = decodePaperCode(input.paperCode);
+      decoded = decodePaperCode(normalizePaperCode(input.paperCode));
     } catch {
-      refuse('invalid_input', 'paper_code_invalid', ['paperCode'], 'paperCode must start with # (e.g., #3).');
+      refuse('invalid_input', 'paper_code_invalid', ['paperCode'], 'paperCode is the printed code, with or without # (e.g., #8E9SB or 8E9SB); letters I, O and digits 0, 1 never occur.');
     }
     if (paperNo !== undefined && paperNo !== decoded) {
       refuse('invalid_input', 'paper_no_code_conflict', ['paperNo', 'paperCode'], 'Pass matching paperNo or paperCode.');

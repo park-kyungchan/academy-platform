@@ -231,6 +231,8 @@ describe('academy_paper_get (F07)',()=>{
     const h=harness({getTestExamList:()=>ok({exam_list:[]}),actExamofScoreList:()=>ok({score_list:[]})});
     expect(await readPaperGet(h.ctx,{paperNo:'31'})).toMatchObject({causeClass:'no_data',reasonCode:'paper_not_found'});
     expect(await readPaperGet(h.ctx,{paperCode:'#22'})).toMatchObject({causeClass:'invalid_input',reasonCode:'paper_code_invalid'});
+    // a bare or lower-case code decodes like the printed one (then the paper is looked up: not found here)
+    expect(await readPaperGet(h.ctx,{paperCode:'z'})).toMatchObject({causeClass:'no_data',reasonCode:'paper_not_found'});
     expect(await readPaperGet(h.ctx,{paperNo:'30',paperCode:encodePaperCode('31')})).toMatchObject({reasonCode:'paper_no_code_conflict'});
     expect(await readPaperGet(h.ctx,{})).toMatchObject({reasonCode:'paper_no_or_code_required'});
     expect(await readPaperGet(h.ctx,{paperNo:'31',printCase:'bogus' as never})).toMatchObject({reasonCode:'print_case_invalid'});

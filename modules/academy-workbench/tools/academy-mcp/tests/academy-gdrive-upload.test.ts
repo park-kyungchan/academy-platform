@@ -126,6 +126,9 @@ describe('academy-gdrive-upload (PC-R4)',()=>{
     expect(driveTarget({kind:'course_book',student:'A',book:'B',period:'P',version:'V'},FOLDERS)).toEqual({fileName:'교재 학습 리포트 A B P (V).pdf',folderId:BOOK_ID});
     expect(driveTarget({kind:'cism',period:'2040-W03',version:'V'},FOLDERS)).toEqual({fileName:'CISM 주간 리포트 2040-W03 (V).pdf',folderId:CISM_ID});
     expect(driveTarget({kind:'student_paper',student:'A',title:'T',version:'V'},FOLDERS)).toEqual({fileName:'A T (V).pdf',folderPath:'04-학생별/A'});
+    // a paper title 'DT/ZT' is not a path: '/' becomes '-' in the title only
+    expect(driveTarget({kind:'student_paper',student:'A',title:'#3 DT/ZT 2-4',version:'V'},FOLDERS)).toEqual({fileName:'A #3 DT-ZT 2-4 (V).pdf',folderPath:'04-학생별/A'});
+    expect(()=>driveTarget({kind:'student_paper',student:'A/B',title:'T',version:'V'},FOLDERS)).toThrow('student_invalid');
     for(const bad of [{student:'../A'},{student:'A/B'},{student:'.hidden'},{student:'A\nB'},{student:''},{student:'x'.repeat(81)},{book:'B:C'}])
       expect(()=>driveTarget({kind:'course_book',student:'A',book:'B',period:'P',version:'V',...bad},FOLDERS)).toThrow();
     expect(()=>driveTarget({kind:'course_book',student:'A',book:'B',period:'P'},FOLDERS)).toThrow('version_required');
@@ -156,6 +159,10 @@ describe('academy-gdrive-upload (PC-R4)',()=>{
     expect(calls().some(l=>l.split('|')[2]!.startsWith('mkdir'))).toBe(false);
     reset();
     expect(await uploadToDrive(options({kind:'student_paper',student:'S',title:'T',date:'2040-13-01',book:undefined,period:undefined}))).toMatchObject({status:'failed',reasonCode:'date_invalid'});
+    // a refused name part carries the rule that fixes it
+    const refused=await uploadToDrive(options({kind:'student_paper',student:'S',title:'T:1',book:undefined,period:undefined}));
+    expect(refused).toMatchObject({status:'failed',reasonCode:'title_invalid'});
+    expect((refused as {hint?:string}).hint).toContain('"/" is turned into "-"');
     expect(calls()).toEqual([]);
   });
 
