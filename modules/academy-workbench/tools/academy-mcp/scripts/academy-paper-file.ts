@@ -26,7 +26,7 @@ import {decodePaperCode,encodePaperCode,normalizePaperCode} from '../../../../..
 export const DEFAULT_PRINT_DIR=OWNER_ARTIFACTS_ROOT+'/print-pdfs';
 export const SET_PROBE=8;
 // A printed code standing alone: not inside a longer token on either side, first symbol never '2' (decodePaperCode's rule).
-const CODE_IN_TEXT=/(?<![A-Za-z0-9#])#[3456789ABCDEFGHJKLMNPQRSTUVWXYZ][23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{0,10}(?![A-Za-z0-9])/g;
+const CODE_IN_TEXT=/(?<![A-Za-z0-9#])#[3456789ABCDEFGHJKLMNPQRSTUVWXYZ][23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{0,10}(?![A-Za-z0-9#])/g;
 const NAME_FOLDERS={bookReport:'',cism:'',studentPaperRoot:'04-학생별'};
 
 export interface PaperFacts {code:string;paperNo:string;title:string;subTitle:string;items:number}
@@ -44,17 +44,17 @@ const exec=(bin:string,args:readonly string[]):Promise<{code:number;stdout:strin
 /** One paper read through edu-ops (read only, cached); null when the LMS has no such paper. */
 export async function readFacts(code:string,eduOpsBin:string):Promise<PaperFacts|null>{
   const r=await exec(eduOpsBin,['paper',code,'--print-case','student_paper','--json']);
-  let parsed:unknown;try{parsed=JSON.parse(r.stdout);}catch{throw new Refusal('paper_read_unavailable');}
+  let parsed:unknown;try{parsed=JSON.parse(r.stdout);}catch{throw new Refusal('paper_read_unavailable',undefined,code);}
   // edu-ops answers {ok:true,data} or a refusal {ok:false,status,reasonCode,...} (paper_not_found: causeClass no_data).
   const o=parsed as {ok?:unknown;data?:Record<string,unknown>;reasonCode?:unknown};
   if(o.ok!==true||!o.data){
     const reason=String(o.reasonCode??'');
     if(reason==='paper_not_found')return null;
-    throw new Refusal('paper_read_unavailable');
+    throw new Refusal('paper_read_unavailable',undefined,code);
   }
   const d=o.data,h=(d.header??{}) as Record<string,unknown>;
   const paperNo=String(d.paperNo??'');
-  if(paperNo!==decodePaperCode(code))throw new Refusal('paper_read_unavailable');
+  if(paperNo!==decodePaperCode(code))throw new Refusal('paper_read_unavailable',undefined,code);
   return {code,paperNo,title:String(h.examset_title??'').trim(),subTitle:String(h.sub_title??'').trim(),items:Number(d.totalCount??0)};
 }
 
@@ -125,7 +125,7 @@ export async function fileStudentPapers(o:FileOptions):Promise<FileAnswer>{
   const eduOps=o.eduOpsBin??'edu-ops',pdftotext=o.pdftotextBin??'pdftotext',printDir=o.printDir??DEFAULT_PRINT_DIR;
   let notFound:string[]=[];
   try{
-    const testOverrides=o.eduOpsBin!==undefined||o.pdftotextBin!==undefined||o.printDir!==undefined;
+    const testOverrides=o.eduOpsBin!==undefined||o.pdftotextBin!==undefined||o.printDir!==undefined||o.upload!==undefined;
     if(testOverrides&&process.env.ACADEMY_GDRIVE_UPLOAD_TEST!=='1')throw new Refusal('test_override_refused');
     if((o.codes===undefined)===(o.set===undefined)||(o.codes!==undefined&&o.codes.length===0))throw new Refusal('codes_or_set_required','Give --codes <c1,c2,...> or --set <code>, not both.');
     if((o.replaceName===undefined)!==(o.replaceId===undefined))throw new Refusal('replace_pair_required','Give --replace-name and --replace-id together.');
