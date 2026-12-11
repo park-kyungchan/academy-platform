@@ -1,7 +1,7 @@
 {
   "format": "ontology-schema/v1",
   "domain": "academy_memory",
-  "version": 4,
+  "version": 5,
   "namespace": {
     "instance": "vps://palantirkc",
     "account": "root"
@@ -135,6 +135,22 @@
         "grade_write",
         "discrepancy"
       ]
+    },
+    "grade_basis": {
+      "base": "string",
+      "enum": [
+        "teacher_graded_written_answers",
+        "teacher_regraded",
+        "other"
+      ]
+    },
+    "grade_utc": {
+      "base": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "grade_request_key": {
+      "base": "string",
+      "pattern": "^act-rq-[0-9a-f]{32}$"
     }
   },
   "sources": {},
@@ -651,6 +667,115 @@
           "description": "When the inquiry was last written. A UTC time YYYY-MM-DDTHH:MM:SSZ set by the caller."
         }
       }
+    },
+    "assessment_grade": {
+      "description": "One Academy test attempt of a student: the server's score as read and, on the teacher's word, the written-items mark and the final score. The score of record is computed only by sql_student_grades. Native key: <slug>|<ass_no>|<testing_no>.",
+      "owner": "ontology",
+      "primary_key": {
+        "from": "/native_key"
+      },
+      "title": "test_label",
+      "properties": {
+        "student": {
+          "type": {
+            "ref": "student"
+          },
+          "required": true,
+          "description": "The student, keyed by the slug the teacher's files use."
+        },
+        "ass_no": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "max_bytes": 32,
+          "description": "The Academy server's assessment family number (ass_no), as academy_read.assessment_result keys it."
+        },
+        "testing_no": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "max_bytes": 32,
+          "description": "The Academy server's attempt number (testing_no), as academy_read.assessment_result keys it."
+        },
+        "test_label": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 200,
+          "description": "The test's name word for word as the Academy server names it."
+        },
+        "taken_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "max_bytes": 10,
+          "description": "The date the student took the test."
+        },
+        "server_score": {
+          "type": "integer",
+          "required": false,
+          "description": "The Academy server's score; it counts every written item as correct. Reference only."
+        },
+        "server_observed_at": {
+          "type": {
+            "value_type": "grade_utc"
+          },
+          "required": false,
+          "max_bytes": 20,
+          "description": "When the server score was read (UTC)."
+        },
+        "written_items": {
+          "type": "boolean",
+          "required": false,
+          "description": "True on the teacher's word that the test holds written items the teacher grades by hand."
+        },
+        "written_request": {
+          "type": {
+            "value_type": "grade_request_key"
+          },
+          "required": false,
+          "max_bytes": 39,
+          "description": "The request holding the teacher's word that the test holds written items."
+        },
+        "written_at": {
+          "type": {
+            "value_type": "grade_utc"
+          },
+          "required": false,
+          "max_bytes": 20,
+          "description": "When the teacher said the test holds written items (UTC)."
+        },
+        "final_score": {
+          "type": "integer",
+          "required": false,
+          "description": "The teacher's final score after grading the written answers: the score of record."
+        },
+        "basis": {
+          "type": {
+            "value_type": "grade_basis"
+          },
+          "required": false,
+          "description": "How the final score was reached."
+        },
+        "final_request": {
+          "type": {
+            "value_type": "grade_request_key"
+          },
+          "required": false,
+          "max_bytes": 39,
+          "description": "The request holding the teacher's word of the final score."
+        },
+        "final_at": {
+          "type": {
+            "value_type": "grade_utc"
+          },
+          "required": false,
+          "max_bytes": 20,
+          "description": "When the teacher gave the final score (UTC)."
+        }
+      }
     }
   },
   "link_types": {
@@ -722,6 +847,16 @@
       "names": {
         "forward": "reminder_inquiry",
         "reverse": "inquiry_reminders"
+      }
+    },
+    "grade_student": {
+      "from": "assessment_grade",
+      "via": "student",
+      "to": "student",
+      "cardinality": "many_to_one",
+      "names": {
+        "forward": "grade_student",
+        "reverse": "assessment_grades"
       }
     }
   },
@@ -1949,6 +2084,408 @@
           }
         }
       ]
+    },
+    "record_server_score": {
+      "description": "Record the server's score of a grade as read. Never changes a teacher member or the grade's identity.",
+      "parameters": {
+        "grade": {
+          "type": {
+            "ref": "assessment_grade"
+          },
+          "required": true,
+          "description": "The grade, keyed <slug>|<ass_no>|<testing_no>."
+        },
+        "test_label": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 200,
+          "description": "The test's name word for word as the Academy server names it."
+        },
+        "taken_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "max_bytes": 10,
+          "description": "The date the student took the test."
+        },
+        "server_score": {
+          "type": "integer",
+          "required": true,
+          "description": "The Academy server's score; it counts every written item as correct. Reference only."
+        },
+        "server_observed_at": {
+          "type": {
+            "value_type": "grade_utc"
+          },
+          "required": true,
+          "max_bytes": 20,
+          "description": "When the server score was read (UTC)."
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "grade_missing",
+          "message": "Apply open_grade for this test first.",
+          "all": [
+            {
+              "exists": "$grade"
+            }
+          ]
+        },
+        {
+          "code": "score_negative",
+          "message": "A score is 0 or more.",
+          "all": [
+            {
+              "ge": [
+                "$server_score",
+                0
+              ]
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "modify_object": "assessment_grade",
+          "set": {
+            "test_label": "$test_label",
+            "taken_date": "$taken_date",
+            "server_score": "$server_score",
+            "server_observed_at": "$server_observed_at"
+          }
+        }
+      ]
+    },
+    "mark_written_items": {
+      "description": "Record the teacher's word that a test holds written items; the grade reads written_pending until record_final_score. Refused once a final score exists.",
+      "parameters": {
+        "grade": {
+          "type": {
+            "ref": "assessment_grade"
+          },
+          "required": true,
+          "description": "The grade, keyed <slug>|<ass_no>|<testing_no>."
+        },
+        "test_label": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 200,
+          "description": "The test's name word for word as the Academy server names it."
+        },
+        "taken_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "max_bytes": 10,
+          "description": "The date the student took the test."
+        },
+        "provenance": {
+          "type": {
+            "value_type": "provenance"
+          },
+          "required": true,
+          "description": "Where the word comes from; only teacher_confirmed is accepted."
+        },
+        "written_request": {
+          "type": {
+            "value_type": "grade_request_key"
+          },
+          "required": true,
+          "max_bytes": 39,
+          "description": "The request holding the teacher's word that the test holds written items."
+        },
+        "written_at": {
+          "type": {
+            "value_type": "grade_utc"
+          },
+          "required": true,
+          "max_bytes": 20,
+          "description": "When the teacher said the test holds written items (UTC)."
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "grade_missing",
+          "message": "Apply open_grade for this test first.",
+          "all": [
+            {
+              "exists": "$grade"
+            }
+          ]
+        },
+        {
+          "code": "grade_unconfirmed",
+          "message": "The teacher's own word only: provenance teacher_confirmed.",
+          "all": [
+            {
+              "eq": [
+                "$provenance",
+                "teacher_confirmed"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "grade_already_final",
+          "message": "This grade has a final score; correct it with record_final_score or withdraw_grade.",
+          "none": [
+            {
+              "present": "$grade.final_score"
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "modify_object": "assessment_grade",
+          "set": {
+            "test_label": "$test_label",
+            "taken_date": "$taken_date",
+            "written_items": true,
+            "written_request": "$written_request",
+            "written_at": "$written_at"
+          }
+        }
+      ]
+    },
+    "record_final_score": {
+      "description": "Record or correct the teacher's final score of a test (the score of record) on the teacher's word, with the request holding it.",
+      "parameters": {
+        "grade": {
+          "type": {
+            "ref": "assessment_grade"
+          },
+          "required": true,
+          "description": "The grade, keyed <slug>|<ass_no>|<testing_no>."
+        },
+        "test_label": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 200,
+          "description": "The test's name word for word as the Academy server names it."
+        },
+        "taken_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "max_bytes": 10,
+          "description": "The date the student took the test."
+        },
+        "final_score": {
+          "type": "integer",
+          "required": true,
+          "description": "The teacher's final score after grading the written answers: the score of record."
+        },
+        "basis": {
+          "type": {
+            "value_type": "grade_basis"
+          },
+          "required": true,
+          "description": "How the final score was reached."
+        },
+        "provenance": {
+          "type": {
+            "value_type": "provenance"
+          },
+          "required": true,
+          "description": "Where the word comes from; only teacher_confirmed is accepted."
+        },
+        "final_request": {
+          "type": {
+            "value_type": "grade_request_key"
+          },
+          "required": true,
+          "max_bytes": 39,
+          "description": "The request holding the teacher's word of the final score."
+        },
+        "final_at": {
+          "type": {
+            "value_type": "grade_utc"
+          },
+          "required": true,
+          "max_bytes": 20,
+          "description": "When the teacher gave the final score (UTC)."
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "grade_missing",
+          "message": "Apply open_grade for this test first.",
+          "all": [
+            {
+              "exists": "$grade"
+            }
+          ]
+        },
+        {
+          "code": "grade_unconfirmed",
+          "message": "The teacher's own word only: provenance teacher_confirmed.",
+          "all": [
+            {
+              "eq": [
+                "$provenance",
+                "teacher_confirmed"
+              ]
+            }
+          ]
+        },
+        {
+          "code": "score_negative",
+          "message": "A score is 0 or more.",
+          "all": [
+            {
+              "ge": [
+                "$final_score",
+                0
+              ]
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "modify_object": "assessment_grade",
+          "set": {
+            "test_label": "$test_label",
+            "taken_date": "$taken_date",
+            "final_score": "$final_score",
+            "basis": "$basis",
+            "final_request": "$final_request",
+            "final_at": "$final_at"
+          }
+        }
+      ]
+    },
+    "withdraw_grade": {
+      "description": "Remove a grade recorded in error (a wrong testing_no or student), on the teacher's word. The action log keeps what it held; a later server read writes the server side again.",
+      "parameters": {
+        "grade": {
+          "type": {
+            "ref": "assessment_grade"
+          },
+          "required": true,
+          "description": "The grade, keyed <slug>|<ass_no>|<testing_no>."
+        },
+        "provenance": {
+          "type": {
+            "value_type": "provenance"
+          },
+          "required": true,
+          "description": "Where the word comes from; only teacher_confirmed is accepted."
+        },
+        "request": {
+          "type": {
+            "value_type": "grade_request_key"
+          },
+          "required": true,
+          "max_bytes": 39,
+          "description": "The request holding the teacher's word."
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "grade_missing",
+          "message": "The grade does not exist.",
+          "all": [
+            {
+              "exists": "$grade"
+            }
+          ]
+        },
+        {
+          "code": "grade_unconfirmed",
+          "message": "The teacher's own word only: provenance teacher_confirmed.",
+          "all": [
+            {
+              "eq": [
+                "$provenance",
+                "teacher_confirmed"
+              ]
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "delete_object": "assessment_grade"
+        }
+      ]
+    },
+    "open_grade": {
+      "description": "Create a grade for one test attempt of a student. Its student, ass_no and testing_no never change after.",
+      "parameters": {
+        "grade": {
+          "type": {
+            "ref": "assessment_grade"
+          },
+          "required": true,
+          "description": "The grade, keyed <slug>|<ass_no>|<testing_no>."
+        },
+        "student": {
+          "type": {
+            "ref": "student"
+          },
+          "required": true,
+          "description": "The student, keyed by the slug the teacher's files use."
+        },
+        "ass_no": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "max_bytes": 32,
+          "description": "The Academy server's assessment family number (ass_no), as academy_read.assessment_result keys it."
+        },
+        "testing_no": {
+          "type": {
+            "value_type": "key_digits"
+          },
+          "required": true,
+          "max_bytes": 32,
+          "description": "The Academy server's attempt number (testing_no), as academy_read.assessment_result keys it."
+        },
+        "test_label": {
+          "type": "string",
+          "required": false,
+          "max_bytes": 200,
+          "description": "The test's name word for word as the Academy server names it."
+        },
+        "taken_date": {
+          "type": {
+            "value_type": "iso_date"
+          },
+          "required": false,
+          "max_bytes": 10,
+          "description": "The date the student took the test."
+        }
+      },
+      "submission_criteria": [
+        {
+          "code": "student_missing",
+          "message": "Apply register_student for this student first.",
+          "all": [
+            {
+              "exists": "$student"
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "create_object": "assessment_grade",
+          "set": {
+            "student": "$student",
+            "ass_no": "$ass_no",
+            "testing_no": "$testing_no",
+            "test_label": "$test_label",
+            "taken_date": "$taken_date"
+          }
+        }
+      ]
     }
   },
   "functions": {
@@ -2018,6 +2555,39 @@
       },
       "sql": "SELECT o.kind AS kind, CASE WHEN o.tool IN ('academy_textbook_section_results', 'academy_textbook_section_results_get') THEN 'academy_textbook_results_get' WHEN o.tool LIKE 'academy_dailytest_history%' THEN 'academy_assessment_results_get' ELSE coalesce(o.tool, '') END AS normalized_tool, count(*) AS obs_count FROM object_observation AS o GROUP BY o.kind, normalized_tool ORDER BY obs_count DESC, kind ASC, normalized_tool ASC",
       "answer_bytes": 65536
+    },
+    "sql_student_grades": {
+      "kind": "sql",
+      "description": "The student's grades (at most 200): written_pending first, then newest. score_of_record: final_score if given; empty while written_pending; else server_score. grade_state: final, written_pending or server_only. Scores are text; empty means none.",
+      "parameters": {
+        "student": {
+          "type": "string",
+          "required": true,
+          "description": "Student slug (native key)."
+        }
+      },
+      "returns": {
+        "array": {
+          "struct": {
+            "ass_no": "string",
+            "testing_no": "string",
+            "test_label": "string",
+            "taken_date": "string",
+            "grade_state": "string",
+            "score_of_record": "string",
+            "final_score": "string",
+            "server_score": "string",
+            "basis": "string",
+            "final_request": "string",
+            "final_at": "string",
+            "written_request": "string",
+            "server_observed_at": "string",
+            "written_at": "string"
+          }
+        }
+      },
+      "sql": "SELECT g.ass_no AS ass_no, g.testing_no AS testing_no, coalesce(g.test_label, '') AS test_label, coalesce(g.taken_date, '') AS taken_date, CASE WHEN g.final_score IS NOT NULL THEN 'final' WHEN g.written_items = 1 THEN 'written_pending' ELSE 'server_only' END AS grade_state, CASE WHEN g.final_score IS NOT NULL THEN CAST(g.final_score AS TEXT) WHEN g.written_items = 1 THEN '' ELSE coalesce(CAST(g.server_score AS TEXT), '') END AS score_of_record, coalesce(CAST(g.final_score AS TEXT), '') AS final_score, coalesce(CAST(g.server_score AS TEXT), '') AS server_score, coalesce(g.basis, '') AS basis, coalesce(g.final_request, '') AS final_request, coalesce(g.final_at, '') AS final_at, coalesce(g.written_request, '') AS written_request, coalesce(g.written_at, '') AS written_at, coalesce(g.server_observed_at, '') AS server_observed_at FROM object_assessment_grade AS g WHERE json_extract(g.student, '$.native_key') = :student ORDER BY CASE WHEN g.final_score IS NULL AND g.written_items = 1 THEN 0 ELSE 1 END ASC, coalesce(g.taken_date, substr(g.final_at, 1, 10), substr(g.written_at, 1, 10), substr(g.server_observed_at, 1, 10), '') DESC, g._key DESC LIMIT 200",
+      "answer_bytes": 262144
     }
   },
   "grants": [
@@ -2032,7 +2602,8 @@
         "lesson_note",
         "reminder",
         "counseling",
-        "inquiry"
+        "inquiry",
+        "assessment_grade"
       ],
       "derive": [
         "student",
@@ -2041,7 +2612,8 @@
         "lesson_note",
         "reminder",
         "counseling",
-        "inquiry"
+        "inquiry",
+        "assessment_grade"
       ],
       "actions": [
         "register_student",
@@ -2060,12 +2632,18 @@
         "request_approval",
         "record_approval",
         "decide_inquiry",
-        "complete_inquiry"
+        "complete_inquiry",
+        "open_grade",
+        "record_server_score",
+        "mark_written_items",
+        "record_final_score",
+        "withdraw_grade"
       ],
       "functions": [
         "sql_observation_coverage",
         "sql_roster_overview",
-        "sql_student_brief"
+        "sql_student_brief",
+        "sql_student_grades"
       ]
     }
   ],
