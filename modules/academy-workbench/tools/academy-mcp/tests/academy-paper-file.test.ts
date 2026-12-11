@@ -104,7 +104,7 @@ describe('academy-paper-file',()=>{
     expect((await fileStudentPapers(opts({codes:[code('1002'),code('1003')],replaceName:wrong,replaceId:'FILEID_WRONG000000'}))).files.at(-1)).toMatchObject({reasonCode:'replace_needs_one_code'});
   });
   test('page 1: a code inside a longer token, after a letter, or beside another code is no match',async()=>{
-    for(const page of ['Invented '+code('1002')+'1','Invented x'+code('1002'),'Invented '+code('1002')+' and '+code('1003'),'Invented #3 '+code('1002'),'no code'] ){
+    for(const page of ['Invented '+code('1002')+code('1003'),'Invented '+code('1002')+'1','Invented x'+code('1002'),'Invented '+code('1002')+' and '+code('1003'),'Invented #3 '+code('1002'),'no code'] ){
       reset();printed('1002',page);
       expect({page,r:(await fileStudentPapers(opts({codes:[code('1002')],dryRun:true}))).files[0]!.reasonCode}).toEqual({page,r:'pdf_code_mismatch'});
     }
@@ -117,6 +117,9 @@ describe('academy-paper-file',()=>{
     expect((await fileStudentPapers(opts({codes:[code('1002'),code('1002').slice(1).toLowerCase()]}))).files.at(-1)).toMatchObject({reasonCode:'duplicate_code'});
     expect((await fileStudentPapers(opts({set:code('1020')}))).files[0]).toMatchObject({reasonCode:'set_unknown'});
     expect((await fileStudentPapers(opts({set:'IO1'}))).files[0]).toMatchObject({reasonCode:'paper_code_invalid'});
+    // an edu-ops answer that is no JSON stops at that code
+    const broken=join(base,'edu-ops-broken');writeFileSync(broken,'#!/bin/sh\necho not-json\n');chmodSync(broken,0o755);
+    expect(await fileStudentPapers(opts({codes:[code('1002')],eduOpsBin:broken}))).toMatchObject({status:'failed',stoppedAt:code('1002')});
     const second=await fileStudentPapers(opts({codes:[code('1002'),code('1004')]}));
     expect(second).toMatchObject({status:'failed',stoppedAt:code('1004')});
     expect(log('rclone.log').filter(l=>l.startsWith('copyto'))).toEqual([]);
@@ -127,7 +130,12 @@ describe('academy-paper-file',()=>{
   });
   test('programmatic test overrides need the test variable too',async()=>{
     delete process.env.ACADEMY_GDRIVE_UPLOAD_TEST;
-    try{expect((await fileStudentPapers(opts({codes:[code('1002')]}))).files[0]).toMatchObject({reasonCode:'test_override_refused'});}
+    try{
+      expect((await fileStudentPapers(opts({codes:[code('1002')]}))).files[0]).toMatchObject({reasonCode:'test_override_refused'});
+      // the upload overrides alone, in a dry run, are refused too
+      const {eduOpsBin:_e,pdftotextBin:_p,printDir:_d,...only}=opts({codes:[code('1002')],dryRun:true});
+      expect((await fileStudentPapers(only)).files[0]).toMatchObject({reasonCode:'test_override_refused'});
+    }
     finally{process.env.ACADEMY_GDRIVE_UPLOAD_TEST='1';}
   });
   test('the arguments: test overrides need the test variable; required members are named',()=>{
