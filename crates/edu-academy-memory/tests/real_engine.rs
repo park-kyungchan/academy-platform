@@ -1882,7 +1882,7 @@ fn grade_writes_and_keeps_the_final_score() {
                 "11",
                 "9000001",
                 "--server-score",
-                "83",
+                "62",
                 "--observed-at",
                 READ_AT,
                 "--label",
@@ -1916,25 +1916,25 @@ fn grade_writes_and_keeps_the_final_score() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["grade_state"], "written_pending");
     assert_eq!(rows[0]["score_of_record"], "");
-    assert_eq!(rows[0]["server_score"], "83");
+    assert_eq!(rows[0]["server_score"], "62");
     assert_eq!(rows[0]["test_label"], "Invented Test");
 
     // The teacher's final score, repeating --written: the mark is not
     // repeated and the final score is stored.
-    let out = grade_final(&s, "67", REQ_A, SAID_AT);
+    let out = grade_final(&s, "46", REQ_A, SAID_AT);
     assert_eq!(
         out.json(),
         grade_answer("9000001", "applied", &["record_final_score"])
     );
     let rows = grade_rows(&s);
     assert_eq!(rows[0]["grade_state"], "final");
-    assert_eq!(rows[0]["score_of_record"], "67");
-    assert_eq!(rows[0]["server_score"], "83");
+    assert_eq!(rows[0]["score_of_record"], "46");
+    assert_eq!(rows[0]["server_score"], "62");
     assert_eq!(rows[0]["basis"], BASIS);
     assert_eq!(rows[0]["final_request"], REQ_A);
     // The same words again, and the mark again under a new request, change nothing.
     assert_eq!(
-        grade_final(&s, "67", REQ_A, SAID_AT).json(),
+        grade_final(&s, "46", REQ_A, SAID_AT).json(),
         grade_answer("9000001", "already_applied", &[])
     );
     let out = s.run(&[
@@ -1959,7 +1959,7 @@ fn grade_writes_and_keeps_the_final_score() {
         "11",
         "9000001",
         "--server-score",
-        "85",
+        "57",
         "--observed-at",
         "2040-01-05T08:00:00Z",
     ]);
@@ -1968,8 +1968,8 @@ fn grade_writes_and_keeps_the_final_score() {
         grade_answer("9000001", "applied", &["record_server_score"])
     );
     let rows = grade_rows(&s);
-    assert_eq!(rows[0]["score_of_record"], "67");
-    assert_eq!(rows[0]["server_score"], "85");
+    assert_eq!(rows[0]["score_of_record"], "46");
+    assert_eq!(rows[0]["server_score"], "57");
 
     // A correction, and the correction back to the first value: each applies.
     assert_eq!(
@@ -1978,10 +1978,10 @@ fn grade_writes_and_keeps_the_final_score() {
     );
     assert_eq!(grade_rows(&s)[0]["score_of_record"], "70");
     assert_eq!(
-        grade_final(&s, "67", REQ_A, SAID_AT).json(),
+        grade_final(&s, "46", REQ_A, SAID_AT).json(),
         grade_answer("9000001", "applied", &["record_final_score"])
     );
-    assert_eq!(grade_rows(&s)[0]["score_of_record"], "67");
+    assert_eq!(grade_rows(&s)[0]["score_of_record"], "46");
 
     // A negative score reaches the engine, which refuses it; nothing changes.
     let out = s.run(&[
