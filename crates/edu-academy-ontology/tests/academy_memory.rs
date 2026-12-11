@@ -2005,10 +2005,10 @@ fn a_server_reread_keeps_the_teachers_final_score() {
     let grade = env.open_grade("stu-g1", "1001", "9000001");
     env.applied(
         "record_server_score",
-        json!({"grade":grade,"test_label":"Invented test A","taken_date":"2040-02-10","server_score":83,"server_observed_at":utc(5)}),
+        json!({"grade":grade,"test_label":"Invented test A","taken_date":"2040-02-10","server_score":91,"server_observed_at":utc(5)}),
     );
     env.written(&grade, 6);
-    env.final_score(&grade, 67, REQ_FINAL, 7);
+    env.final_score(&grade, 74, REQ_FINAL, 7);
     let teacher = |f: &Value| -> Value {
         json!({
             "written_items": f["written_items"], "written_request": f["written_request"],
@@ -2017,13 +2017,13 @@ fn a_server_reread_keeps_the_teachers_final_score() {
         })
     };
     let before = env.fields("assessment_grade", key);
-    assert_eq!(before["final_score"], 67);
-    assert_eq!(before["server_score"], 83);
+    assert_eq!(before["final_score"], 74);
+    assert_eq!(before["server_score"], 91);
 
     // R4: a re-read changes the server members only; a description left out stays.
-    env.server_score(&grade, 85, 20);
+    env.server_score(&grade, 88, 20);
     let after = env.fields("assessment_grade", key);
-    assert_eq!(after["server_score"], 85);
+    assert_eq!(after["server_score"], 88);
     assert_eq!(after["server_observed_at"], utc(20));
     assert_eq!(teacher(&after), teacher(&before));
     assert_eq!(after["test_label"], "Invented test A");
@@ -2032,7 +2032,7 @@ fn a_server_reread_keeps_the_teachers_final_score() {
     // A description given is changed.
     env.applied(
         "record_server_score",
-        json!({"grade":grade,"test_label":"Invented test A (retake)","server_score":85,"server_observed_at":utc(21)}),
+        json!({"grade":grade,"test_label":"Invented test A (retake)","server_score":88,"server_observed_at":utc(21)}),
     );
     let after = env.fields("assessment_grade", key);
     assert_eq!(after["test_label"], "Invented test A (retake)");
@@ -2041,8 +2041,8 @@ fn a_server_reread_keeps_the_teachers_final_score() {
     let rows = env.grades("stu-g1");
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["grade_state"], "final");
-    assert_eq!(rows[0]["score_of_record"], "67");
-    assert_eq!(rows[0]["server_score"], "85");
+    assert_eq!(rows[0]["score_of_record"], "74");
+    assert_eq!(rows[0]["server_score"], "88");
 
     // R4 refusals: a missing grade, a negative score; nothing is written.
     let reread =
@@ -2061,7 +2061,7 @@ fn a_server_reread_keeps_the_teachers_final_score() {
     );
     env.applied("record_server_score", reread(grade.clone(), 0));
     assert_eq!(env.fields("assessment_grade", key)["server_score"], 0);
-    assert_eq!(env.grades("stu-g1")[0]["score_of_record"], "67");
+    assert_eq!(env.grades("stu-g1")[0]["score_of_record"], "74");
 
     // R6: a later final score replaces its four members; the log keeps the earlier value.
     env.applied(
@@ -2088,7 +2088,7 @@ fn a_server_reread_keeps_the_teachers_final_score() {
         .collect();
     assert_eq!(
         finals,
-        vec![(67, REQ_FINAL.to_string()), (72, REQ_FIX.to_string())]
+        vec![(74, REQ_FINAL.to_string()), (72, REQ_FIX.to_string())]
     );
 }
 
@@ -2098,7 +2098,7 @@ fn a_teacher_write_needs_its_word_and_form() {
     env.register("stu-g1", "active");
     let key = "stu-g1|1001|9000001";
     let grade = env.open_grade("stu-g1", "1001", "9000001");
-    env.server_score(&grade, 83, 5);
+    env.server_score(&grade, 91, 5);
     let snapshot = || env.fields("assessment_grade", key);
     let untouched = snapshot();
     let mark = |provenance: &str, request: &str, at: &str| json!({"grade":grade,"provenance":provenance,"written_request":request,"written_at":at});
@@ -2114,7 +2114,7 @@ fn a_teacher_write_needs_its_word_and_form() {
         );
         env.refused(
             "record_final_score",
-            fin(provenance, 67, "other", REQ_FINAL, &utc(7)),
+            fin(provenance, 74, "other", REQ_FINAL, &utc(7)),
             "submission_criteria",
             &["grade_unconfirmed"],
         );
@@ -2141,7 +2141,7 @@ fn a_teacher_write_needs_its_word_and_form() {
         );
         env.refused(
             "record_final_score",
-            fin(TEACHER_WORD, 67, "other", bad, &utc(7)),
+            fin(TEACHER_WORD, 74, "other", bad, &utc(7)),
             "invalid_parameter",
             &[],
         );
@@ -2160,14 +2160,14 @@ fn a_teacher_write_needs_its_word_and_form() {
         );
         env.refused(
             "record_final_score",
-            fin(TEACHER_WORD, 67, "other", REQ_FINAL, bad),
+            fin(TEACHER_WORD, 74, "other", REQ_FINAL, bad),
             "invalid_parameter",
             &[],
         );
     }
     env.refused(
         "record_final_score",
-        fin(TEACHER_WORD, 67, "guess", REQ_FINAL, &utc(7)),
+        fin(TEACHER_WORD, 74, "guess", REQ_FINAL, &utc(7)),
         "invalid_parameter",
         &[],
     );
@@ -2186,7 +2186,7 @@ fn a_teacher_write_needs_its_word_and_form() {
     let ghost = grade_id("stu-g1", "1001", "9999999");
     env.refused(
         "record_final_score",
-        json!({"grade":ghost,"final_score":67,"basis":"other","provenance":TEACHER_WORD,"final_request":REQ_FINAL,"final_at":utc(7)}),
+        json!({"grade":ghost,"final_score":74,"basis":"other","provenance":TEACHER_WORD,"final_request":REQ_FINAL,"final_at":utc(7)}),
         "submission_criteria",
         &["grade_missing"],
     );
@@ -2209,7 +2209,7 @@ fn a_teacher_write_needs_its_word_and_form() {
     assert_eq!(marked["written_request"], REQ_WRITTEN);
     assert_eq!(marked["written_at"], utc(6));
     assert_eq!(marked["test_label"], "Invented test A");
-    assert_eq!(marked["server_score"], 83);
+    assert_eq!(marked["server_score"], 91);
     for absent in ["final_score", "basis", "final_request", "final_at"] {
         assert!(
             marked.get(absent).is_none_or(Value::is_null),
@@ -2263,9 +2263,9 @@ fn withdraw_grade_needs_the_teachers_word() {
     env.register("stu-g1", "active");
     let key = "stu-g1|1001|9000001";
     let grade = env.open_grade("stu-g1", "1001", "9000001");
-    env.server_score(&grade, 83, 5);
+    env.server_score(&grade, 91, 5);
     env.written(&grade, 6);
-    env.final_score(&grade, 67, REQ_FINAL, 7);
+    env.final_score(&grade, 74, REQ_FINAL, 7);
     let withdraw = |provenance: &str, request: &str| json!({"grade":grade,"provenance":provenance,"request":request});
     for provenance in ["server_observed", "unconfirmed", "local_state", "planned"] {
         env.refused(
@@ -2294,7 +2294,7 @@ fn withdraw_grade_needs_the_teachers_word() {
         &[],
     );
     assert!(env.grade_exists(key), "a refusal deleted the grade");
-    assert_eq!(env.grades("stu-g1")[0]["score_of_record"], "67");
+    assert_eq!(env.grades("stu-g1")[0]["score_of_record"], "74");
 
     // A missing grade.
     env.refused(
@@ -2310,7 +2310,7 @@ fn withdraw_grade_needs_the_teachers_word() {
     assert_eq!(env.grades("stu-g1"), Vec::<Value>::new());
     let finals = env.logged("record_final_score");
     assert_eq!(finals.len(), 1);
-    assert_eq!(finals[0]["final_score"], 67);
+    assert_eq!(finals[0]["final_score"], 74);
     assert_eq!(finals[0]["final_request"], REQ_FINAL);
     let withdrawn = env.logged("withdraw_grade");
     assert_eq!(withdrawn.len(), 1);
@@ -2325,9 +2325,9 @@ fn withdraw_grade_needs_the_teachers_word() {
     // The key is free again: a later server read writes the server side anew,
     // with no teacher member of the grade withdrawn.
     let again = env.open_grade("stu-g1", "1001", "9000001");
-    env.server_score(&again, 83, 9);
+    env.server_score(&again, 91, 9);
     let fields = env.fields("assessment_grade", key);
-    assert_eq!(fields["server_score"], 83);
+    assert_eq!(fields["server_score"], 91);
     for absent in ["written_items", "final_score", "final_request"] {
         assert!(
             fields.get(absent).is_none_or(Value::is_null),
@@ -2612,7 +2612,7 @@ fn a_restore_of_the_backup_returns_version_4() {
     );
     apply(
         "record_server_score",
-        json!({"grade":grade,"server_score":83,"server_observed_at":utc(2)}),
+        json!({"grade":grade,"server_score":91,"server_observed_at":utc(2)}),
     );
     let describe_version = || -> u64 {
         let mut ctx = ont::Context::new(store.clone(), NOW);
