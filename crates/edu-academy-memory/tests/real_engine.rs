@@ -2221,10 +2221,10 @@ fn brief_prints_the_score_of_record() {
     assert_eq!(parts[4], "## grades (6 first)\nnone");
     assert!(parts[3].starts_with("## notes (3 newest)\n"));
 
-    // Final 67 against the server's 83; a written test still waiting; a
+    // Final 53 against the server's 79; a written test still waiting; a
     // test the server scored alone.
-    grade_server(&s, "9000001", "83", "Invented Test", "2040-11-27");
-    assert_eq!(grade_final(&s, "67", REQ_A, SAID_AT).outcome(), "applied");
+    grade_server(&s, "9000001", "79", "Invented Test", "2040-11-30");
+    assert_eq!(grade_final(&s, "53", REQ_A, SAID_AT).outcome(), "applied");
     grade_server(&s, "9000002", "70", "Second Invented Test", "2040-11-20");
     grade_written(&s, "9000002", REQ_B);
     grade_server(&s, "9000003", "55", "Third Invented Test", "2040-11-10");
@@ -2236,7 +2236,7 @@ fn brief_prints_the_score_of_record() {
         parts[4],
         "## grades (6 first)\n\
          - 11/9000002 서술형 채점 대기 | server 70 reference | 2040-11-20: Second Invented Test\n\
-         - 11/9000001 final 67 teacher_confirmed | server 83 reference | 2040-11-27: Invented Test\n\
+         - 11/9000001 final 53 teacher_confirmed | server 79 reference | 2040-11-30: Invented Test\n\
          - 11/9000003 server 55 | 2040-11-10: Third Invented Test"
     );
 
@@ -2248,7 +2248,7 @@ fn brief_prints_the_score_of_record() {
             "11",
             "9000001",
             "--server-score",
-            "85",
+            "76",
             "--observed-at",
             "2040-01-04T08:00:00Z",
         ])
@@ -2258,7 +2258,7 @@ fn brief_prints_the_score_of_record() {
     let brief = s.run(&["brief", "stu-a"]).stdout;
     assert!(
         brief.contains(
-            "- 11/9000001 final 67 teacher_confirmed | server 85 reference | 2040-11-27: Invented Test\n"
+            "- 11/9000001 final 53 teacher_confirmed | server 76 reference | 2040-11-30: Invented Test\n"
         ),
         "{brief}"
     );
@@ -2272,8 +2272,8 @@ fn due_names_written_grading() {
     let due = |s: &Scratch| s.run(&["due", "stu-a", "2040-01-02"]).json();
     assert_eq!(due(&s)["written_grading"], json!([]));
 
-    grade_server(&s, "9000001", "83", "Invented Test", "2040-11-27");
-    assert_eq!(grade_final(&s, "67", REQ_A, SAID_AT).outcome(), "applied");
+    grade_server(&s, "9000001", "79", "Invented Test", "2040-11-30");
+    assert_eq!(grade_final(&s, "53", REQ_A, SAID_AT).outcome(), "applied");
     grade_server(&s, "9000002", "70", "Second Invented Test", "2040-11-20");
     grade_server(&s, "9000003", "55", "Third Invented Test", "2040-11-10");
     // Final and server-only grades are not waiting.
@@ -2425,7 +2425,7 @@ fn grades_lists_every_row() {
             &format!("2040-03-{n:02}"),
         );
     }
-    assert_eq!(grade_final(&s, "67", REQ_A, SAID_AT).outcome(), "applied");
+    assert_eq!(grade_final(&s, "53", REQ_A, SAID_AT).outcome(), "applied");
     grade_written(&s, "9000003", REQ_B);
     let out = s.run(&["grades", "stu-a"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
@@ -2442,7 +2442,7 @@ fn grades_lists_every_row() {
     assert!(lines[0]["written_at"].as_str().unwrap().ends_with('Z'));
     assert!(lines.iter().all(|l| l.as_object().unwrap().len() == 14));
     let final_row = lines.iter().find(|l| l["testing_no"] == "9000001").unwrap();
-    assert_eq!(final_row["score_of_record"], "67");
+    assert_eq!(final_row["score_of_record"], "53");
     assert_eq!(final_row["server_score"], "51");
     // The brief prints six of the eight and counts the rest.
     let brief = s.run(&["brief", "stu-a"]).stdout;

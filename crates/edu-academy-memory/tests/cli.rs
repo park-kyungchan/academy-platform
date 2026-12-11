@@ -780,9 +780,9 @@ fn grade_row(ass_no: &str, testing_no: &str, state: &str, label: &str) -> Value 
     json!({
         "ass_no": ass_no, "testing_no": testing_no, "test_label": label,
         "taken_date": "2040-03-01", "grade_state": state,
-        "score_of_record": if state == "final" { "67" } else { "" },
-        "final_score": if state == "final" { "67" } else { "" },
-        "server_score": "83", "basis": "", "final_request": "", "final_at": "",
+        "score_of_record": if state == "final" { "53" } else { "" },
+        "final_score": if state == "final" { "53" } else { "" },
+        "server_score": "79", "basis": "", "final_request": "", "final_at": "",
         "written_request": "", "server_observed_at": "", "written_at": ""
     })
 }
@@ -1356,7 +1356,7 @@ fn brief_stays_within_its_budgets() {
     let grade_lines: Vec<&str> = parts[4].lines().skip(1).collect();
     assert_eq!(grade_lines.len(), 7, "{}", parts[4]);
     assert!(
-        grade_lines[0].starts_with("- 11/9000000 server 83 | 2040-03-01: ggg"),
+        grade_lines[0].starts_with("- 11/9000000 server 79 | 2040-03-01: ggg"),
         "{}",
         grade_lines[0]
     );
