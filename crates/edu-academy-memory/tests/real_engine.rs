@@ -488,6 +488,7 @@ fn a_lesson_day_through_every_subcommand() {
             ],
             "due": ["dailyrecord", "section_results", "clinic"],
             "bindings": [{"book_no": "1234", "course_key": "CK-12", "book_label": "Invented Book 2-1 (full label)"}],
+            "written_grading": [],
         })
     );
 
@@ -774,21 +775,44 @@ fn brief_stays_within_6000_bytes_on_a_full_store() {
             "applied"
         );
     }
+    // Eight grades with the longest label: six lines print, two are counted.
+    for n in 1..=8 {
+        assert_eq!(
+            s.run(&[
+                "grade",
+                "stu-f",
+                "1234567890",
+                &format!("98765432{n:02}"),
+                "--server-score",
+                "100",
+                "--observed-at",
+                READ_AT,
+                "--label",
+                &"T".repeat(200),
+                "--taken",
+                &format!("2040-03-{n:02}"),
+            ])
+            .outcome(),
+            "applied"
+        );
+    }
     let out = s.run(&["brief", "stu-f"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let brief = out.stdout;
-    assert!(brief.len() <= 6000, "{}", brief.len());
+    // The name is historical: the bound is BRIEF_MAX, 6,800 bytes.
+    assert!(brief.len() <= 6800, "{}", brief.len());
+    eprintln!("the full brief is {} bytes", brief.len());
     let parts: Vec<&str> = brief.split("\n\n").collect();
-    assert_eq!(parts.len(), 7);
+    assert_eq!(parts.len(), 8);
     // Each section's bytes: the split took the blank line between two
     // sections, the newline ending one and the separator opening the next.
     let mut total = 0;
     for (index, (part, budget)) in parts
         .iter()
-        .zip([1000, 700, 2000, 1200, 400, 300, 400])
+        .zip([1000, 700, 2000, 1200, 800, 400, 300, 400])
         .enumerate()
     {
-        let size = part.len() + usize::from(index > 0) + usize::from(index < 6);
+        let size = part.len() + usize::from(index > 0) + usize::from(index < 7);
         assert!(size <= budget, "{size} {part}");
         total += size;
     }
@@ -807,8 +831,20 @@ fn brief_stays_within_6000_bytes_on_a_full_store() {
             .unwrap()
             .starts_with("- 2040-01-05 local_state: nnn")
     );
-    assert!(parts[4].trim_end().ends_with("more)"));
-    assert!(parts[6].trim_end().ends_with("more)"));
+    assert!(parts[4].starts_with("## grades (6 first)\n"), "{}", parts[4]);
+    assert_eq!(parts[4].lines().count(), 8, "{}", parts[4]);
+    assert!(
+        parts[4]
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("- 1234567890/9876543208 server 100 | 2040-03-08: TTT"),
+        "{}",
+        parts[4]
+    );
+    assert!(parts[4].trim_end().ends_with("\n(+2 more)"));
+    assert!(parts[5].trim_end().ends_with("more)"));
+    assert!(parts[7].trim_end().ends_with("more)"));
 }
 
 #[test]
@@ -1567,8 +1603,8 @@ fn brief_lists_open_inquiries() {
     let out = s.run(&["brief", "stu-a"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let parts: Vec<&str> = out.stdout.split("\n\n").collect();
-    assert_eq!(parts.len(), 7, "{}", out.stdout);
-    let section = parts[6];
+    assert_eq!(parts.len(), 8, "{}", out.stdout);
+    let section = parts[7];
     assert!(section.starts_with("## inquiries (open)\n"), "{section}");
     let lines: Vec<&str> = section.lines().skip(1).collect();
     assert_eq!(
@@ -2121,4 +2157,298 @@ fn grade_after_a_withdrawal_writes_again() {
         grade_final(&s, "78", REQ_A, SAID_AT).json(),
         grade_answer("9000001", "already_applied", &[])
     );
+}
+
+// ---------------------------------------------------------------- grade reads
+
+/// The server side of one test attempt of `stu-a`, with its label and date.
+fn grade_server(s: &Scratch, testing_no: &str, score: &str, label: &str, taken: &str) {
+    assert_eq!(
+        s.run(&[
+            "grade",
+            "stu-a",
+            "11",
+            testing_no,
+            "--server-score",
+            score,
+            "--observed-at",
+            READ_AT,
+            "--label",
+            label,
+            "--taken",
+            taken,
+        ])
+        .outcome(),
+        "applied"
+    );
+}
+
+/// The written (서술형) mark of an attempt, on the teacher's word.
+fn grade_written(s: &Scratch, testing_no: &str, request: &str) {
+    assert_eq!(
+        s.run(&[
+            "grade",
+            "stu-a",
+            "11",
+            testing_no,
+            "--written",
+            "--provenance",
+            "teacher_confirmed",
+            "--request",
+            request,
+            "--said-at",
+            SAID_AT,
+        ])
+        .outcome(),
+        "applied"
+    );
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn brief_prints_the_score_of_record() {
+    let s = Scratch::new();
+    grade_student(&s);
+    // Before any grade the section says none, after the notes.
+    let out = s.run(&["brief", "stu-a"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let parts: Vec<&str> = out.stdout.split("\n\n").collect();
+    assert_eq!(parts.len(), 8, "{}", out.stdout);
+    assert_eq!(parts[4], "## grades (6 first)\nnone");
+    assert!(parts[3].starts_with("## notes (3 newest)\n"));
+
+    // Final 67 against the server's 83; a written test still waiting; a
+    // test the server scored alone.
+    grade_server(&s, "9000001", "83", "Invented Test", "2040-11-27");
+    assert_eq!(
+        grade_final(&s, "67", REQ_A, SAID_AT).outcome(),
+        "applied"
+    );
+    grade_server(&s, "9000002", "70", "Second Invented Test", "2040-11-20");
+    grade_written(&s, "9000002", REQ_B);
+    grade_server(&s, "9000003", "55", "Third Invented Test", "2040-11-10");
+    let out = s.run(&["brief", "stu-a"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let parts: Vec<&str> = out.stdout.split("\n\n").collect();
+    assert_eq!(parts.len(), 8, "{}", out.stdout);
+    assert_eq!(
+        parts[4],
+        "## grades (6 first)\n\
+         - 11/9000002 서술형 채점 대기 | server 70 reference | 2040-11-20: Second Invented Test\n\
+         - 11/9000001 final 67 teacher_confirmed | server 83 reference | 2040-11-27: Invented Test\n\
+         - 11/9000003 server 55 | 2040-11-10: Third Invented Test"
+    );
+
+    // A server re-read keeps the teacher's final score in the line.
+    assert_eq!(
+        s.run(&[
+            "grade",
+            "stu-a",
+            "11",
+            "9000001",
+            "--server-score",
+            "85",
+            "--observed-at",
+            "2040-01-04T08:00:00Z",
+        ])
+        .outcome(),
+        "applied"
+    );
+    let brief = s.run(&["brief", "stu-a"]).stdout;
+    assert!(
+        brief.contains(
+            "- 11/9000001 final 67 teacher_confirmed | server 85 reference | 2040-11-27: Invented Test\n"
+        ),
+        "{brief}"
+    );
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn due_names_written_grading() {
+    let s = Scratch::new();
+    grade_student(&s);
+    let due = |s: &Scratch| s.run(&["due", "stu-a", "2040-01-02"]).json();
+    assert_eq!(due(&s)["written_grading"], json!([]));
+
+    grade_server(&s, "9000001", "83", "Invented Test", "2040-11-27");
+    assert_eq!(
+        grade_final(&s, "67", REQ_A, SAID_AT).outcome(),
+        "applied"
+    );
+    grade_server(&s, "9000002", "70", "Second Invented Test", "2040-11-20");
+    grade_server(&s, "9000003", "55", "Third Invented Test", "2040-11-10");
+    // Final and server-only grades are not waiting.
+    assert_eq!(due(&s)["written_grading"], json!([]));
+
+    grade_written(&s, "9000002", REQ_B);
+    // A grade with only the written mark: label, date and score are "".
+    assert_eq!(
+        s.run(&[
+            "grade",
+            "stu-a",
+            "11",
+            "9000004",
+            "--written",
+            "--provenance",
+            "teacher_confirmed",
+            "--request",
+            REQ_B,
+            "--said-at",
+            SAID_AT,
+        ])
+        .json(),
+        grade_answer("9000004", "applied", &["open_grade", "mark_written_items"])
+    );
+    let answer = due(&s);
+    assert_eq!(
+        answer["written_grading"],
+        json!([
+            {"ass_no": "11", "testing_no": "9000002", "test_label": "Second Invented Test",
+             "taken_date": "2040-11-20", "server_score": "70"},
+            {"ass_no": "11", "testing_no": "9000004", "test_label": "",
+             "taken_date": "", "server_score": ""}
+        ])
+    );
+    // The other members stay as they were.
+    assert_eq!(answer["student"], "stu-a");
+    assert_eq!(answer["due"].as_array().unwrap().len(), 5);
+    assert_eq!(answer["bindings"], json!([]));
+
+    // The teacher's final score takes the test out of the list.
+    assert_eq!(
+        s.run(&[
+            "grade",
+            "stu-a",
+            "11",
+            "9000002",
+            "--final-score",
+            "58",
+            "--basis",
+            BASIS,
+            "--provenance",
+            "teacher_confirmed",
+            "--request",
+            REQ_B,
+            "--said-at",
+            SAID_AT,
+        ])
+        .outcome(),
+        "applied"
+    );
+    let waiting: Vec<Value> = due(&s)["written_grading"].as_array().unwrap().clone();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0]["testing_no"], "9000004");
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn brief_leaves_out_grades_on_v4() {
+    let v4_schema = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../edu-academy-ontology/tests/fixtures/academy-memory-v4.schema.json");
+    let v4 = Scratch::with_schema(&v4_schema);
+    assert_eq!(
+        v4.run(&[
+            "student",
+            "stu-v4",
+            "--name",
+            "Invented V4",
+            "--status",
+            "active",
+        ])
+        .outcome(),
+        "applied"
+    );
+    let out = v4.run(&["brief", "stu-v4"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let headings: Vec<&str> = out
+        .stdout
+        .lines()
+        .filter(|l| l.starts_with("## "))
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "## student",
+            "## bindings (active)",
+            "## observations (12 newest)",
+            "## notes (3 newest)",
+            "## reminders (open)",
+            "## counselings (2 newest)",
+            "## inquiries (open)",
+        ]
+    );
+    assert!(!out.stdout.contains("grades"), "{}", out.stdout);
+    let due = v4.run(&["due", "stu-v4", "2040-01-02"]);
+    assert_eq!(due.code, 0, "{}", due.stderr);
+    let answer = due.json();
+    let members: Vec<&str> = answer
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert!(!members.contains(&"written_grading"), "{members:?}");
+    assert_eq!(members.len(), 6, "{members:?}");
+    // `grades` is refused as the engine refuses the function.
+    assert_eq!(
+        v4.run(&["grades", "stu-v4"]).code_of_error(),
+        "unknown_function"
+    );
+}
+
+#[test]
+#[ignore = "needs the engine EDU_ONT_BIN names"]
+fn grades_lists_every_row() {
+    let s = Scratch::new();
+    grade_student(&s);
+    // A student with no grade prints nothing and exits 0.
+    let out = s.run(&["grades", "stu-a"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stdout, "");
+    // A student the store does not hold.
+    assert_eq!(
+        s.run(&["grades", "stu-none"]).code_of_error(),
+        "student_missing"
+    );
+    assert_eq!(s.run(&["grades", "Bad Slug"]).code_of_error(), "invalid_input");
+    assert_eq!(s.run(&["grades"]).code_of_error(), "usage");
+
+    // Eight grades: more than a brief prints.
+    for n in 1..=8 {
+        grade_server(
+            &s,
+            &format!("90000{n:02}"),
+            &format!("{}", 50 + n),
+            &format!("Invented Test {n}"),
+            &format!("2040-03-{n:02}"),
+        );
+    }
+    assert_eq!(
+        grade_final(&s, "67", REQ_A, SAID_AT).outcome(),
+        "applied"
+    );
+    grade_written(&s, "9000003", REQ_B);
+    let out = s.run(&["grades", "stu-a"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let lines: Vec<Value> = out
+        .stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("{l}")))
+        .collect();
+    // Every row of the function, in its order, each with every column.
+    assert_eq!(lines, grade_rows(&s));
+    assert_eq!(lines.len(), 8);
+    assert_eq!(lines[0]["grade_state"], "written_pending");
+    assert_eq!(lines[0]["testing_no"], "9000003");
+    assert!(lines[0]["written_at"].as_str().unwrap().ends_with('Z'));
+    assert!(lines.iter().all(|l| l.as_object().unwrap().len() == 14));
+    let final_row = lines.iter().find(|l| l["testing_no"] == "9000001").unwrap();
+    assert_eq!(final_row["score_of_record"], "67");
+    assert_eq!(final_row["server_score"], "51");
+    // The brief prints six of the eight and counts the rest.
+    let brief = s.run(&["brief", "stu-a"]).stdout;
+    let parts: Vec<&str> = brief.split("\n\n").collect();
+    assert_eq!(parts[4].lines().count(), 8, "{}", parts[4]);
+    assert!(parts[4].ends_with("(+2 more)"), "{}", parts[4]);
 }
