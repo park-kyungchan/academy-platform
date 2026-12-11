@@ -192,11 +192,14 @@ export async function removeFromDrive(o:RemoveOptions):Promise<RemoveResult>{
     const bin=o.rcloneBin??'rclone',timeout=o.timeoutMs??180000;
     const env:NodeJS.ProcessEnv={PATH:'/usr/local/bin:/usr/bin:/bin',LANG:'C.UTF-8',HOME:o.env?.HOME??process.env.HOME??'/root',RCLONE_CONFIG:config};
     const base=`${RCLONE_REMOTE}:${folderPath}`;
-    const list=async()=>listing(await run(bin,['lsjson','--files-only','--config',config,base],env,timeout)).filter(e=>e.Name===name&&e.IsDir!==true);
+    // Names are compared in NFC so that an NFC and an NFD spelling of the same name count as two matches (refused), and rclone is told
+    // not to normalise, so the path it deletes is the one listed.
+    const list=async()=>listing(await run(bin,['lsjson','--files-only','--no-unicode-normalization','--config',config,base],env,timeout))
+      .filter(e=>typeof e.Name==='string'&&e.Name.normalize('NFC')===name&&e.IsDir!==true);
     const before=await list();
-    if(before.length!==1||before[0]!.ID!==o.driveFileId)return fail('drive_target_mismatch',{matches:before.length});
+    if(before.length!==1||before[0]!.ID!==o.driveFileId||before[0]!.Name!==name)return fail('drive_target_mismatch',{matches:before.length});
     // --drive-use-trash is rclone's default; it is pinned here so no config or variable can turn the move into a permanent delete.
-    await run(bin,['deletefile','--drive-use-trash=true','--config',config,`${base}/${name}`],env,timeout);
+    await run(bin,['deletefile','--drive-use-trash=true','--no-unicode-normalization','--config',config,`${base}/${name}`],env,timeout);
     if((await list()).length!==0)return fail('drive_remove_readback_present');
     return {status:'trashed',driveFileId:o.driveFileId,fileName:name,folderPath,restore:'In the Drive trash for 30 days; restore it there.'};
   }catch(error){

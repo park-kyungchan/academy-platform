@@ -10,20 +10,24 @@
  *      overwriting, and read back;
  *   5. `--replace-name <name> --replace-id <id>` (one code only): after the new file is read back, the wrong one goes to the Drive trash
  *      through `removeFromDrive` (exact name and ID, readback gone).
- * `--dry-run` does 1 to 3 and prints the names; nothing is uploaded. Output: one JSON object {status, files[], stoppedAt?}.
+ * `--dry-run` does 1 to 3 and prints each fileName; nothing is uploaded (print the papers first, or it stops at `pdf_not_printed`).
+ * Output: one JSON object {status, files[], stoppedAt?, notFound?, replaced?}. Codes given twice, an empty list, and a set paper
+ * without title or sub_title are refused before anything.
  * Usage: academy-paper-file --student <LMS name> --date <YYYY-MM-DD> --version <label> (--codes <c1,c2,...> | --set <code>) [--dry-run]
  *        [--replace-name <exact Drive name> --replace-id <driveFileId>]
  * Test overrides (ACADEMY_GDRIVE_UPLOAD_TEST=1 only): --edu-ops-bin, --pdftotext-bin, --print-dir, and the upload overrides --rclone-bin,
  * --config, --folders-config, --allow-root. */
 import {execFile} from 'node:child_process';
-import {readdirSync,statSync} from 'node:fs';
+import {lstatSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
-import {OWNER_ARTIFACTS_ROOT,removeFromDrive,uploadToDrive,type RemoveResult,type UploadOptions,type UploadResult} from './academy-gdrive-upload.ts';
+import {OWNER_ARTIFACTS_ROOT,UploadRefusal,driveTarget,removeFromDrive,uploadToDrive,type RemoveResult,type UploadOptions,type UploadResult} from './academy-gdrive-upload.ts';
 import {decodePaperCode,encodePaperCode,normalizePaperCode} from '../../../../../apps/academy/dc-gang-a/src/lms/printedPaperCode.ts';
 
 export const DEFAULT_PRINT_DIR=OWNER_ARTIFACTS_ROOT+'/print-pdfs';
 export const SET_PROBE=8;
-const CODE_IN_TEXT=/#[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{2,11}/g;
+// A printed code standing alone: not inside a longer token on either side, first symbol never '2' (decodePaperCode's rule).
+const CODE_IN_TEXT=/(?<![A-Za-z0-9#])#[3456789ABCDEFGHJKLMNPQRSTUVWXYZ][23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{0,10}(?![A-Za-z0-9])/g;
+const NAME_FOLDERS={bookReport:'',cism:'',studentPaperRoot:'04-학생별'};
 
 export interface PaperFacts {code:string;paperNo:string;title:string;subTitle:string;items:number}
 export interface FileOptions {
@@ -33,7 +37,7 @@ export interface FileOptions {
 export type FileRow={code:string;paperNo?:string;title?:string;pdf?:string;fileName?:string;status:'planned'|'uploaded'|'failed';reasonCode?:string;hint?:string;driveFileId?:string;bytes?:number};
 export type FileAnswer={status:'done'|'planned'|'failed';files:FileRow[];stoppedAt?:string;notFound?:string[];replaced?:RemoveResult};
 
-class Refusal extends Error {constructor(readonly reasonCode:string,readonly hint?:string){super(reasonCode);}}
+class Refusal extends Error {constructor(readonly reasonCode:string,readonly hint?:string,readonly code?:string){super(reasonCode);}}
 const exec=(bin:string,args:readonly string[]):Promise<{code:number;stdout:string}>=>new Promise(resolve=>execFile(bin,[...args],{encoding:'utf8',timeout:120000,maxBuffer:16*1024*1024},
   (error,stdout)=>resolve({code:error?(typeof (error as {code?:unknown}).code==='number'?(error as {code:number}).code:1):0,stdout:String(stdout??'')})));
 
@@ -58,30 +62,38 @@ export async function readFacts(code:string,eduOpsBin:string):Promise<PaperFacts
 export async function resolveCodes(o:FileOptions,eduOpsBin:string):Promise<{papers:PaperFacts[];notFound:string[]}>{
   const notFound:string[]=[];
   if(o.set!==undefined){
-    const start=normalizePaperCode(o.set);decodePaperCode(start);
+    const start=normalizePaperCode(o.set);
+    try{decodePaperCode(start);}catch{throw new Refusal('paper_code_invalid',`${o.set} is no printed code.`,o.set);}
     const first=await readFacts(start,eduOpsBin);
-    if(!first)throw new Refusal('paper_not_found',`${start} is not an LMS paper.`);
+    if(!first)throw new Refusal('paper_not_found',`${start} is not an LMS paper.`,start);
+    // A set is known by its title and sub_title; a paper without them has no set to sweep.
+    if(first.title===''||first.subTitle==='')throw new Refusal('set_unknown',`${start} has no title or sub_title; give the codes with --codes.`,start);
     const same=(f:PaperFacts|null)=>f!==null&&f.title===first.title&&f.subTitle===first.subTitle;
     const papers=[first];
     for(const step of [-1,1]){
-      let gap=0;
+      // A missing code counts as part of the set only when a paper of the set follows it (one gap at most).
+      let pending:string[]=[];
       for(let k=1;k<=SET_PROBE;k++){
         const n=Number(first.paperNo)+step*k;if(n<1)break;
         const code=encodePaperCode(String(n));
         const f=await readFacts(code,eduOpsBin);
-        if(f===null){notFound.push(code);if(++gap>1)break;continue;}
+        if(f===null){pending.push(code);if(pending.length>1)break;continue;}
         if(!same(f))break;
-        gap=0;step<0?papers.unshift(f):papers.push(f);
+        notFound.push(...pending);pending=[];
+        if(step<0)papers.unshift(f);else papers.push(f);
       }
     }
     return {papers,notFound:notFound.sort()};
   }
   const papers:PaperFacts[]=[];
+  const seen=new Set<string>();
   for(const typed of o.codes??[]){
     const code=normalizePaperCode(typed);
-    try{decodePaperCode(code);}catch{throw new Refusal('paper_code_invalid',`${typed} is no printed code.`);}
+    try{decodePaperCode(code);}catch{throw new Refusal('paper_code_invalid',`${typed} is no printed code.`,typed);}
+    if(seen.has(code))throw new Refusal('duplicate_code',`${code} is given twice.`,code);
+    seen.add(code);
     const f=await readFacts(code,eduOpsBin);
-    if(!f)throw new Refusal('paper_not_found',`${code} is not an LMS paper.`);
+    if(!f)throw new Refusal('paper_not_found',`${code} is not an LMS paper.`,code);
     papers.push(f);
   }
   return {papers,notFound};
@@ -91,8 +103,10 @@ export async function resolveCodes(o:FileOptions,eduOpsBin:string):Promise<{pape
 export function printedPdf(paperNo:string,printDir:string):string{
   const prefix=`print-student-paper-${paperNo}-`;
   let names:string[];try{names=readdirSync(printDir).filter(n=>n.startsWith(prefix)&&n.endsWith('.pdf'));}catch{names=[];}
-  const newest=names.map(n=>({n,t:statSync(join(printDir,n)).mtimeMs})).sort((a,b)=>b.t-a.t)[0];
-  if(!newest)throw new Refusal('pdf_not_printed',`Print it first: academy_paper_print_pdf_get with paperNo ${paperNo} and printCase student_paper.`);
+  // Regular files only (no link, no directory); newest by mtime, then by the UTC stamp in the name.
+  const files=names.flatMap(n=>{try{const st=lstatSync(join(printDir,n));return st.isFile()?[{n,t:st.mtimeMs}]:[];}catch{return [];}});
+  const newest=files.sort((a,b)=>b.t-a.t||b.n.localeCompare(a.n))[0];
+  if(!newest)throw new Refusal('pdf_not_printed',`Print it first: academy_paper_print_pdf_get with paperNo ${paperNo} and printCase student_paper.`,encodePaperCode(paperNo));
   return join(printDir,newest.n);
 }
 
@@ -101,7 +115,7 @@ export async function checkPageOneCode(pdf:string,code:string,pdftotext:string):
   const r=await exec(pdftotext,['-f','1','-l','1',pdf,'-']);
   if(r.code!==0)throw new Refusal('pdf_text_unavailable');
   const found=new Set(r.stdout.match(CODE_IN_TEXT)??[]);
-  if(!found.has(code)||found.size!==1)throw new Refusal('pdf_code_mismatch',`Page 1 shows ${[...found].join(', ')||'no code'}, not only ${code}: print the paper again.`);
+  if(!found.has(code)||found.size!==1)throw new Refusal('pdf_code_mismatch',`Page 1 shows ${[...found].join(', ')||'no code'}, not only ${code}: print the paper again.`,code);
 }
 
 export const paperTitle=(f:PaperFacts)=>[f.code,f.title,f.subTitle,f.items>0?f.items+'문항':''].filter(s=>s!=='').join(' ');
@@ -111,13 +125,18 @@ export async function fileStudentPapers(o:FileOptions):Promise<FileAnswer>{
   const eduOps=o.eduOpsBin??'edu-ops',pdftotext=o.pdftotextBin??'pdftotext',printDir=o.printDir??DEFAULT_PRINT_DIR;
   let notFound:string[]=[];
   try{
-    if((o.codes===undefined)===(o.set===undefined))throw new Refusal('codes_or_set_required','Give --codes <c1,c2,...> or --set <code>, not both.');
+    const testOverrides=o.eduOpsBin!==undefined||o.pdftotextBin!==undefined||o.printDir!==undefined;
+    if(testOverrides&&process.env.ACADEMY_GDRIVE_UPLOAD_TEST!=='1')throw new Refusal('test_override_refused');
+    if((o.codes===undefined)===(o.set===undefined)||(o.codes!==undefined&&o.codes.length===0))throw new Refusal('codes_or_set_required','Give --codes <c1,c2,...> or --set <code>, not both.');
     if((o.replaceName===undefined)!==(o.replaceId===undefined))throw new Refusal('replace_pair_required','Give --replace-name and --replace-id together.');
     const resolved=await resolveCodes(o,eduOps);notFound=resolved.notFound;
     if(o.replaceName!==undefined&&resolved.papers.length!==1)throw new Refusal('replace_needs_one_code','A replacement files exactly one code.');
     // Steps 1 to 3 for every code before any upload: a bad PDF stops the run with nothing filed.
     for(const f of resolved.papers){
       const row:FileRow={code:f.code,paperNo:f.paperNo,title:paperTitle(f),status:'planned'};files.push(row);
+      // The Drive name is checked here too, so a refused name stops the run before the first upload.
+      try{row.fileName=driveTarget({kind:'student_paper',student:o.student,title:row.title,version:o.version,date:o.date},NAME_FOLDERS).fileName;}
+      catch(e){throw new Refusal(e instanceof UploadRefusal?e.reasonCode:'name_invalid','The Drive file name cannot be built from these parts.',f.code);}
       row.pdf=printedPdf(f.paperNo,printDir);
       await checkPageOneCode(row.pdf,f.code,pdftotext);
     }
@@ -135,9 +154,10 @@ export async function fileStudentPapers(o:FileOptions):Promise<FileAnswer>{
   }catch(error){
     const reasonCode=error instanceof Refusal?error.reasonCode:'paper_file_unavailable';
     const hint=error instanceof Refusal?error.hint:undefined;
-    const row=files.at(-1);
+    const failedCode=error instanceof Refusal?error.code:undefined;
+    const row=files.find(r=>r.code===failedCode&&r.status==='planned')??(failedCode===undefined?files.at(-1):undefined);
     if(row&&row.status==='planned')Object.assign(row,{status:'failed',reasonCode,...(hint?{hint}:{})});
-    else files.push({code:o.set??o.codes?.[files.length]??'',status:'failed',reasonCode,...(hint?{hint}:{})});
+    else files.push({code:failedCode??'',status:'failed',reasonCode,...(hint?{hint}:{})});
     return {status:'failed',files,stoppedAt:files.at(-1)!.code,...(notFound.length?{notFound}:{})};
   }
 }

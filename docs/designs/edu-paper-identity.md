@@ -24,20 +24,20 @@ Decision at build (2026-12-11): the command does NOT render. The PC render needs
 ```
 academy-paper-file --student <LMS name> --date <YYYY-MM-DD> --version <label> (--codes #A,#B,... | --set <#code>) [--dry-run] [--replace-name <name> --replace-id <id>]
 ```
-Per code, in order, stop at the first failure (no retry of an unchanged step):
-1. Resolve: decode code -> paperNo; read the paper (read-only) -> title, sub_title, item count. `--set <#code>`: probe paperNo-k..+k (k<=8) and keep the run of codes with the same sub_title and the DT/ZT title; not-found codes are skipped and listed.
-2. Render on the PC (print case default `student_paper`).
-3. Verify: `%PDF-`, Haru producer, and the page-1 text holds exactly this code; else `pdf_code_mismatch` and no upload.
-4. Upload with a canonical name built here: `<student> <code> <kind label> <sub_title> <n>문항 (<version>).pdf`; a title part has `/` replaced by `-` (DT/ZT -> DT-ZT), other forbidden characters still refuse with a hint naming the character.
-5. Read back (existing check) and print one JSON line per code plus a summary.
-`--dry-run` does 1 and prints the names and folder, renders and uploads nothing.
+Steps (all checks for every code before the first upload; stop at the first failure):
+1. Resolve: `--codes` (refused when empty or repeated) or `--set <code>` (neighbouring paperNo +-8 with the same title and sub_title; a missing code is listed in `notFound` only when a set paper follows it; a paper without title or sub_title refuses `set_unknown`), each read with `edu-ops paper` (read only).
+2. Name: the Drive file name `<student> <code> <title> <sub_title> <n>문항 (<version>).pdf` is built and checked (`/` in the title becomes `-`).
+3. PDF: the newest regular file `print-student-paper-<paperNo>-*.pdf` (`pdf_not_printed` names the print call).
+4. Page 1 (`pdftotext -f 1 -l 1`) shows exactly this code, standing alone, and no other code; else `pdf_code_mismatch`.
+5. Upload each through `uploadToDrive` (never overwrites, readback). Output: one JSON object `{status, files[], stoppedAt?, notFound?, replaced?}`.
+`--dry-run` does 1 to 4 and prints each fileName; nothing is uploaded.
 
 ## 3. Part B: safe replace/remove of a wrong upload
 `academy-gdrive-upload --remove --kind student_paper --student <n> --date <d> --file-name <exact name> --drive-file-id <id>`:
 - lists the folder; refuses unless exactly one file has that name AND that ID (`drive_target_mismatch`);
 - deletes with use_trash forced on (`--drive-use-trash=true`), never permanent;
 - reads back: the name is gone (`drive_remove_readback_present` else); answers `{status:'trashed',driveFileId,fileName}` with "restorable from Drive trash for 30 days".
-`academy-paper-file --replace <driveFileId>`: upload the new file first (readback), then trash the old one; the old is never removed before the new one is read back.
+`academy-paper-file ... --replace-name <exact old name> --replace-id <its driveFileId>` (one code): the new file is uploaded and read back first, then the old one is trashed by `removeFromDrive`. Names are compared in NFC (an NFC and an NFD spelling are two matches, refused) and rclone runs with `--no-unicode-normalization`.
 
 ## 4. Not included
 No LMS write; no permanent Drive delete; no other kind than student_paper for remove in this wave; no listing endpoint built on an unverified LMS route.
