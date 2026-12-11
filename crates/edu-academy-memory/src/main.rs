@@ -28,7 +28,7 @@ const DUE_KINDS: [&str; 5] = [
     "dailytest",
     "clinic",
 ];
-const USAGE: &str = "edu-academy-memory [--store <path>] (brief <slug> | show <type> <key> | roster | due <slug> <lesson_date> | inquiry log|approval-request|approve|decide|done|list | scan | import <directory> [--dry-run] | student | surface | bind | unbind | observed | note | remind open|close | counsel prepare|result|close | day-close <lesson_date> <slug>...); see README.md";
+const USAGE: &str = "edu-academy-memory [--store <path>] (brief <slug> | show <type> <key> | roster | due <slug> <lesson_date> | inquiry log|approval-request|approve|decide|done|list | scan | import <directory> [--dry-run] | grade | student | surface | bind | unbind | observed | note | remind open|close | counsel prepare|result|close | day-close <lesson_date> <slug>...); see README.md";
 const INQUIRY_LIST_MAX: usize = 4000;
 const INQUIRY_LINE_MAX: usize = 130;
 const INQUIRY_LOG_CONFLICT_RETRIES: usize = 20;
@@ -226,6 +226,10 @@ fn run() -> Result<i32, Refusal> {
             }
         }
         "scan" => scan(&engine, rest),
+        "grade" => grade(&engine, rest).map(|answer| {
+            println!("{answer}");
+            0
+        }),
         "day-close" => {
             day_close(&engine, rest).map_err(|mut refusal| {
                 // For day-close alone, exit 1 stands in the place of exit 2.
@@ -1112,6 +1116,384 @@ fn write_command(
         "counsel" => counsel(engine, args),
         _ => Err(Refusal::usage("", USAGE)),
     }
+}
+
+// ---------------------------------------------------------------- grades
+
+/// The `--provenance` word the teacher-side members of a grade accept.
+const GRADE_WORD: &str = "teacher_confirmed";
+
+/// What `grade` was given, checked before any engine call.
+struct GradeGiven<'a> {
+    server: Option<(i64, &'a str)>,
+    label: Option<&'a str>,
+    taken: Option<&'a str>,
+    written: bool,
+    /// The final score and its basis.
+    fin: Option<(i64, &'a str)>,
+    /// The teacher's word: the request key and the time it was said.
+    word: Option<(&'a str, &'a str)>,
+    withdraw: bool,
+}
+
+/// `grade`'s own argument walk: `--written` and `--withdraw` take no value,
+/// every other option takes one, as `Args` has it.
+fn grade_args(args: &[String]) -> Result<(Args, bool, bool), Refusal> {
+    let mut rest = Vec::new();
+    let (mut written, mut withdraw) = (false, false);
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--written" | "--withdraw" => {
+                let seen = if arg == "--written" {
+                    &mut written
+                } else {
+                    &mut withdraw
+                };
+                if std::mem::replace(seen, true) {
+                    return Err(Refusal::usage(arg, &format!("{arg} is given twice")));
+                }
+            }
+            other => {
+                rest.push(arg.clone());
+                if other.starts_with("--")
+                    && let Some(value) = iter.next()
+                {
+                    rest.push(value.clone());
+                }
+            }
+        }
+    }
+    let parsed = Args::parse(
+        &rest,
+        &[
+            "server-score",
+            "observed-at",
+            "label",
+            "taken",
+            "final-score",
+            "basis",
+            "provenance",
+            "request",
+            "said-at",
+        ],
+        &["slug", "ass_no", "testing_no"],
+    )?;
+    Ok((parsed, written, withdraw))
+}
+
+fn grade_score(a: &Args, name: &str) -> Result<Option<i64>, Refusal> {
+    a.opt(name)
+        .map(|n| {
+            n.parse::<i64>().map_err(|_| {
+                Refusal::usage(&format!("--{name}"), &format!("--{name} takes an integer"))
+            })
+        })
+        .transpose()
+}
+
+/// Both of a pair of options, or neither.
+fn grade_pair<'a>(
+    a: &'a Args,
+    first: &str,
+    second: &str,
+) -> Result<Option<(&'a str, &'a str)>, Refusal> {
+    match (a.opt(first), a.opt(second)) {
+        (Some(x), Some(y)) => Ok(Some((x, y))),
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(Refusal::usage(
+            &format!("--{second}"),
+            &format!("--{first} needs --{second}"),
+        )),
+        (None, Some(_)) => Err(Refusal::usage(
+            &format!("--{first}"),
+            &format!("--{second} needs --{first}"),
+        )),
+    }
+}
+
+/// The values `grade` was given, every form check done and no engine called.
+fn grade_given<'a>(a: &'a Args, written: bool, withdraw: bool) -> Result<GradeGiven<'a>, Refusal> {
+    let server = match (grade_score(a, "server-score")?, a.opt("observed-at")) {
+        (Some(score), Some(at)) => Some((score, at)),
+        (None, None) => None,
+        (Some(_), None) => {
+            return Err(Refusal::usage(
+                "--observed-at",
+                "--server-score needs --observed-at",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(Refusal::usage(
+                "--server-score",
+                "--observed-at needs --server-score",
+            ));
+        }
+    };
+    let fin = match (grade_score(a, "final-score")?, a.opt("basis")) {
+        (Some(score), Some(basis)) => Some((score, basis)),
+        (None, None) => None,
+        (Some(_), None) => {
+            return Err(Refusal::usage("--basis", "--final-score needs --basis"));
+        }
+        (None, Some(_)) => {
+            return Err(Refusal::usage(
+                "--final-score",
+                "--basis needs --final-score",
+            ));
+        }
+    };
+    let word = if withdraw {
+        None
+    } else {
+        grade_pair(a, "request", "said-at")?
+    };
+    if let Some((_, at)) = server {
+        check_utc(at, "--observed-at")?;
+    }
+    if let Some((_, at)) = word {
+        check_utc(at, "--said-at")?;
+    }
+    if let Some(taken) = a.opt("taken") {
+        check_date(taken, "--taken")?;
+    }
+    let given = GradeGiven {
+        server,
+        label: a.opt("label"),
+        taken: a.opt("taken"),
+        written,
+        fin,
+        word,
+        withdraw,
+    };
+    let teacher_side = written || fin.is_some() || withdraw;
+    if given.withdraw {
+        let others = server.is_some()
+            || written
+            || fin.is_some()
+            || given.label.is_some()
+            || given.taken.is_some()
+            || a.opt("said-at").is_some();
+        if others {
+            return Err(Refusal::usage(
+                "--withdraw",
+                "--withdraw stands alone with --provenance and --request",
+            ));
+        }
+    } else if server.is_none() && !written && fin.is_none() {
+        return Err(Refusal::usage(
+            "",
+            "grade needs one of --server-score, --written, --final-score and --withdraw",
+        ));
+    }
+    if teacher_side {
+        let provenance = a.required("provenance")?;
+        if provenance != GRADE_WORD {
+            return Err(Refusal::usage(
+                "--provenance",
+                &format!("a teacher's word is --provenance {GRADE_WORD}"),
+            ));
+        }
+        a.required("request")?;
+        if !withdraw {
+            a.required("said-at")?;
+        }
+    } else if a.opt("provenance").is_some() || word.is_some() {
+        return Err(Refusal::usage(
+            "--provenance",
+            "--provenance, --request and --said-at go with --written, --final-score or --withdraw",
+        ));
+    }
+    Ok(given)
+}
+
+/// The request id of a grade's batch: the slug, the keys, every value given
+/// and the head revision of what the read answered (a retraction's included;
+/// `new` when the grade never existed), so a grade written again after a
+/// withdrawal does not replay its first batch.
+fn grade_request_id(
+    slug: &str,
+    key: &str,
+    given: &GradeGiven,
+    request: Option<&str>,
+    base: &str,
+) -> String {
+    let digest = Sha256::digest(
+        json!({
+            "slug": slug,
+            "key": key,
+            "server": given.server,
+            "label": given.label,
+            "taken": given.taken,
+            "written": given.written,
+            "final": given.fin,
+            "word": given.word,
+            "withdraw": given.withdraw,
+            "request": request,
+            "base": base,
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{REQUEST_PREFIX}{}",
+        &hex[..REQUEST_MAX - REQUEST_PREFIX.len()]
+    )
+}
+
+fn grade_answer(key: &str, outcome: &str, applied: &[&str]) -> Value {
+    json!({"action": "grade", "key": key, "outcome": outcome, "applied": applied})
+}
+
+/// `grade <slug> <ass_no> <testing_no> ...` (R8, write half of R11): the
+/// grade's writes as one `action batch`, or `withdraw_grade` alone.
+fn grade(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
+    let (a, written, withdraw) = grade_args(args)?;
+    let (slug, ass_no, testing_no) = (
+        a.positional[0].as_str(),
+        a.positional[1].as_str(),
+        a.positional[2].as_str(),
+    );
+    check_slug(slug, "slug")?;
+    check_digits(ass_no, "ass_no")?;
+    check_digits(testing_no, "testing_no")?;
+    let given = grade_given(&a, written, withdraw)?;
+    let key = format!("{slug}|{ass_no}|{testing_no}");
+
+    // The function first: a store before version 5 refuses it
+    // (`unknown_function`) and nothing is written.
+    engine.function("sql_student_grades", &json!({"student": slug}))?;
+    if let Some(label) = given.label {
+        check_no_student_name(engine, slug, label, "--label")?;
+    }
+    let read = engine.get("assessment_grade", &key)?;
+    let base = read.as_ref().map_or("new", |g| g.head.as_str());
+    // A retracted grade counts as missing for what is opened and held.
+    let stored = read.as_ref().filter(|g| !g.retracted());
+
+    let request_id = grade_request_id(slug, &key, &given, a.opt("request"), base);
+    let grade_id = engine.id("assessment_grade", &key);
+    let mut batch: Vec<(&'static str, Map<String, Value>)> = Vec::new();
+
+    if given.withdraw {
+        if stored.is_none() {
+            return Ok(grade_answer(&key, "already_applied", &[]));
+        }
+        let mut p = Map::new();
+        p.insert("grade".to_owned(), grade_id);
+        p.insert("provenance".to_owned(), json!(GRADE_WORD));
+        if let Some(request) = a.opt("request") {
+            p.insert("request".to_owned(), json!(request));
+        }
+        batch.push(("withdraw_grade", p));
+        return grade_apply(engine, &key, &request_id, &batch);
+    }
+
+    let held = |name: &str, v: Value| stored.is_some_and(|g| value(&g.fields, name) == Some(&v));
+    let has_final = held_present(stored, "final_score");
+    let written_held = held("written_items", json!(true)) || has_final;
+    let server_held = given.server.is_none_or(|(score, at)| {
+        held("server_score", json!(score)) && held("server_observed_at", json!(at))
+    });
+    let final_held = match (given.fin, given.word) {
+        (Some((score, basis)), Some((request, at))) => {
+            held("final_score", json!(score))
+                && held("basis", json!(basis))
+                && held("final_request", json!(request))
+                && held("final_at", json!(at))
+        }
+        _ => true,
+    };
+    let held_all = stored.is_some()
+        && server_held
+        && (!given.written || written_held)
+        && final_held
+        && given.label.is_none_or(|l| held("test_label", json!(l)))
+        && given.taken.is_none_or(|t| held("taken_date", json!(t)));
+    if held_all {
+        return Ok(grade_answer(&key, "already_applied", &[]));
+    }
+
+    let describe = |p: &mut Map<String, Value>| {
+        if let Some(label) = given.label {
+            p.insert("test_label".to_owned(), json!(label));
+        }
+        if let Some(taken) = given.taken {
+            p.insert("taken_date".to_owned(), json!(taken));
+        }
+    };
+    let with_grade = || {
+        let mut p = Map::new();
+        p.insert("grade".to_owned(), grade_id.clone());
+        p
+    };
+    if stored.is_none() {
+        let mut p = with_grade();
+        p.insert("student".to_owned(), engine.id("student", slug));
+        p.insert("ass_no".to_owned(), json!(ass_no));
+        p.insert("testing_no".to_owned(), json!(testing_no));
+        describe(&mut p);
+        batch.push(("open_grade", p));
+    }
+    if let Some((score, at)) = given.server {
+        let mut p = with_grade();
+        p.insert("server_score".to_owned(), json!(score));
+        p.insert("server_observed_at".to_owned(), json!(at));
+        describe(&mut p);
+        batch.push(("record_server_score", p));
+    }
+    if let Some((request, at)) = given.word {
+        if given.written && !written_held {
+            let mut p = with_grade();
+            p.insert("provenance".to_owned(), json!(GRADE_WORD));
+            p.insert("written_request".to_owned(), json!(request));
+            p.insert("written_at".to_owned(), json!(at));
+            describe(&mut p);
+            batch.push(("mark_written_items", p));
+        }
+        if let Some((score, basis)) = given.fin {
+            let mut p = with_grade();
+            p.insert("final_score".to_owned(), json!(score));
+            p.insert("basis".to_owned(), json!(basis));
+            p.insert("provenance".to_owned(), json!(GRADE_WORD));
+            p.insert("final_request".to_owned(), json!(request));
+            p.insert("final_at".to_owned(), json!(at));
+            describe(&mut p);
+            batch.push(("record_final_score", p));
+        }
+    }
+    if batch.is_empty() {
+        return Err(Refusal::usage(
+            "--label",
+            "--label and --taken need --server-score or --final-score",
+        ));
+    }
+    grade_apply(engine, &key, &request_id, &batch)
+}
+
+/// Whether the stored grade has a value in `name`.
+fn held_present(stored: Option<&Got>, name: &str) -> bool {
+    stored.is_some_and(|g| value(&g.fields, name).is_some_and(|v| !v.is_null()))
+}
+
+/// The batch as one `action batch`, its items named by action.
+fn grade_apply(
+    engine: &Engine,
+    key: &str,
+    request_id: &str,
+    batch: &[(&'static str, Map<String, Value>)],
+) -> Result<Value, Refusal> {
+    let items: Vec<(&str, &Map<String, Value>, &str)> = batch
+        .iter()
+        .map(|(action, parameters)| (*action, parameters, *action))
+        .collect();
+    let outcome = engine.batch(request_id, &items)?;
+    if outcome == "already_applied" {
+        return Ok(grade_answer(key, &outcome, &[]));
+    }
+    let names: Vec<&str> = batch.iter().map(|(action, _)| *action).collect();
+    Ok(grade_answer(key, &outcome, &names))
 }
 
 fn student(engine: &Engine, args: &[String]) -> Result<Value, Refusal> {
