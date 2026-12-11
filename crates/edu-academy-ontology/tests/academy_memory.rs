@@ -73,7 +73,7 @@ impl Env {
         assert_eq!(code, 0, "{ans}");
         assert_eq!(
             ans["result"]["pin"],
-            json!({"domain":"academy_memory","version":4,"sha256":format!("{:x}", Sha256::digest(ACADEMY_MEMORY_SCHEMA.as_bytes()))}),
+            json!({"domain":"academy_memory","version":5,"sha256":format!("{:x}", Sha256::digest(ACADEMY_MEMORY_SCHEMA.as_bytes()))}),
             "{ans}"
         );
         env
@@ -200,7 +200,7 @@ fn file_declares_the_interface() {
     let s: Value = serde_json::from_str(ACADEMY_MEMORY_SCHEMA).unwrap();
     assert_eq!(s["format"], "ontology-schema/v1");
     assert_eq!(s["domain"], "academy_memory");
-    assert_eq!(s["version"], 4);
+    assert_eq!(s["version"], 5);
     assert_eq!(s["namespace"], namespace());
     assert_eq!(s["scope_keys"], json!([]));
     assert_eq!(s["sources"], json!({}));
@@ -217,6 +217,7 @@ fn file_declares_the_interface() {
         "reminder",
         "counseling",
         "inquiry",
+        "assessment_grade",
     ];
     types.sort();
     assert_eq!(names(&s["object_types"]), types);
@@ -238,6 +239,11 @@ fn file_declares_the_interface() {
         "record_approval",
         "decide_inquiry",
         "complete_inquiry",
+        "open_grade",
+        "record_server_score",
+        "mark_written_items",
+        "record_final_score",
+        "withdraw_grade",
     ];
     actions.sort();
     assert_eq!(names(&s["action_types"]), actions);
@@ -263,6 +269,7 @@ fn file_declares_the_interface() {
         "counseling_student",
         "inquiry_student",
         "reminder_inquiry",
+        "grade_student",
     ];
     links.sort();
     assert_eq!(names(&s["link_types"]), links);
@@ -270,6 +277,7 @@ fn file_declares_the_interface() {
         "sql_observation_coverage",
         "sql_roster_overview",
         "sql_student_brief",
+        "sql_student_grades",
     ];
     functions.sort();
     assert_eq!(names(&s["functions"]), functions);
@@ -295,7 +303,8 @@ fn file_declares_the_interface() {
             let bounded = def["max_bytes"].is_u64()
                 || def["type"].get("ref").is_some()
                 || def["type"].get("value_type").is_some()
-                || def["type"] == "boolean";
+                || def["type"] == "boolean"
+                || def["type"] == "integer";
             assert!(bounded, "{name}.{prop} has no bound");
         }
     }
@@ -328,6 +337,7 @@ fn file_declares_the_interface() {
                     "create_object",
                     "modify_object",
                     "create_or_modify_object",
+                    "delete_object",
                     "set"
                 ]
                 .contains(&k.as_str())),
@@ -771,6 +781,7 @@ fn sql_functions_return_prefiltered_summaries() {
 }
 
 const ACADEMY_MEMORY_V3_SCHEMA: &str = include_str!("fixtures/academy-memory-v3.schema.json");
+const ACADEMY_MEMORY_V4_SCHEMA: &str = include_str!("fixtures/academy-memory-v4.schema.json");
 
 #[test]
 fn an_inquiry_goes_through_its_states() {
@@ -1506,7 +1517,7 @@ fn a_restore_of_the_backup_returns_version_3() {
     let v3_file = root.join("academy-memory-v3.schema.json");
     fs::write(&v3_file, ACADEMY_MEMORY_V3_SCHEMA).unwrap();
     let v4_file = root.join("academy-memory-v4.schema.json");
-    fs::write(&v4_file, ACADEMY_MEMORY_SCHEMA).unwrap();
+    fs::write(&v4_file, ACADEMY_MEMORY_V4_SCHEMA).unwrap();
 
     // 1. Install version 3 and write objects.
     let (code, ans) = run(&["schema", "install", &v3_file.display().to_string()], b"");
@@ -1666,6 +1677,985 @@ fn a_restore_of_the_backup_returns_version_3() {
     let req =
         ont::search::SearchRequest::parse(json!({"object_type": "inquiry"}).to_string().as_bytes())
             .unwrap();
+    assert!(ont::search::search(&ctx, &req).is_err());
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+// ---- Teacher-final grades (version 5): specs/academy-memory/grade.md ----
+
+const TEACHER_WORD: &str = "teacher_confirmed";
+const REQ_WRITTEN: &str = "act-rq-00000000000000000000000000000001";
+const REQ_FINAL: &str = "act-rq-00000000000000000000000000000002";
+const REQ_FIX: &str = "act-rq-0123456789abcdef0123456789abcdef";
+
+fn grade_id(slug: &str, ass_no: &str, testing_no: &str) -> Value {
+    id("assessment_grade", &format!("{slug}|{ass_no}|{testing_no}"))
+}
+
+impl Env {
+    fn open_grade(&self, slug: &str, ass_no: &str, testing_no: &str) -> Value {
+        let grade = grade_id(slug, ass_no, testing_no);
+        self.applied(
+            "open_grade",
+            json!({"grade":grade,"student":student(slug),"ass_no":ass_no,"testing_no":testing_no}),
+        );
+        grade
+    }
+    fn server_score(&self, grade: &Value, score: i64, minute: u32) {
+        self.applied(
+            "record_server_score",
+            json!({"grade":grade,"server_score":score,"server_observed_at":utc(minute)}),
+        );
+    }
+    fn written(&self, grade: &Value, minute: u32) {
+        self.applied(
+            "mark_written_items",
+            json!({"grade":grade,"provenance":TEACHER_WORD,"written_request":REQ_WRITTEN,"written_at":utc(minute)}),
+        );
+    }
+    fn final_score(&self, grade: &Value, score: i64, request: &str, minute: u32) {
+        self.applied(
+            "record_final_score",
+            json!({"grade":grade,"final_score":score,"basis":"teacher_graded_written_answers","provenance":TEACHER_WORD,"final_request":request,"final_at":utc(minute)}),
+        );
+    }
+    /// The rows of `sql_student_grades` for a slug, read with the role `academy`.
+    fn grades(&self, slug: &str) -> Vec<Value> {
+        let body = json!({"domain":"academy_memory","parameters":{"student":slug}});
+        let req = ont::function::FnRequest::parse_stdin(
+            "sql_student_grades",
+            body.to_string().as_bytes(),
+        )
+        .unwrap();
+        let ans = ont::function::call_sql(&self.context(Some("academy")), &req, &self.store())
+            .unwrap_or_else(|e| panic!("sql_student_grades: {e:?}"));
+        let answer = match ans {
+            ont::Answer::Plain(v) => v["answer"].clone(),
+            ont::Answer::Enveloped { result, .. } => result["answer"].clone(),
+            ont::Answer::Failed { result, .. } => panic!("sql_student_grades failed: {result}"),
+        };
+        answer.as_array().unwrap().clone()
+    }
+    fn grade_exists(&self, key: &str) -> bool {
+        self.search_objects("assessment_grade")
+            .iter()
+            .any(|o| o["id"]["native_key"] == key)
+    }
+    /// The parameters of every applied action of a type, oldest first, from `ont log`.
+    fn logged(&self, action: &str) -> Vec<Value> {
+        let req = ont::log::LogRequest::parse(
+            json!({"action_type":action,"outcome":"applied","parameters":true,"limit":100})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let ans = ont::log::log(&self.context(Some("academy")), &req).unwrap();
+        let result = match ans {
+            ont::Answer::Enveloped { result, .. } | ont::Answer::Plain(result) => result,
+            ont::Answer::Failed { result, .. } => panic!("log {action} failed: {result}"),
+        };
+        let rows = result["rows"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no rows in {result}"));
+        assert_eq!(result["withheld"], 0, "{result}");
+        let mut out: Vec<Value> = rows.iter().map(|r| r["parameters"].clone()).collect();
+        out.reverse();
+        out
+    }
+}
+
+#[test]
+fn grade_schema_declares_version_5() {
+    let s: Value = serde_json::from_str(ACADEMY_MEMORY_SCHEMA).unwrap();
+    let v4: Value = serde_json::from_str(ACADEMY_MEMORY_V4_SCHEMA).unwrap();
+    assert_eq!(s["version"], 5);
+    assert_eq!(v4["version"], 4);
+
+    // R1: every version 4 member is kept as it was; version 5 only adds.
+    for section in [
+        "object_types",
+        "action_types",
+        "views",
+        "functions",
+        "link_types",
+    ] {
+        for (name, def) in v4[section].as_object().unwrap() {
+            assert_eq!(s[section][name], *def, "{section}.{name} changed");
+        }
+    }
+    for (name, def) in v4["value_types"].as_object().unwrap() {
+        assert_eq!(s["value_types"][name], *def, "value_types.{name} changed");
+    }
+    let added = |section: &str| -> Vec<String> {
+        let mut names: Vec<String> = s[section]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| v4[section].get(k.as_str()).is_none())
+            .cloned()
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(added("object_types"), ["assessment_grade"]);
+    assert_eq!(added("link_types"), ["grade_student"]);
+    assert_eq!(added("functions"), ["sql_student_grades"]);
+    assert_eq!(added("views"), Vec::<String>::new());
+    assert_eq!(
+        added("action_types"),
+        [
+            "mark_written_items",
+            "open_grade",
+            "record_final_score",
+            "record_server_score",
+            "withdraw_grade"
+        ]
+    );
+    assert_eq!(
+        added("value_types"),
+        ["grade_basis", "grade_request_key", "grade_utc"]
+    );
+    // The single academy grant keeps its lists and adds the new names.
+    let grants = s["grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 1);
+    let old = &v4["grants"][0];
+    let new = &grants[0];
+    for key in ["principal", "scope", "role"] {
+        assert_eq!(new[key], old[key], "grant {key}");
+    }
+    let with = |grant: &Value, list: &str, extra: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = grant[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap().to_string())
+            .collect();
+        v.extend(extra.iter().map(|x| x.to_string()));
+        v.sort();
+        v
+    };
+    for (list, extra) in [
+        ("read", vec!["assessment_grade"]),
+        ("derive", vec!["assessment_grade"]),
+        (
+            "actions",
+            vec![
+                "open_grade",
+                "record_server_score",
+                "mark_written_items",
+                "record_final_score",
+                "withdraw_grade",
+            ],
+        ),
+        ("functions", vec!["sql_student_grades"]),
+    ] {
+        assert_eq!(
+            with(new, list, &[]),
+            with(old, list, &extra),
+            "grant {list}"
+        );
+    }
+
+    // R2: the value types, the properties and their forms.
+    assert_eq!(
+        s["value_types"]["grade_basis"]["enum"],
+        json!([
+            "teacher_graded_written_answers",
+            "teacher_regraded",
+            "other"
+        ])
+    );
+    assert_eq!(
+        s["value_types"]["grade_utc"]["pattern"],
+        "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    );
+    assert_eq!(
+        s["value_types"]["grade_request_key"]["pattern"],
+        "^act-rq-[0-9a-f]{32}$"
+    );
+    let props = s["object_types"]["assessment_grade"]["properties"]
+        .as_object()
+        .unwrap();
+    let mut names: Vec<&str> = props.keys().map(String::as_str).collect();
+    names.sort();
+    let mut expected = vec![
+        "student",
+        "ass_no",
+        "testing_no",
+        "test_label",
+        "taken_date",
+        "server_score",
+        "server_observed_at",
+        "written_items",
+        "written_request",
+        "written_at",
+        "final_score",
+        "basis",
+        "final_request",
+        "final_at",
+    ];
+    expected.sort();
+    assert_eq!(names, expected);
+    for required in ["student", "ass_no", "testing_no"] {
+        assert_eq!(props[required]["required"], true, "{required}");
+    }
+    for (prop, ty) in [
+        ("server_score", json!("integer")),
+        ("final_score", json!("integer")),
+        ("written_items", json!("boolean")),
+        ("server_observed_at", json!({"value_type":"grade_utc"})),
+        ("written_at", json!({"value_type":"grade_utc"})),
+        ("final_at", json!({"value_type":"grade_utc"})),
+        ("written_request", json!({"value_type":"grade_request_key"})),
+        ("final_request", json!({"value_type":"grade_request_key"})),
+        ("basis", json!({"value_type":"grade_basis"})),
+        ("taken_date", json!({"value_type":"iso_date"})),
+        ("student", json!({"ref":"student"})),
+    ] {
+        assert_eq!(props[prop]["type"], ty, "{prop}");
+    }
+    assert_eq!(props["test_label"]["max_bytes"], 200);
+    assert_eq!(s["link_types"]["grade_student"]["from"], "assessment_grade");
+    assert_eq!(s["link_types"]["grade_student"]["to"], "student");
+    assert_eq!(
+        s["link_types"]["grade_student"]["names"],
+        json!({"forward":"grade_student","reverse":"assessment_grades"})
+    );
+    assert_eq!(s["functions"]["sql_student_grades"]["kind"], "sql");
+    // No view: the function is the one reader of the score of record.
+    for (name, view) in s["views"].as_object().unwrap() {
+        assert_ne!(view["object_type"], "assessment_grade", "view {name}");
+    }
+}
+
+#[test]
+fn only_open_grade_sets_identity() {
+    let env = Env::new();
+    env.register("stu-g1", "active");
+    let key = "stu-g1|1001|9000001";
+    let grade = grade_id("stu-g1", "1001", "9000001");
+    let open = json!({"grade":grade,"student":student("stu-g1"),"ass_no":"1001","testing_no":"9000001","test_label":"Invented test A","taken_date":"2040-02-10"});
+    env.applied("open_grade", open.clone());
+    assert_eq!(
+        env.fields("assessment_grade", key),
+        json!({"student":student("stu-g1"),"ass_no":"1001","testing_no":"9000001","test_label":"Invented test A","taken_date":"2040-02-10"})
+    );
+    // An existing key is refused whatever else changes; a missing student is refused.
+    env.refused("open_grade", open, "revision_conflict", &[]);
+    let mut other =
+        json!({"grade":grade,"student":student("stu-g1"),"ass_no":"1","testing_no":"2"});
+    env.refused("open_grade", other.clone(), "revision_conflict", &[]);
+    other["grade"] = grade_id("stu-ghost", "1001", "9000001");
+    other["student"] = student("stu-ghost");
+    env.refused(
+        "open_grade",
+        other,
+        "submission_criteria",
+        &["student_missing"],
+    );
+    assert!(!env.grade_exists("stu-ghost|1001|9000001"));
+
+    // The schema: open_grade alone creates a grade, and no rule on a grade sets its identity.
+    let s: Value = serde_json::from_str(ACADEMY_MEMORY_SCHEMA).unwrap();
+    for (name, action) in s["action_types"].as_object().unwrap() {
+        for rule in action["rules"].as_array().unwrap() {
+            let writes_grade = ["create_object", "modify_object", "create_or_modify_object"]
+                .iter()
+                .any(|k| rule[k] == "assessment_grade");
+            if !writes_grade {
+                continue;
+            }
+            if name == "open_grade" {
+                assert!(rule.get("create_object").is_some(), "{name}: {rule}");
+                continue;
+            }
+            assert!(rule.get("create_object").is_none(), "{name}: {rule}");
+            assert!(
+                rule.get("create_or_modify_object").is_none(),
+                "{name}: {rule}"
+            );
+            for identity in ["student", "ass_no", "testing_no"] {
+                assert!(
+                    rule["set"].get(identity).is_none(),
+                    "{name} sets {identity}"
+                );
+            }
+        }
+    }
+    // Every other action leaves the identity as opened, whatever it writes.
+    env.server_score(&grade, 91, 5);
+    env.written(&grade, 6);
+    env.final_score(&grade, 78, REQ_FINAL, 7);
+    let fields = env.fields("assessment_grade", key);
+    for (member, value) in [
+        ("student", student("stu-g1")),
+        ("ass_no", json!("1001")),
+        ("testing_no", json!("9000001")),
+    ] {
+        assert_eq!(fields[member], value, "{member}");
+    }
+}
+
+#[test]
+fn a_server_reread_keeps_the_teachers_final_score() {
+    let env = Env::new();
+    env.register("stu-g1", "active");
+    let key = "stu-g1|1001|9000001";
+    let grade = env.open_grade("stu-g1", "1001", "9000001");
+    env.applied(
+        "record_server_score",
+        json!({"grade":grade,"test_label":"Invented test A","taken_date":"2040-02-10","server_score":91,"server_observed_at":utc(5)}),
+    );
+    env.written(&grade, 6);
+    env.final_score(&grade, 74, REQ_FINAL, 7);
+    let teacher = |f: &Value| -> Value {
+        json!({
+            "written_items": f["written_items"], "written_request": f["written_request"],
+            "written_at": f["written_at"], "final_score": f["final_score"],
+            "basis": f["basis"], "final_request": f["final_request"], "final_at": f["final_at"],
+        })
+    };
+    let before = env.fields("assessment_grade", key);
+    assert_eq!(before["final_score"], 74);
+    assert_eq!(before["server_score"], 91);
+
+    // R4: a re-read changes the server members only; a description left out stays.
+    env.server_score(&grade, 88, 20);
+    let after = env.fields("assessment_grade", key);
+    assert_eq!(after["server_score"], 88);
+    assert_eq!(after["server_observed_at"], utc(20));
+    assert_eq!(teacher(&after), teacher(&before));
+    assert_eq!(after["test_label"], "Invented test A");
+    assert_eq!(after["taken_date"], "2040-02-10");
+    assert_eq!(after["student"], before["student"]);
+    // A description given is changed.
+    env.applied(
+        "record_server_score",
+        json!({"grade":grade,"test_label":"Invented test A (retake)","server_score":88,"server_observed_at":utc(21)}),
+    );
+    let after = env.fields("assessment_grade", key);
+    assert_eq!(after["test_label"], "Invented test A (retake)");
+    assert_eq!(after["taken_date"], "2040-02-10");
+    assert_eq!(teacher(&after), teacher(&before));
+    let rows = env.grades("stu-g1");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["grade_state"], "final");
+    assert_eq!(rows[0]["score_of_record"], "74");
+    assert_eq!(rows[0]["server_score"], "88");
+
+    // R4 refusals: a missing grade, a negative score; nothing is written.
+    let reread =
+        |g: Value, score: i64| json!({"grade":g,"server_score":score,"server_observed_at":utc(30)});
+    env.refused(
+        "record_server_score",
+        reread(grade_id("stu-g1", "1001", "9999999"), 80),
+        "submission_criteria",
+        &["grade_missing"],
+    );
+    env.refused(
+        "record_server_score",
+        reread(grade.clone(), -1),
+        "submission_criteria",
+        &["score_negative"],
+    );
+    env.applied("record_server_score", reread(grade.clone(), 0));
+    assert_eq!(env.fields("assessment_grade", key)["server_score"], 0);
+    assert_eq!(env.grades("stu-g1")[0]["score_of_record"], "74");
+
+    // R6: a later final score replaces its four members; the log keeps the earlier value.
+    env.applied(
+        "record_final_score",
+        json!({"grade":grade,"final_score":72,"basis":"teacher_regraded","provenance":TEACHER_WORD,"final_request":REQ_FIX,"final_at":utc(40)}),
+    );
+    let fixed = env.fields("assessment_grade", key);
+    assert_eq!(fixed["final_score"], 72);
+    assert_eq!(fixed["basis"], "teacher_regraded");
+    assert_eq!(fixed["final_request"], REQ_FIX);
+    assert_eq!(fixed["final_at"], utc(40));
+    assert_eq!(fixed["written_request"], REQ_WRITTEN);
+    assert_eq!(fixed["server_score"], 0);
+    assert_eq!(env.grades("stu-g1")[0]["score_of_record"], "72");
+    let finals: Vec<(i64, String)> = env
+        .logged("record_final_score")
+        .iter()
+        .map(|p| {
+            (
+                p["final_score"].as_i64().unwrap(),
+                p["final_request"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        finals,
+        vec![(74, REQ_FINAL.to_string()), (72, REQ_FIX.to_string())]
+    );
+}
+
+#[test]
+fn a_teacher_write_needs_its_word_and_form() {
+    let env = Env::new();
+    env.register("stu-g1", "active");
+    let key = "stu-g1|1001|9000001";
+    let grade = env.open_grade("stu-g1", "1001", "9000001");
+    env.server_score(&grade, 91, 5);
+    let snapshot = || env.fields("assessment_grade", key);
+    let untouched = snapshot();
+    let mark = |provenance: &str, request: &str, at: &str| json!({"grade":grade,"provenance":provenance,"written_request":request,"written_at":at});
+    let fin = |provenance: &str, score: i64, basis: &str, request: &str, at: &str| json!({"grade":grade,"final_score":score,"basis":basis,"provenance":provenance,"final_request":request,"final_at":at});
+
+    // grade_unconfirmed: any provenance but the teacher's own word, enum values included.
+    for provenance in ["server_observed", "unconfirmed", "local_state", "planned"] {
+        env.refused(
+            "mark_written_items",
+            mark(provenance, REQ_WRITTEN, &utc(6)),
+            "submission_criteria",
+            &["grade_unconfirmed"],
+        );
+        env.refused(
+            "record_final_score",
+            fin(provenance, 74, "other", REQ_FINAL, &utc(7)),
+            "submission_criteria",
+            &["grade_unconfirmed"],
+        );
+    }
+    // A value outside the enum, a request key or a time of the wrong form: invalid_parameter.
+    env.refused(
+        "mark_written_items",
+        mark("teacher", REQ_WRITTEN, &utc(6)),
+        "invalid_parameter",
+        &[],
+    );
+    for bad in [
+        "act-rq-0123",
+        "act-rq-0123456789ABCDEF0123456789ABCDEF",
+        "req-0123456789abcdef0123456789abcdef",
+        "act-rq-0123456789abcdef0123456789abcdef0",
+        "",
+    ] {
+        env.refused(
+            "mark_written_items",
+            mark(TEACHER_WORD, bad, &utc(6)),
+            "invalid_parameter",
+            &[],
+        );
+        env.refused(
+            "record_final_score",
+            fin(TEACHER_WORD, 74, "other", bad, &utc(7)),
+            "invalid_parameter",
+            &[],
+        );
+    }
+    for bad in [
+        "2040-01-01 00:06:00",
+        "2040-01-01T00:06:00",
+        "2040-01-01T00:06:00+09:00",
+        "",
+    ] {
+        env.refused(
+            "mark_written_items",
+            mark(TEACHER_WORD, REQ_WRITTEN, bad),
+            "invalid_parameter",
+            &[],
+        );
+        env.refused(
+            "record_final_score",
+            fin(TEACHER_WORD, 74, "other", REQ_FINAL, bad),
+            "invalid_parameter",
+            &[],
+        );
+    }
+    env.refused(
+        "record_final_score",
+        fin(TEACHER_WORD, 74, "guess", REQ_FINAL, &utc(7)),
+        "invalid_parameter",
+        &[],
+    );
+    // A negative final score; zero is a score.
+    env.refused(
+        "record_final_score",
+        fin(TEACHER_WORD, -1, "other", REQ_FINAL, &utc(7)),
+        "submission_criteria",
+        &["score_negative"],
+    );
+    assert_eq!(snapshot(), untouched, "a refusal wrote");
+
+    // A missing grade: record_final_score names it; mark_written_items reads the
+    // grade in its grade_already_final criterion, so the engine answers
+    // rule_reference_unavailable.
+    let ghost = grade_id("stu-g1", "1001", "9999999");
+    env.refused(
+        "record_final_score",
+        json!({"grade":ghost,"final_score":74,"basis":"other","provenance":TEACHER_WORD,"final_request":REQ_FINAL,"final_at":utc(7)}),
+        "submission_criteria",
+        &["grade_missing"],
+    );
+    env.refused(
+        "mark_written_items",
+        json!({"grade":ghost,"provenance":TEACHER_WORD,"written_request":REQ_WRITTEN,"written_at":utc(6)}),
+        "rule_reference_unavailable",
+        &[],
+    );
+    assert!(!env.grade_exists("stu-g1|1001|9999999"));
+
+    // Each writes only its own members.
+    env.applied("mark_written_items", {
+        let mut p = mark(TEACHER_WORD, REQ_WRITTEN, &utc(6));
+        p["test_label"] = json!("Invented test A");
+        p
+    });
+    let marked = snapshot();
+    assert_eq!(marked["written_items"], true);
+    assert_eq!(marked["written_request"], REQ_WRITTEN);
+    assert_eq!(marked["written_at"], utc(6));
+    assert_eq!(marked["test_label"], "Invented test A");
+    assert_eq!(marked["server_score"], 91);
+    for absent in ["final_score", "basis", "final_request", "final_at"] {
+        assert!(
+            marked.get(absent).is_none_or(Value::is_null),
+            "{absent}: {marked}"
+        );
+    }
+    assert_eq!(env.grades("stu-g1")[0]["grade_state"], "written_pending");
+
+    env.applied(
+        "record_final_score",
+        fin(
+            TEACHER_WORD,
+            0,
+            "teacher_graded_written_answers",
+            REQ_FINAL,
+            &utc(7),
+        ),
+    );
+    let finished = snapshot();
+    assert_eq!(finished["final_score"], 0);
+    assert_eq!(finished["basis"], "teacher_graded_written_answers");
+    assert_eq!(finished["final_request"], REQ_FINAL);
+    assert_eq!(finished["final_at"], utc(7));
+    for kept in [
+        "written_items",
+        "written_request",
+        "written_at",
+        "server_score",
+        "server_observed_at",
+        "test_label",
+    ] {
+        assert_eq!(finished[kept], marked[kept], "{kept}");
+    }
+    let rows = env.grades("stu-g1");
+    assert_eq!(rows[0]["grade_state"], "final");
+    assert_eq!(rows[0]["score_of_record"], "0");
+
+    // grade_already_final: a mark after a final score is refused.
+    env.refused(
+        "mark_written_items",
+        mark(TEACHER_WORD, REQ_FIX, &utc(8)),
+        "submission_criteria",
+        &["grade_already_final"],
+    );
+    assert_eq!(snapshot(), finished);
+}
+
+#[test]
+fn withdraw_grade_needs_the_teachers_word() {
+    let env = Env::new();
+    env.register("stu-g1", "active");
+    let key = "stu-g1|1001|9000001";
+    let grade = env.open_grade("stu-g1", "1001", "9000001");
+    env.server_score(&grade, 91, 5);
+    env.written(&grade, 6);
+    env.final_score(&grade, 74, REQ_FINAL, 7);
+    let withdraw = |provenance: &str, request: &str| json!({"grade":grade,"provenance":provenance,"request":request});
+    for provenance in ["server_observed", "unconfirmed", "local_state", "planned"] {
+        env.refused(
+            "withdraw_grade",
+            withdraw(provenance, REQ_FIX),
+            "submission_criteria",
+            &["grade_unconfirmed"],
+        );
+    }
+    env.refused(
+        "withdraw_grade",
+        withdraw("teacher", REQ_FIX),
+        "invalid_parameter",
+        &[],
+    );
+    env.refused(
+        "withdraw_grade",
+        withdraw(TEACHER_WORD, "act-rq-XYZ"),
+        "invalid_parameter",
+        &[],
+    );
+    env.refused(
+        "withdraw_grade",
+        json!({"grade":grade,"provenance":TEACHER_WORD}),
+        "invalid_parameter",
+        &[],
+    );
+    assert!(env.grade_exists(key), "a refusal deleted the grade");
+    assert_eq!(env.grades("stu-g1")[0]["score_of_record"], "74");
+
+    // A missing grade.
+    env.refused(
+        "withdraw_grade",
+        json!({"grade":grade_id("stu-g1","1001","9999999"),"provenance":TEACHER_WORD,"request":REQ_FIX}),
+        "submission_criteria",
+        &["grade_missing"],
+    );
+
+    // On the teacher's word the grade goes; the log keeps what it held.
+    env.applied("withdraw_grade", withdraw(TEACHER_WORD, REQ_FIX));
+    assert!(!env.grade_exists(key));
+    assert_eq!(env.grades("stu-g1"), Vec::<Value>::new());
+    let finals = env.logged("record_final_score");
+    assert_eq!(finals.len(), 1);
+    assert_eq!(finals[0]["final_score"], 74);
+    assert_eq!(finals[0]["final_request"], REQ_FINAL);
+    let withdrawn = env.logged("withdraw_grade");
+    assert_eq!(withdrawn.len(), 1);
+    assert_eq!(withdrawn[0]["request"], REQ_FIX);
+    env.refused(
+        "withdraw_grade",
+        withdraw(TEACHER_WORD, REQ_FIX),
+        "submission_criteria",
+        &["grade_missing"],
+    );
+
+    // The key is free again: a later server read writes the server side anew,
+    // with no teacher member of the grade withdrawn.
+    let again = env.open_grade("stu-g1", "1001", "9000001");
+    env.server_score(&again, 91, 9);
+    let fields = env.fields("assessment_grade", key);
+    assert_eq!(fields["server_score"], 91);
+    for absent in ["written_items", "final_score", "final_request"] {
+        assert!(
+            fields.get(absent).is_none_or(Value::is_null),
+            "{absent}: {fields}"
+        );
+    }
+    assert_eq!(env.grades("stu-g1")[0]["grade_state"], "server_only");
+}
+
+#[test]
+fn grades_report_the_score_of_record_pending_first() {
+    let env = Env::new();
+    env.register("stu-g1", "active");
+    env.register("stu-g2", "active");
+    let rows = env.grades("stu-g1");
+    assert_eq!(rows, Vec::<Value>::new());
+
+    // A: final 78 over server 91, taken 2040-02-10.
+    let a = env.open_grade("stu-g1", "1001", "9000001");
+    env.applied(
+        "record_server_score",
+        json!({"grade":a,"test_label":"Invented test A","taken_date":"2040-02-10","server_score":91,"server_observed_at":utc(5)}),
+    );
+    env.written(&a, 6);
+    env.final_score(&a, 78, REQ_FINAL, 7);
+    // B: written, not graded yet, the oldest date.
+    let b = env.open_grade("stu-g1", "1001", "9000002");
+    env.applied(
+        "record_server_score",
+        json!({"grade":b,"test_label":"Invented test B","taken_date":"2040-01-05","server_score":70,"server_observed_at":utc(8)}),
+    );
+    env.written(&b, 9);
+    // C: the server's score alone, the newest date of the settled grades.
+    let c = env.open_grade("stu-g1", "1002", "9000003");
+    env.applied(
+        "record_server_score",
+        json!({"grade":c,"test_label":"Invented test C","taken_date":"2040-03-01","server_score":88,"server_observed_at":utc(10)}),
+    );
+    // D: no taken date; final, so its date is that of final_at.
+    let d = env.open_grade("stu-g1", "1002", "9000004");
+    env.written(&d, 11);
+    env.applied(
+        "record_final_score",
+        json!({"grade":d,"final_score":55,"basis":"teacher_regraded","provenance":TEACHER_WORD,"final_request":REQ_FIX,"final_at":"2040-02-20T09:00:00Z"}),
+    );
+    // E: no taken date; the server's reading gives the date.
+    let e = env.open_grade("stu-g1", "1003", "9000005");
+    env.applied(
+        "record_server_score",
+        json!({"grade":e,"server_score":0,"server_observed_at":"2040-01-20T09:00:00Z"}),
+    );
+    // F: written, newest of the pending.
+    let f = env.open_grade("stu-g1", "1003", "9000006");
+    env.applied(
+        "record_server_score",
+        json!({"grade":f,"test_label":"Invented test F","taken_date":"2040-04-01","server_score":95,"server_observed_at":utc(12)}),
+    );
+    env.written(&f, 13);
+    // G: opened only: no score, no date.
+    env.open_grade("stu-g1", "1004", "9000007");
+    // Another student's grade is not in the rows.
+    let other = env.open_grade("stu-g2", "1001", "9000008");
+    env.server_score(&other, 50, 14);
+
+    let rows = env.grades("stu-g1");
+    let order: Vec<(&str, &str, &str)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["testing_no"].as_str().unwrap(),
+                r["grade_state"].as_str().unwrap(),
+                r["score_of_record"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            ("9000006", "written_pending", ""),
+            ("9000002", "written_pending", ""),
+            ("9000003", "server_only", "88"),
+            ("9000004", "final", "55"),
+            ("9000001", "final", "78"),
+            ("9000005", "server_only", "0"),
+            ("9000007", "server_only", ""),
+        ],
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows[4],
+        json!({
+            "ass_no":"1001","testing_no":"9000001","test_label":"Invented test A","taken_date":"2040-02-10",
+            "grade_state":"final","score_of_record":"78","final_score":"78","server_score":"91",
+            "basis":"teacher_graded_written_answers","final_request":REQ_FINAL,"final_at":utc(7),
+            "written_request":REQ_WRITTEN,"server_observed_at":utc(5),"written_at":utc(6)
+        })
+    );
+    // A written test keeps the server's score as reference, never as the record.
+    assert_eq!(rows[1]["server_score"], "70");
+    assert_eq!(rows[1]["final_score"], "");
+    assert_eq!(rows[1]["final_at"], "");
+    assert_eq!(rows[1]["written_at"], utc(9));
+    // Scores are text; none is the empty text.
+    assert_eq!(rows[6]["server_score"], "");
+    assert_eq!(rows[6]["test_label"], "");
+    assert_eq!(rows[6]["taken_date"], "");
+
+    // A final score ends the wait: B moves to its date.
+    env.final_score(&b, 66, REQ_FINAL, 15);
+    let rows = env.grades("stu-g1");
+    assert_eq!(rows[0]["testing_no"], "9000006");
+    assert_eq!(rows[1]["testing_no"], "9000003");
+    assert_eq!(rows[1]["grade_state"], "server_only");
+    let b_row = rows.iter().find(|r| r["testing_no"] == "9000002").unwrap();
+    assert_eq!(b_row["grade_state"], "final");
+    assert_eq!(b_row["score_of_record"], "66");
+
+    // At most 200 rows, the pending grade among them however many settled ones follow.
+    for n in 0..200 {
+        env.open_grade("stu-g1", "2000", &format!("{}", 7_000_000 + n));
+    }
+    let rows = env.grades("stu-g1");
+    assert_eq!(rows.len(), 200);
+    assert_eq!(rows[0]["testing_no"], "9000006");
+    assert_eq!(rows[0]["grade_state"], "written_pending");
+}
+
+#[test]
+fn a_restore_of_the_backup_returns_version_4() {
+    let parent =
+        PathBuf::from(std::env::var("S10_TEST_ROOT").expect("explicit synthetic root required"));
+    let root = parent.join(format!(
+        "academy-memory-rollback-v5-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    let store = root.join("store");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&store)
+        .unwrap();
+    let owner = fs::metadata(&store).unwrap().uid();
+    let mut principals = serde_json::Map::new();
+    for uid in [0, owner] {
+        principals.insert(format!("uid:{uid}"), json!(["academy", "lead"]));
+    }
+    let roles = store.join("roles.json");
+    fs::write(&roles, json!({"principals": principals}).to_string()).unwrap();
+    fs::set_permissions(&roles, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let run = |args: &[&str], stdin: &[u8]| -> (i32, Value) {
+        let mut all: Vec<String> = vec![
+            "--store".into(),
+            store.display().to_string(),
+            "--now".into(),
+            NOW.to_string(),
+        ];
+        all.extend(args.iter().map(|s| (*s).to_string()));
+        let out = ont::run(&all, stdin, 0, 0);
+        assert_eq!(out.stderr, "");
+        (out.code, serde_json::from_str(out.stdout.trim()).unwrap())
+    };
+    let v4_file = root.join("academy-memory-v4.schema.json");
+    fs::write(&v4_file, ACADEMY_MEMORY_V4_SCHEMA).unwrap();
+    let v5_file = root.join("academy-memory-v5.schema.json");
+    fs::write(&v5_file, ACADEMY_MEMORY_SCHEMA).unwrap();
+
+    // 1. Install version 4 and write objects.
+    let (code, ans) = run(&["schema", "install", &v4_file.display().to_string()], b"");
+    assert_eq!(code, 0, "{ans}");
+    assert_eq!(ans["result"]["pin"]["version"], 4, "{ans}");
+    let rid = Cell::new(0u64);
+    let apply = |action: &str, parameters: Value| {
+        let n = rid.get() + 1;
+        rid.set(n);
+        let body = json!({
+            "action_type": action,
+            "parameters": parameters,
+            "request_id": format!("rb5-{n}"),
+            "role": "academy",
+        });
+        let (c, a) = run(
+            &["action", "apply", "--client", "edu-academy"],
+            body.to_string().as_bytes(),
+        );
+        assert_eq!(c, 0, "{action}: {a}");
+        assert_eq!(a["result"]["outcome"], "applied", "{action}: {a}");
+    };
+    apply(
+        "register_student",
+        json!({"student":student("rb-stu"),"slug":"rb-stu","name":"Rollback Student","status":"active","updated_at":utc(1)}),
+    );
+    apply(
+        "log_inquiry",
+        json!({
+            "inquiry": id("inquiry", "rb-stu|2040-01-06|1"),
+            "student": student("rb-stu"),
+            "received_on": "2040-01-06",
+            "channel": "call",
+            "asker_role": "parent",
+            "topic": "schedule",
+            "summary": "Kept across the backup.",
+        }),
+    );
+    let heads_snapshot = || -> Vec<(String, String, String)> {
+        let mut ctx = ont::Context::new(store.clone(), NOW);
+        ctx.role = Some("academy".into());
+        let mut out = Vec::new();
+        for ty in ["student", "inquiry"] {
+            let req = ont::search::SearchRequest::parse(
+                json!({"object_type": ty}).to_string().as_bytes(),
+            )
+            .unwrap();
+            let ans = ont::search::search(&ctx, &req).unwrap();
+            let result = match ans {
+                ont::Answer::Enveloped { result, .. } | ont::Answer::Plain(result) => result,
+                ont::Answer::Failed { result, .. } => panic!("search {ty} failed: {result}"),
+            };
+            for obj in result["objects"].as_array().unwrap() {
+                out.push((
+                    ty.to_string(),
+                    obj["id"]["native_key"].as_str().unwrap().to_string(),
+                    obj["head"]["revision"].as_str().unwrap().to_string(),
+                ));
+            }
+        }
+        out.sort();
+        out
+    };
+    let before_heads = heads_snapshot();
+    assert_eq!(before_heads.len(), 2, "{before_heads:?}");
+
+    // 2. Plan v5 against v4: additive, non-breaking, nothing uncovered, 0 heads affected.
+    let (code, plan) = run(&["schema", "plan", &v5_file.display().to_string()], b"");
+    assert_eq!(code, 0, "{plan}");
+    assert_eq!(plan["breaking"], false, "{plan}");
+    let changes = plan["changes"].as_array().unwrap();
+    assert!(!changes.is_empty(), "{plan}");
+    for change in changes {
+        let kind = change["kind"].as_str().unwrap();
+        assert!(
+            kind == "added" || kind == "changed",
+            "unexpected plan change kind {kind}: {change}"
+        );
+        if let Some(heads) = change.get("heads").and_then(|v| v.as_u64()) {
+            assert_eq!(heads, 0, "expected 0 heads for {change}");
+        }
+    }
+    assert_eq!(plan["uncovered"], json!([]), "{plan}");
+
+    // 3. Take the timestamped backup via `ont backup`.
+    let (code, bkp) = run(&["backup"], b"");
+    assert_eq!(code, 0, "{bkp}");
+    let backup_path = bkp["result"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|f| {
+            let p = f["path"].as_str()?;
+            if p.contains("academy_memory-") && !p.ends_with("academy_memory-install.sqlite") {
+                Some(PathBuf::from(p))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("no timestamped academy_memory backup in {bkp}"));
+    assert!(
+        backup_path.is_file(),
+        "missing backup {}",
+        backup_path.display()
+    );
+
+    // 4. Install version 5 and write a grade.
+    let (code, inst5) = run(&["schema", "install", &v5_file.display().to_string()], b"");
+    assert_eq!(code, 0, "{inst5}");
+    assert_eq!(inst5["result"]["pin"]["version"], 5, "{inst5}");
+    let grade = grade_id("rb-stu", "1001", "9000001");
+    apply(
+        "open_grade",
+        json!({"grade":grade,"student":student("rb-stu"),"ass_no":"1001","testing_no":"9000001"}),
+    );
+    apply(
+        "record_server_score",
+        json!({"grade":grade,"server_score":91,"server_observed_at":utc(2)}),
+    );
+    let describe_version = || -> u64 {
+        let mut ctx = ont::Context::new(store.clone(), NOW);
+        ctx.role = Some("academy".into());
+        let req = ont::describe::DescribeRequest::parse(b"{}").unwrap();
+        let ans = ont::describe::describe(&ctx, &req).unwrap();
+        let result = match ans {
+            ont::Answer::Enveloped { result, .. } | ont::Answer::Plain(result) => result,
+            ont::Answer::Failed { result, .. } => panic!("describe failed: {result}"),
+        };
+        result["domains"]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing domains in {result}"))
+            .iter()
+            .find(|d| d["domain"] == "academy_memory")
+            .unwrap_or_else(|| panic!("missing academy_memory in {result}"))["version"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(describe_version(), 5);
+
+    // 5. Restore: put the backup back and remove -wal and -shm.
+    let domain_db = store.join("academy_memory.sqlite");
+    assert!(domain_db.is_file(), "missing {}", domain_db.display());
+    fs::copy(&backup_path, &domain_db).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = store.join(format!("academy_memory.sqlite{suffix}"));
+        if sidecar.exists() {
+            fs::remove_file(&sidecar).unwrap();
+        }
+    }
+
+    // 6. Reopen: version 4, every head and revision as at the backup, no grade type.
+    assert_eq!(describe_version(), 4);
+    assert_eq!(heads_snapshot(), before_heads);
+    let mut ctx = ont::Context::new(store.clone(), NOW);
+    ctx.role = Some("academy".into());
+    let req = ont::search::SearchRequest::parse(
+        json!({"object_type": "assessment_grade"})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
     assert!(ont::search::search(&ctx, &req).is_err());
 
     fs::remove_dir_all(&root).unwrap();
