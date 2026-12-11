@@ -18,10 +18,11 @@ Entry: requirements_first for part A (agent rules), design_first for part B (fil
 - `edu-ops paper` and `academy_paper_get`: accept a bare code (`8E9SB`) by prefixing `#`.
 
 ## 2. Part B: one filing command (`academy-paper-file`)
-Reuse, not rebuild: render = the existing paper print port (same as `academy_paper_print_pdf_get` source `paper`); upload = `uploadToDrive` imported from `academy-gdrive-upload.ts`.
+Reuse, not rebuild: upload = `uploadToDrive` imported from `academy-gdrive-upload.ts`; paper facts = the installed `edu-ops paper` (read only, cached).
+Decision at build (2026-12-11): the command does NOT render. The PC render needs the LMS print principal and `paperPrintItem` of the MCP server's native backend (`academy-mcp/src/paper-print-pdf.ts:146-158`), which a host script cannot reach without a second LMS session (shared account lock). So rendering stays one `academy_paper_print_pdf_get` call per code, and the command picks the newest `print-student-paper-<paperNo>-*.pdf`, refusing `pdf_not_printed` with that call. A one-call render of a set is left for a later change of the MCP tool.
 
 ```
-academy-paper-file --student <LMS name> --date <YYYY-MM-DD> --version <label> (--codes #A,#B,... | --set <#code>) [--print-case student_paper] [--dry-run]
+academy-paper-file --student <LMS name> --date <YYYY-MM-DD> --version <label> (--codes #A,#B,... | --set <#code>) [--dry-run] [--replace-name <name> --replace-id <id>]
 ```
 Per code, in order, stop at the first failure (no retry of an unchanged step):
 1. Resolve: decode code -> paperNo; read the paper (read-only) -> title, sub_title, item count. `--set <#code>`: probe paperNo-k..+k (k<=8) and keep the run of codes with the same sub_title and the DT/ZT title; not-found codes are skipped and listed.

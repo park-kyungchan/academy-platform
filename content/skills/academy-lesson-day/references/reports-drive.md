@@ -44,3 +44,4 @@ Only when the teacher asks for a PDF to be filed. All three kinds use the same r
 - `[gdrive-academy]` is rooted at the Academy folder `01-학원` (its `root_folder_id`), so every path above is relative to that folder: `gdrive-folders.json` sets `student_paper_root` to `04-학생별`, and `book_report` / `cism` are the folder IDs of `01-리포트/01-교재 학습` and `02-주간 학습 현황` inside it. The remote's scope is `drive.file`: it sees only the folders and files its own client made.
 - `<YYYY-MM-DD>` is the lesson date of the day. The command creates the student folder and date folder if absent.
 - A paper of one student never goes to another student's folder; `--student` must be the exact name the LMS shows for that student.
+- Printed LMS papers by code (one or a unit's server DT/ZT set): `academy-paper-file`, and a wrong upload goes to the trash with `--replace-*` or `academy-gdrive-upload --remove`, never `rclone deletefile` by hand: [paper-kinds.md](paper-kinds.md) rules 5-6.
