@@ -3040,7 +3040,7 @@ fn grade_retry_is_already_applied() {
     let stage = grade_stage();
     let args = [
         "--server-score",
-        "83",
+        "62",
         "--observed-at",
         READ_AT,
         "--written",
@@ -3073,7 +3073,7 @@ fn grade_retry_is_already_applied() {
         &stage,
         &[
             "--server-score",
-            "83",
+            "62",
             "--observed-at",
             "2040-01-05T08:00:00Z",
         ],
@@ -3191,7 +3191,7 @@ fn grade_correction_repeating_written_keeps_the_new_final() {
         &stage,
         &[
             "--server-score",
-            "83",
+            "62",
             "--observed-at",
             READ_AT,
             "--written",
@@ -3227,7 +3227,7 @@ fn grade_correction_repeating_written_keeps_the_new_final() {
     assert_eq!(stored["final_score"], 78);
     assert_eq!(stored["final_request"], REQ_B);
     assert_eq!(stored["written_request"], REQ_A);
-    assert_eq!(stored["server_score"], 83);
+    assert_eq!(stored["server_score"], 62);
     // --written alone on a marked grade, under a new request, is held.
     let before = stage.applied_actions().len();
     let out = grade_run(
