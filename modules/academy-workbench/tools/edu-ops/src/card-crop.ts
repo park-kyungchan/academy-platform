@@ -134,6 +134,16 @@ export function textBands(img: RgbImage): TextBand[] {
   return bands;
 }
 
+/** True when any of the first `rows` rows holds a pixel tinted blue, however faint (b exceeds r and g by >20). */
+export function hasBluishPixel(img: RgbImage, rows: number): boolean {
+  const end = Math.min(rows, img.height) * img.width * 3;
+  for (let o = 0; o < end; o += 3) {
+    const r = img.data[o]!, g = img.data[o + 1]!, b = img.data[o + 2]!;
+    if (b - r > 20 && b - g > 20) return true;
+  }
+  return false;
+}
+
 /** Row where the answer area starts: the top of the first of two consecutive blue text lines ("정답 : …", "해설 :"). */
 export function answerCutRow(img: RgbImage): number {
   const bands = textBands(img);
@@ -141,10 +151,12 @@ export function answerCutRow(img: RgbImage): number {
   const i = bands.findIndex((b, k) => isBlueLine(b) && isBlueLine(bands[k + 1]));
   // The answer area needs a stem above it; no such pair, or nothing above, is not a card of the known shape.
   if (i < 1) throw new CardLayoutError('card_layout_unqualified');
-  // Fail closed: above the cut no line may hold bluish ink at all (a 정답 line the strict test missed
-  // would show here). A card may end at "해설 :" (measured), so nothing is required below the pair.
-  if (bands.slice(0, i).some((b) => b.blue >= 3)) throw new CardLayoutError('card_layout_unqualified');
-  return bands[i]!.top;
+  // Fail closed: the rows the model will see hold no bluish pixel at all, even a faint one (measured: 0 on
+  // every real card). A 정답 line the strict line test missed would show here, so the card is refused.
+  // A card may end at "해설 :" (measured), so nothing is required below the pair.
+  const cut = bands[i]!.top;
+  if (hasBluishPixel(img, Math.max(1, cut - 2))) throw new CardLayoutError('card_layout_unqualified');
+  return cut;
 }
 
 /** The card cut above its answer area, as a PNG. */

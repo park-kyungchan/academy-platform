@@ -14,7 +14,7 @@ const EXPLAIN = 'INVENTED-EXPLANATION-5520';
 const uid = process.getuid?.() ?? 0;
 
 /** A synthetic card: black stem and choice lines, then two blue lines (정답, 해설) and a blue explanation. */
-function syntheticCard(blue = true, faintFirstAnswerLine = false): Uint8Array {
+function syntheticCard(blue = true, faintFirstAnswerLine: boolean | number = false): Uint8Array {
   const width = 64, height = 120;
   const data = new Uint8Array(width * height * 3).fill(255);
   const paint = (top: number, bottom: number, rgb: [number, number, number]) => {
@@ -24,7 +24,8 @@ function syntheticCard(blue = true, faintFirstAnswerLine = false): Uint8Array {
   paint(25, 35, [0, 0, 0]);
   const answerColor: [number, number, number] = blue ? [40, 60, 220] : [0, 0, 0];
   paint(60, 70, faintFirstAnswerLine ? [0, 0, 0] : answerColor);
-  if (faintFirstAnswerLine) for (let x = 40; x < 44; x++) data.set([40, 60, 220], (65 * width + x) * 3);
+  const faintPixels = faintFirstAnswerLine === true ? 4 : Number(faintFirstAnswerLine);
+  for (let x = 40; x < 40 + faintPixels; x++) data.set(faintFirstAnswerLine === 1 ? [200, 200, 240] : [40, 60, 220], (65 * width + x) * 3);
   paint(80, 90, answerColor);
   paint(100, 110, answerColor);
   return encodePngRows({ width, height, data }, height);
@@ -337,5 +338,42 @@ describe('edu_ops_item_bank_text', () => {
     expect(late.exitCode).toBe(3);
     const after = await runCli(['item-bank', 'text', '9100014', '--cache-only'], { storeDir, env: {} });
     expect(JSON.parse(after.stdout).data.missingKeys).toEqual(['9100014']);
+  });
+  test('round 4: any bluish pixel above the cut refuses, root reads flags as the worker, table lists every key whole', async () => {
+    // A first answer line with 2 blue pixels, or 1 pale one, is refused rather than sent to the model.
+    expect(() => answerCutRow(decodePng(syntheticCard(true, 2)))).toThrow('card_layout_unqualified');
+    expect(() => answerCutRow(decodePng(syntheticCard(true, 1)))).toThrow('card_layout_unqualified');
+    expect(answerCutRow(decodePng(syntheticCard(true)))).toBe(60);
+
+    const { delegateToIsolatedWorker: delegate } = await import('../src/delegate.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'edu-ops-entry-'));
+    const entry = join(dir, 'edu-ops.mjs');
+    writeFileSync(entry, '// synthetic worker\n');
+    chmodSync(entry, 0o644);
+    let launched = 0;
+    const opts = {
+      entryPath: entry, entryOwnerUid: uid, trustedRoot: dirname(entry),
+      visionGrant: () => ({ token: 't', project: 'invented-project' }),
+      spawner: () => { launched++; return { status: 0, stdout: '{"ok":true,"command":"item-bank text","data":{"items":[{"lectureKey":"9100001"}]}}', stderr: '', error: undefined }; },
+    };
+    // A bad key refuses before any launch with --cache-only too.
+    expect(() => delegate(['item-bank', 'text', '0123', '--cache-only'], {}, opts)).toThrow('item_card_key_invalid');
+    expect(launched).toBe(0);
+    // --format table wins over --json, as in the worker: a warm read renders a table.
+    const both = delegate(['item-bank', 'text', '9100001', '--format', 'table', '--json'], {}, opts);
+    expect(both.stdout.startsWith('# edu-ops')).toBe(true);
+    const storeDir = mkdtempSync(join(tmpdir(), 'edu-ops-item-text-'));
+    const worker = await runCli(['item-bank', 'text', '9100001', '--cache-only', '--format', 'table', '--json'], { storeDir, env: {} });
+    expect(worker.stdout.startsWith('# edu-ops')).toBe(true);
+
+    // 13 seven-digit misses: every key is printed whole, one row each.
+    const keys = Array.from({ length: 13 }, (_, i) => String(9100100 + i));
+    const table = await runCli(['item-bank', 'text', ...keys, '--cache-only', '--format', 'table'], { storeDir, env: {} });
+    for (const k of keys) expect(table.stdout).toContain('| ' + k + ' |');
+    const { formatCliOutput } = await import('../src/format.ts');
+    const mixed = formatCliOutput({ ok: true, command: 'item-bank text', data: { items: [{ lectureKey: '9100001' }], failures: [
+      { lectureKey: '9100002', reasonCode: 'item_card_layout_unqualified' }, { lectureKey: '9100003', reasonCode: 'item_card_layout_unqualified' },
+    ] } } as never, 'table');
+    expect(mixed).toContain('| 9100003 | item_card_layout_unqualified |');
   });
 });

@@ -57,9 +57,14 @@ export function formatCliOutput(result: CliResult, format: OutputFormat): string
   if (rows) {
     lines.push(renderMarkdownTable(rows));
     // Keys a command could not answer are part of the answer: a table never drops them.
+    // One row per key, so no key or reason is cut.
     for (const key of ['missingKeys', 'failures'] as const) {
       const value = (result.data as Record<string, unknown>)[key];
-      if (Array.isArray(value) && value.length > 0) lines.push(`\n${key}: ${cellString(value)}`);
+      if (!Array.isArray(value) || value.length === 0) continue;
+      const keyRows = value.map((v) =>
+        v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : { key: v },
+      );
+      lines.push(`\n${key}:\n`, renderMarkdownTable(keyRows));
     }
   } else {
     const kvRows = Object.entries(result.data).map(([key, value]) => ({

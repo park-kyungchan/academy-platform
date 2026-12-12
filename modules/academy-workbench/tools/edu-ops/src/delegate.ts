@@ -248,8 +248,9 @@ export function readItemTextArgs(argv: readonly string[]): { rest: string[]; for
         throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'format_invalid', ['format'], 'Use --format json or table.');
       }
       if (name === 'type') type = value;
+      // As the worker reads it: an explicit --format decides; --json alone means json (the default).
       if (name === 'format') { format = value; continue; }
-      if (name === 'json') { format = 'json'; continue; }
+      if (name === 'json') continue;
       rest.push(arg);
       if (eq < 0 && value !== undefined) rest.push(value);
       continue;
@@ -343,11 +344,13 @@ export function delegateToIsolatedWorker(
       secretEnv,
     );
 
-  if (itemText && !cacheOnly) {
+  // Every item-bank text call is checked here with the worker's rules before any launch.
+  const itemTextArgs = itemText ? readItemTextArgs(workerArgs) : null;
+  if (itemTextArgs && !cacheOnly) {
     // The model credential only, and only when the cache cannot answer. A bad key or type refuses here;
     // a warm read runs once with --cache-only (JSON, rendered here in the requested format) and no token
     // at all; a worker refusal of that read is returned as it is. The LMS pair never reaches this command.
-    const { rest, format } = readItemTextArgs(workerArgs);
+    const { rest, format } = itemTextArgs;
     if (!argv.includes('--with-answer') && !argv.includes('--fresh')) {
       const local = launch(['item-bank', 'text', '--cache-only', ...rest], {}, baseForwarded);
       if (local.exitCode !== 0) return { exitCode: local.exitCode, stdout: local.stdout, stderr: local.stderr };
