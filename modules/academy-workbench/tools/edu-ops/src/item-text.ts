@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { AcademyReadCache } from './cache.ts';
+import { CardLayoutError, cropAnswerArea } from './card-crop.ts';
 import { computeItemCardUrl, ITEM_CARD_TYPES, type ItemCardType } from './item-bank.ts';
 import { EXIT_REFUSED, EXIT_UNAVAILABLE, EduOpsError, refuse, type CacheMeta } from './types.ts';
 
@@ -9,14 +10,16 @@ import { EXIT_REFUSED, EXIT_UNAVAILABLE, EduOpsError, refuse, type CacheMeta } f
  *
  * Source: the StudyQ item bank holds no item text (examtext_key is a passage key; the vendor print
  * path ships images too), so the public item card PNG (the one the LMS preview shows) is transcribed
- * once by a vision model and kept in the Tier 0 immutable cache (items do not change).
+ * once by a vision model and kept in the Tier 0 immutable cache (items do not change). The model sees
+ * the card only after its answer area is cut off (card-crop.ts), so the cached text cannot hold it.
  *
  * Answer-key rule: the cache and the default answer hold no answer and no explanation. Only
  * --with-answer adds them, from a live transcription, on stdout only; they are never cached.
  * No LMS request is sent: the card lives on public storage, and no LMS credential is needed.
  */
 
-export const ITEM_TEXT_CACHE_VERSION = 'v1' as const;
+/** v2: text made from the card cut above its answer area (card-crop.ts); v1 rows (full card) are never read. */
+export const ITEM_TEXT_CACHE_VERSION = 'v2' as const;
 export const ITEM_TEXT_ENTITY_KIND = 'item_bank_text' as const;
 export const DEFAULT_VISION_MODEL = 'gemini-4-neon' as const;
 export const MAX_ITEM_TEXT_KEYS = 200;
@@ -39,18 +42,24 @@ export interface ItemTextRecord {
   extractedAt: string;
 }
 
-export interface VisionTranscript {
+export interface ItemTranscript {
   stem: string;
   choices: string[];
   figure: string | null;
+}
+export interface AnswerTranscript {
   answer: string;
   explanation: string;
 }
 
-/** Turns one card PNG into a transcript; the default is Vertex AI (createVertexVisionExtractor). */
+/**
+ * Turns a card PNG into text; the default is Vertex AI (createVertexVisionExtractor). `item` gets the card
+ * cut above its answer area; `answer` (only for --with-answer) gets the whole card.
+ */
 export interface VisionExtractor {
   model: string;
-  transcribe(png: Uint8Array): Promise<VisionTranscript>;
+  transcribeItem(png: Uint8Array, signal?: AbortSignal): Promise<ItemTranscript>;
+  transcribeAnswer(png: Uint8Array, signal?: AbortSignal): Promise<AnswerTranscript>;
 }
 
 export interface ItemTextDeps {
@@ -58,7 +67,7 @@ export interface ItemTextDeps {
   cacheOnly?: boolean;
   fresh?: boolean;
   /** Fetches the card PNG; tests inject one. Only the storage origin is ever asked. */
-  fetchCard?: (url: string) => Promise<Uint8Array>;
+  fetchCard?: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
   /** Built only on a cache miss, so cache hits and --cache-only need no model credential. */
   extractor?: () => VisionExtractor;
   now?: () => number;
@@ -71,12 +80,15 @@ export interface ItemTextInput {
 }
 
 export const ITEM_TEXT_PROMPT = [
-  'This image is one Korean elementary math item card: the stem, the choices, then 정답 and 해설.',
-  'Put only the question text in stem and only the choice texts in choices; never put any part of 정답 or 해설 into stem, choices or figure.',
+  'This image is the question part of one Korean elementary math item: the stem, then the choices.',
   'Transcribe exactly as printed, in Korean. Write fractions as a/b and mixed numbers as "2 1/3"; keep units and the signs × ÷ − as printed.',
   'Answer only JSON: {"stem": string, "choices": [string] (without the circled numbers; [] when there are none),',
-  '"figure": string|null (one short sentence describing a picture, table or graph the item needs, else null),',
-  '"answer": string, "explanation": string}.',
+  '"figure": string|null (one short sentence describing a picture, table or graph the item needs, else null)}.',
+].join(' ');
+export const ANSWER_TEXT_PROMPT = [
+  'This image is one Korean elementary math item card; its last part is 정답 and 해설.',
+  'Transcribe only that part, exactly as printed, fractions as a/b.',
+  'Answer only JSON: {"answer": string, "explanation": string}.',
 ].join(' ');
 
 const cacheKeyOf = (key: string, type: ItemCardType) => `item_bank:text:${ITEM_TEXT_CACHE_VERSION}:${key}:${type}`;
@@ -112,32 +124,42 @@ function cleanText(value: unknown, field: string): string {
   return text;
 }
 
-/** Checks a model answer; a non-JSON or ill-shaped answer is item_text_transcript_invalid. */
-export function parseVisionTranscript(text: string): VisionTranscript {
+function parseObject(text: string): Record<string, unknown> {
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { throw transcriptInvalid('json'); }
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw transcriptInvalid('json');
-  const o = raw as Record<string, unknown>;
+  return raw as Record<string, unknown>;
+}
+
+/** Checks a model answer for the question part; a non-JSON or ill-shaped answer is item_text_transcript_invalid. */
+export function parseItemTranscript(text: string): ItemTranscript {
+  const o = parseObject(text);
   const stem = cleanText(o.stem, 'stem');
   if (!stem) throw transcriptInvalid('stem');
   if (!Array.isArray(o.choices) || o.choices.length > 10) throw transcriptInvalid('choices');
   const choices = o.choices.map((c) => cleanText(c, 'choices'));
   const figure = o.figure === null || o.figure === undefined ? null : cleanText(o.figure, 'figure') || null;
   if (figure && figure.length > MAX_FIGURE_CHARS) throw transcriptInvalid('figure');
+  // A second guard behind the crop: the labels of the answer area never belong to the item text.
   if (ANSWER_MARKERS.test(stem)) throw answerLeak('stem');
   if (choices.some((c) => ANSWER_MARKERS.test(c))) throw answerLeak('choices');
   if (figure && ANSWER_MARKERS.test(figure)) throw answerLeak('figure');
+  return { stem, choices, figure };
+}
+
+/** Checks a model answer for the answer part (--with-answer only). */
+export function parseAnswerTranscript(text: string): AnswerTranscript {
+  const o = parseObject(text);
   return {
-    stem, choices, figure,
     answer: o.answer === undefined || o.answer === null ? '' : cleanText(String(o.answer), 'answer'),
     explanation: o.explanation === undefined || o.explanation === null ? '' : cleanText(o.explanation, 'explanation'),
   };
 }
 
-async function defaultFetchCard(url: string): Promise<Uint8Array> {
+async function defaultFetchCard(url: string, signal?: AbortSignal): Promise<Uint8Array> {
   let res: Response;
   try {
-    res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(30_000) });
+    res = await fetch(url, { redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) });
   } catch {
     throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'item_card_unavailable', ['storage'], 'The card storage did not answer; retry later.');
   }
@@ -166,39 +188,46 @@ export function createVertexVisionExtractor(options: {
   if (!/^[a-z][a-z0-9-]{4,62}$/.test(options.project)) refuse('invalid_input', 'vision_project_invalid', ['vision'], 'Set a GCP project id.');
   const doFetch = options.fetchImpl ?? fetch;
   const url = `https://aiplatform.googleapis.com/v1/projects/${options.project}/locations/global/publishers/google/models/${model}:generateContent`;
+  const call = async (png: Uint8Array, prompt: string, signal?: AbortSignal): Promise<string> => {
+    const body = JSON.stringify({
+      contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/png', data: Buffer.from(png).toString('base64') } }, { text: prompt }] }],
+      generationConfig: { responseMimeType: 'application/json', temperature: 0, thinkingConfig: { thinkingLevel: 'low' } },
+    });
+    let res: Response;
+    try {
+      res = await doFetch(url, {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + options.token, 'x-goog-user-project': options.project, 'content-type': 'application/json' },
+        body,
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
+      });
+    } catch {
+      if (signal?.aborted) throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'item_text_aborted', ['vision'], 'Stopped after another key failed the call.');
+      throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'vision_unreachable', ['vision'], 'Vertex AI did not answer; retry later.');
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new EduOpsError(EXIT_UNAVAILABLE, 'permission_block', 'vision_auth_refused', ['vision'], 'Renew Google ADC as root (gcloud auth application-default login).');
+    }
+    if (res.status === 429 || res.status >= 500) {
+      throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'vision_busy', ['vision'], 'Vertex AI answered HTTP ' + res.status + '; retry these keys later.');
+    }
+    if (!res.ok) {
+      // A request the service refuses (project, model, payload) fails every key alike.
+      throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'vision_request_refused', ['vision'], 'Vertex AI refused the request (HTTP ' + res.status + '); check the project and model.');
+    }
+    try {
+      const answer = (await res.json()) as { candidates?: { content?: { parts?: { text?: unknown; thought?: unknown }[] } }[] };
+      const parts = answer?.candidates?.[0]?.content?.parts;
+      if (!Array.isArray(parts)) throw new Error('shape');
+      return parts.filter((p) => p && p.thought !== true && typeof p.text === 'string').map((p) => p.text as string).join('');
+    } catch {
+      throw transcriptInvalid('response');
+    }
+  };
   return {
     model,
-    async transcribe(png) {
-      const body = JSON.stringify({
-        contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/png', data: Buffer.from(png).toString('base64') } }, { text: ITEM_TEXT_PROMPT }] }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0, thinkingConfig: { thinkingLevel: 'low' } },
-      });
-      let res: Response;
-      try {
-        res = await doFetch(url, {
-          method: 'POST',
-          headers: { authorization: 'Bearer ' + options.token, 'x-goog-user-project': options.project, 'content-type': 'application/json' },
-          body,
-          signal: AbortSignal.timeout(90_000),
-        });
-      } catch {
-        throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'vision_unreachable', ['vision'], 'Vertex AI did not answer; retry later.');
-      }
-      if (res.status === 401 || res.status === 403) {
-        throw new EduOpsError(EXIT_UNAVAILABLE, 'permission_block', 'vision_auth_refused', ['vision'], 'Renew Google ADC as root (gcloud auth application-default login).');
-      }
-      if (res.status === 429 || res.status >= 500) {
-        throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'vision_busy', ['vision'], 'Vertex AI answered HTTP ' + res.status + '; retry these keys later.');
-      }
-      if (!res.ok) {
-        // A request the service refuses (project, model, payload) fails every key alike.
-        throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'vision_request_refused', ['vision'], 'Vertex AI refused the request (HTTP ' + res.status + '); check the project and model.');
-      }
-      let answer: { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
-      try { answer = (await res.json()) as typeof answer; } catch { throw transcriptInvalid('json'); }
-      const text = (answer.candidates?.[0]?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? '').join('');
-      return parseVisionTranscript(text);
-    },
+    async transcribeItem(png, signal) { return parseItemTranscript(await call(png, ITEM_TEXT_PROMPT, signal)); },
+    async transcribeAnswer(png, signal) { return parseAnswerTranscript(await call(png, ANSWER_TEXT_PROMPT, signal)); },
   };
 }
 
@@ -210,22 +239,26 @@ export function consumeVisionFromEnv(env: Record<string, string | undefined>): {
   return token && project ? { token, project } : null;
 }
 
-/** Reason codes that fail every key alike: the call stops and refuses (exit 3) instead of listing them per key. */
-const FATAL_VISION = new Set(['vision_unavailable', 'vision_auth_refused', 'vision_unreachable', 'vision_request_refused']);
-/** Reason codes listed per key in `failures`; any other error stops the call. */
-const PER_KEY = new Set(['item_card_not_found', 'item_card_unavailable', 'item_card_unqualified', 'item_text_transcript_invalid', 'item_text_answer_in_body', 'vision_busy']);
+/** Reason codes listed per key in `failures`; any other EduOpsError (credential, refused request, cache write) stops the call. */
+const PER_KEY = new Set(['item_card_not_found', 'item_card_unavailable', 'item_card_unqualified', 'item_card_layout_unqualified', 'item_text_transcript_invalid', 'item_text_answer_in_body', 'vision_busy', 'item_text_aborted']);
+
+/** The input checks of item-bank text, shared with the root delegator so a bad input refuses before any grant. */
+export function validateItemTextInput(input: { keys: readonly string[]; type?: string }): { keys: string[]; type: ItemCardType } {
+  const type = (input.type ?? 'obj') as ItemCardType;
+  if (!(ITEM_CARD_TYPES as readonly string[]).includes(type)) refuse('invalid_input', 'item_card_type_invalid', ['type'], 'Use --type obj, sbj or des.');
+  const keys = [...new Set(input.keys.map((k) => k.trim()))];
+  if (keys.length === 0) refuse('invalid_input', 'item_keys_required', ['keys'], 'Pass one or more lectureKeys.');
+  if (keys.length > MAX_ITEM_TEXT_KEYS) refuse('invalid_input', 'item_keys_too_many', ['keys'], 'Pass at most ' + MAX_ITEM_TEXT_KEYS + ' keys per call.');
+  for (const k of keys) computeItemCardUrl(k, type); // refuses a malformed key
+  return { keys, type };
+}
 
 export async function readItemText(
   deps: ItemTextDeps,
   input: ItemTextInput,
 ): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
   const started = performance.now();
-  const type = (input.type ?? 'obj') as ItemCardType;
-  if (!(ITEM_CARD_TYPES as readonly string[]).includes(type)) refuse('invalid_input', 'item_card_type_invalid', ['type'], 'Use --type obj, sbj or des.');
-  const keys = [...new Set(input.keys.map((k) => k.trim()))];
-  if (keys.length === 0) refuse('invalid_input', 'item_keys_required', ['keys'], 'Pass one or more lectureKeys.');
-  if (keys.length > MAX_ITEM_TEXT_KEYS) refuse('invalid_input', 'item_keys_too_many', ['keys'], 'Pass at most ' + MAX_ITEM_TEXT_KEYS + ' keys per call.');
-  for (const k of keys) computeItemCardUrl(k, type); // refuses a malformed key before any request
+  const { keys, type } = validateItemTextInput(input);
   if (input.withAnswer && deps.cacheOnly) refuse('invalid_input', 'with_answer_needs_live_read', ['with-answer'], 'Answers are never cached; drop --cache-only.');
   if (deps.fresh && deps.cacheOnly) refuse('invalid_input', 'fresh_cache_only_conflict', ['fresh', 'cache-only'], 'Pass --fresh or --cache-only, not both.');
 
@@ -246,6 +279,8 @@ export async function readItemText(
     | { kind: 'failed'; reasonCode: string };
   const slots: (Slot | undefined)[] = new Array(keys.length);
   let fatal: unknown = null;
+  const abort = new AbortController();
+  const stopIfFatal = () => { if (fatal) throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'item_text_aborted', ['vision'], 'Stopped after another key failed the call.'); };
 
   const one = async (key: string): Promise<Slot> => {
     const cacheKey = cacheKeyOf(key, type);
@@ -255,22 +290,42 @@ export async function readItemText(
       if (record) return { kind: 'hit', record, extra: null };
     }
     if (deps.cacheOnly) return { kind: 'missing' };
+    let record: ItemTextRecord;
+    let extra: { answer: string; explanation: string } | null = null;
     try {
       const ex = getExtractor();
-      const png = await fetchCard(computeItemCardUrl(key, type));
-      const t = await ex.transcribe(png);
-      const record: ItemTextRecord = {
+      const png = await fetchCard(computeItemCardUrl(key, type), abort.signal);
+      let question: Uint8Array;
+      try {
+        question = cropAnswerArea(png).png;
+      } catch (error) {
+        if (error instanceof CardLayoutError) {
+          throw new EduOpsError(EXIT_UNAVAILABLE, 'parser_drift', 'item_card_layout_unqualified', ['card'], 'The card has no answer area of the known shape; read its image.');
+        }
+        throw error;
+      }
+      stopIfFatal();
+      const t = await ex.transcribeItem(question, abort.signal);
+      if (input.withAnswer) {
+        stopIfFatal();
+        extra = await ex.transcribeAnswer(png, abort.signal);
+      }
+      record = {
         lectureKey: key, type, stem: t.stem, choices: t.choices, figure: t.figure, model: ex.model,
         cardSha256: createHash('sha256').update(png).digest('hex'), extractedAt: new Date(now()).toISOString(),
       };
-      if (fatal) return { kind: 'failed', reasonCode: 'item_text_aborted' };
-      // Only the record goes to the cache: answer and explanation never do. A write error stops the call.
-      deps.cache.putEnvelope({ cacheKey, tier: 'tier0_immutable', entityKind: ITEM_TEXT_ENTITY_KIND, scopeKey: key + ':' + type, payload: record });
-      return { kind: 'new', record, extra: input.withAnswer ? { answer: t.answer, explanation: t.explanation } : null };
     } catch (error) {
       if (error instanceof EduOpsError && PER_KEY.has(error.reasonCode)) return { kind: 'failed', reasonCode: error.reasonCode };
-      throw error;
+      if (error instanceof EduOpsError) throw error;
+      return { kind: 'failed', reasonCode: 'item_text_failed' };
     }
+    // Only the record goes to the cache: answer and explanation never do. A write error stops the call.
+    try {
+      deps.cache.putEnvelope({ cacheKey, tier: 'tier0_immutable', entityKind: ITEM_TEXT_ENTITY_KIND, scopeKey: key + ':' + type, payload: record });
+    } catch {
+      throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'item_text_cache_write_failed', ['academy_read'], 'The local cache could not be written; check the store directory.');
+    }
+    return { kind: 'new', record, extra };
   };
 
   // Bounded concurrency; after a fatal error no new key starts and the call refuses once all running keys end.
@@ -281,14 +336,14 @@ export async function readItemText(
         try {
           slots[i] = await one(keys[i]!);
         } catch (error) {
-          fatal ??= error;
+          if (!fatal) { fatal = error; abort.abort(); }
         }
       }
     }),
   );
   if (fatal) {
-    if (fatal instanceof EduOpsError && (FATAL_VISION.has(fatal.reasonCode) || fatal.exitCode === EXIT_REFUSED || fatal.exitCode === EXIT_UNAVAILABLE)) throw fatal;
-    throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'item_text_cache_write_failed', ['academy_read'], 'The local cache could not be written; check the store directory.');
+    if (fatal instanceof EduOpsError) throw fatal;
+    throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'item_text_failed', ['edu-ops'], 'The call failed; retry later.');
   }
 
   const items: Record<string, unknown>[] = [];

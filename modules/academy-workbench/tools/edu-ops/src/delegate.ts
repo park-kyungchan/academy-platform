@@ -7,7 +7,9 @@ import {
   type SpawnSyncLike,
   type WorkerSecretEnv,
 } from './runner.ts';
-import { EXIT_REFUSED, EXIT_UNAVAILABLE, EduOpsError } from './types.ts';
+import { formatCliOutput } from './format.ts';
+import { validateItemTextInput } from './item-text.ts';
+import { EXIT_REFUSED, EXIT_UNAVAILABLE, EduOpsError, type CliResult } from './types.ts';
 
 /**
  * R2 wiring: a root caller never talks to the LMS itself. It reads the owner credential pair
@@ -213,13 +215,49 @@ export function isItemTextCommand(argv: readonly string[]): boolean {
 
 export interface VisionGrant { token: string; project: string }
 
-/** True when a --cache-only answer of item-bank text names keys it could not answer (or cannot be read). */
-function itemTextHasMisses(stdout: string): boolean {
+const ITEM_TEXT_VALUE_FLAGS: ReadonlySet<string> = new Set(['type', 'format', 'store-dir', 'session-cache']);
+
+/**
+ * Reads the argv of `item-bank text` as the worker will: its keys, --type and --format. It refuses a bad
+ * key or type here, so a bad input never costs a token grant (the worker checks again).
+ */
+export function readItemTextArgs(argv: readonly string[]): { rest: string[]; format: string | undefined } {
+  const keys: string[] = [];
+  const rest: string[] = [];
+  let type: string | undefined;
+  let format: string | undefined;
+  let positionalOnly = false;
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (positionalOnly) { keys.push(arg); rest.push(arg); continue; }
+    if (arg === '--') { positionalOnly = true; rest.push(arg); continue; }
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      const name = eq > 0 ? arg.slice(2, eq) : arg.slice(2);
+      let value: string | undefined;
+      if (ITEM_TEXT_VALUE_FLAGS.has(name)) value = eq > 0 ? arg.slice(eq + 1) : argv[++i];
+      if (name === 'type') type = value;
+      if (name === 'format') { format = value; continue; }
+      if (name === 'json') { format = 'json'; continue; }
+      rest.push(arg);
+      if (eq < 0 && value !== undefined) rest.push(value);
+      continue;
+    }
+    keys.push(arg);
+    rest.push(arg);
+  }
+  validateItemTextInput({ keys, type });
+  return { rest, format };
+}
+
+/** The --cache-only answer of item-bank text, when it answered every key (else null: a grant is needed). */
+function itemTextWarmAnswer(stdout: string): CliResult | null {
   try {
-    const parsed = JSON.parse(stdout) as { data?: { missingKeys?: unknown } };
-    return Array.isArray(parsed.data?.missingKeys) && parsed.data.missingKeys.length > 0;
+    const parsed = JSON.parse(stdout) as CliResult & { data?: { missingKeys?: unknown } };
+    if (!parsed.ok) return null;
+    return Array.isArray(parsed.data?.missingKeys) && parsed.data.missingKeys.length > 0 ? null : parsed;
   } catch {
-    return true;
+    return null;
   }
 }
 
@@ -295,12 +333,16 @@ export function delegateToIsolatedWorker(
     );
 
   if (itemText && !cacheOnly) {
-    // The model credential only, and only when the cache cannot answer: a warm read (and an argument
-    // refusal) runs once with --cache-only and no token at all. The LMS pair never reaches this command.
+    // The model credential only, and only when the cache cannot answer. A bad key or type refuses here;
+    // a warm read runs once with --cache-only (JSON, rendered here in the requested format) and no token
+    // at all; a worker refusal of that read is returned as it is. The LMS pair never reaches this command.
+    const { rest, format } = readItemTextArgs(workerArgs);
     if (!argv.includes('--with-answer') && !argv.includes('--fresh')) {
-      const local = launch([...workerArgs, '--cache-only'], {}, baseForwarded);
-      if (local.exitCode !== 0 || !itemTextHasMisses(local.stdout)) {
-        return { exitCode: local.exitCode, stdout: local.stdout, stderr: local.stderr };
+      const local = launch(['item-bank', 'text', '--cache-only', ...rest], {}, baseForwarded);
+      if (local.exitCode !== 0) return { exitCode: local.exitCode, stdout: local.stdout, stderr: local.stderr };
+      const warm = itemTextWarmAnswer(local.stdout);
+      if (warm) {
+        return { exitCode: 0, stdout: format === 'table' ? formatCliOutput(warm, 'table') : local.stdout, stderr: local.stderr };
       }
     }
     const grant = (options.visionGrant ?? resolveVisionGrant)(env);

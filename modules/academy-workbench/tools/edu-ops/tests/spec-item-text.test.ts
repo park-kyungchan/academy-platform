@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runCli } from '../src/cli.ts';
 import { delegateToIsolatedWorker, ITEM_TEXT_LOCK_PATH } from '../src/delegate.ts';
-import { consumeVisionFromEnv, createVertexVisionExtractor, parseVisionTranscript, type VisionExtractor } from '../src/item-text.ts';
+import { answerCutRow, decodePng, encodePngRows } from '../src/card-crop.ts';
+import { consumeVisionFromEnv, createVertexVisionExtractor, parseItemTranscript, type VisionExtractor } from '../src/item-text.ts';
 import { EXIT_OK, EXIT_REFUSED } from '../src/types.ts';
 
 // All keys, texts and answers below are invented.
@@ -12,17 +13,38 @@ const ANSWER = 'INVENTED-ANSWER-7731';
 const EXPLAIN = 'INVENTED-EXPLANATION-5520';
 const uid = process.getuid?.() ?? 0;
 
+/** A synthetic card: black stem and choice lines, then two blue lines (정답, 해설) and a blue explanation. */
+function syntheticCard(blue = true): Uint8Array {
+  const width = 64, height = 120;
+  const data = new Uint8Array(width * height * 3).fill(255);
+  const paint = (top: number, bottom: number, rgb: [number, number, number]) => {
+    for (let y = top; y <= bottom; y++) for (let x = 4; x < 40; x++) data.set(rgb, (y * width + x) * 3);
+  };
+  paint(5, 15, [0, 0, 0]);
+  paint(25, 35, [0, 0, 0]);
+  const answerColor: [number, number, number] = blue ? [40, 60, 220] : [0, 0, 0];
+  paint(60, 70, answerColor);
+  paint(80, 90, answerColor);
+  paint(100, 110, answerColor);
+  return encodePngRows({ width, height, data }, height);
+}
+
 function fakes() {
-  const calls = { fetch: [] as string[], transcribe: 0 };
+  const calls = { fetch: [] as string[], transcribe: 0, answer: 0, heights: [] as number[] };
   const itemCardFetch = async (url: string) => {
     calls.fetch.push(url);
-    return new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+    return syntheticCard();
   };
   const visionExtractor = (): VisionExtractor => ({
     model: 'fake-vision',
-    async transcribe() {
+    async transcribeItem(png) {
       calls.transcribe++;
-      return { stem: '합성 문제: 사과 8개의 1/4은 몇 개입니까?', choices: ['1개', '2개'], figure: null, answer: ANSWER, explanation: EXPLAIN };
+      calls.heights.push(decodePng(png).height);
+      return { stem: '합성 문제: 사과 8개의 1/4은 몇 개입니까?', choices: ['1개', '2개'], figure: null };
+    },
+    async transcribeAnswer() {
+      calls.answer++;
+      return { answer: ANSWER, explanation: EXPLAIN };
     },
   });
   return { calls, itemCardFetch, visionExtractor };
@@ -50,6 +72,9 @@ describe('edu_ops_item_bank_text', () => {
     expect(first.stdout).not.toContain(ANSWER);
     expect(first.stdout).not.toContain(EXPLAIN);
     expect(f.calls.transcribe).toBe(2);
+    // The model saw only the question part: the card cut above its first blue line (row 60).
+    expect(Math.max(...f.calls.heights)).toBeLessThan(60);
+    expect(f.calls.answer).toBe(0);
     expect(f.calls.fetch[0]).toBe('https://storage.studyq.net/data/contents/exam/d6-009/d4-10/d2-00/ek-9100001/9100001-examcard-obj.png');
 
     const second = await runCli(['item-bank', 'text', '9100001', '9100002', '--cache-only'], { storeDir, env: {}, itemCardFetch: f.itemCardFetch, visionExtractor: f.visionExtractor });
@@ -64,6 +89,7 @@ describe('edu_ops_item_bank_text', () => {
     expect(c.data.answersIncluded).toBe(true);
     expect(c.data.items[0].answer).toBe(ANSWER);
     expect(c.data.items[0].explanation).toBe(EXPLAIN);
+    expect(f.calls.answer).toBe(1);
 
     // Nothing on disk holds the answer or the explanation, before or after --with-answer.
     const bytes = storeBytes(storeDir);
@@ -96,11 +122,33 @@ describe('edu_ops_item_bank_text', () => {
   });
 
   test('a model answer of the wrong shape is item_text_transcript_invalid and is not cached', () => {
-    expect(() => parseVisionTranscript('not json')).toThrow('item_text_transcript_invalid');
-    expect(() => parseVisionTranscript(JSON.stringify({ stem: '', choices: [] }))).toThrow('item_text_transcript_invalid');
-    expect(() => parseVisionTranscript(JSON.stringify({ stem: 'x', choices: 'a' }))).toThrow('item_text_transcript_invalid');
-    const ok = parseVisionTranscript(JSON.stringify({ stem: ' 문제 ', choices: ['가'], figure: '', answer: 5 }));
-    expect(ok).toEqual({ stem: '문제', choices: ['가'], figure: null, answer: '5', explanation: '' });
+    expect(() => parseItemTranscript('not json')).toThrow('item_text_transcript_invalid');
+    expect(() => parseItemTranscript(JSON.stringify({ stem: '', choices: [] }))).toThrow('item_text_transcript_invalid');
+    expect(() => parseItemTranscript(JSON.stringify({ stem: 'x', choices: 'a' }))).toThrow('item_text_transcript_invalid');
+    expect(parseItemTranscript(JSON.stringify({ stem: ' 문제 ', choices: ['가'], figure: '' }))).toEqual({ stem: '문제', choices: ['가'], figure: null });
+  });
+
+  test('the crop: the cut is the first of two blue lines; a card without them is refused per key', async () => {
+    expect(answerCutRow(decodePng(syntheticCard()))).toBe(60);
+    expect(() => answerCutRow(decodePng(syntheticCard(false)))).toThrow('card_layout_unqualified');
+    const storeDir = mkdtempSync(join(tmpdir(), 'edu-ops-item-text-'));
+    const f = fakes();
+    const out = await runCli(['item-bank', 'text', '9100010', '9100011'], {
+      storeDir, env: {}, visionExtractor: f.visionExtractor,
+      itemCardFetch: async (url: string) => (url.includes('9100010') ? syntheticCard(false) : syntheticCard()),
+    });
+    const o = JSON.parse(out.stdout);
+    expect(o.data.failures).toEqual([{ lectureKey: '9100010', reasonCode: 'item_card_layout_unqualified' }]);
+    expect(o.data.items).toHaveLength(1);
+    expect(f.calls.transcribe).toBe(1);
+  });
+
+  test('a Vertex answer of the wrong shape (HTTP 200) is a per-key transcript error, not a cache error', async () => {
+    const shapes = [null, { candidates: [{ content: { parts: { text: 'x' } } }] }, { candidates: [] }];
+    for (const shape of shapes) {
+      const ex = createVertexVisionExtractor({ token: 'invented-token', project: 'invented-project', fetchImpl: (async () => new Response(JSON.stringify(shape))) as unknown as typeof fetch });
+      await expect(ex.transcribeItem(new Uint8Array([1]))).rejects.toThrow('item_text_transcript_invalid');
+    }
   });
 
   test('the Vertex extractor posts the card to the global endpoint and ignores thought parts', async () => {
@@ -110,10 +158,10 @@ describe('edu_ops_item_bank_text', () => {
       project: 'invented-project',
       fetchImpl: (async (url: string, init: RequestInit) => {
         seen = { url, init };
-        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'thinking', thought: true }, { text: JSON.stringify({ stem: 's', choices: [], figure: null, answer: 'a', explanation: 'e' }) }] } }] }));
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'thinking', thought: true }, { text: JSON.stringify({ stem: 's', choices: [], figure: null }) }] } }] }));
       }) as unknown as typeof fetch,
     });
-    const t = await ex.transcribe(new Uint8Array([1]));
+    const t = await ex.transcribeItem(new Uint8Array([1]));
     expect(t.stem).toBe('s');
     expect(seen!.url).toBe('https://aiplatform.googleapis.com/v1/projects/invented-project/locations/global/publishers/google/models/gemini-4-neon:generateContent');
     expect((seen!.init.headers as Record<string, string>).authorization).toBe('Bearer invented-token');
@@ -162,6 +210,17 @@ describe('edu_ops_item_bank_text', () => {
     expect(launches).toEqual(['local']);
     expect(grants).toBe(1);
     expect(seen!.env.EDU_OPS_VERTEX_TOKEN).toBeUndefined();
+    // A warm read in --format table is rendered from the JSON of the cache read: no grant.
+    const table = delegateToIsolatedWorker(['item-bank', 'text', '9100001', '--format', 'table'], {}, counted);
+    expect(table.stdout).toContain('# edu-ops');
+    expect(grants).toBe(1);
+    expect(seen!.args).not.toContain('table');
+    // A bad type or key refuses before any launch or grant, --fresh and --with-answer included.
+    launches.length = 0;
+    expect(() => delegateToIsolatedWorker(['item-bank', 'text', '9100001', '--fresh', '--type', 'pdf'], {}, counted)).toThrow('item_card_type_invalid');
+    expect(() => delegateToIsolatedWorker(['item-bank', 'text', '--with-answer', '0123'], {}, counted)).toThrow('item_card_key_invalid');
+    expect(launches).toEqual([]);
+    expect(grants).toBe(1);
     // --cache-only needs no grant at all.
     delegateToIsolatedWorker(['item-bank', 'text', '9100001', '--cache-only'], {}, { ...base, visionGrant: () => { throw new Error('no grant'); } });
     expect(seen!.env.EDU_OPS_VERTEX_TOKEN).toBeUndefined();
@@ -172,7 +231,8 @@ describe('edu_ops_item_bank_text', () => {
     const f = fakes();
     const leaky = (): VisionExtractor => ({
       model: 'fake-vision',
-      async transcribe() { return parseVisionTranscript(JSON.stringify({ stem: '합성 문제', choices: ['1개'], figure: '정답 : ' + ANSWER, answer: ANSWER, explanation: EXPLAIN })); },
+      async transcribeItem() { return parseItemTranscript(JSON.stringify({ stem: '합성 문제', choices: ['1개'], figure: '정답 : ' + ANSWER })); },
+      async transcribeAnswer() { return { answer: ANSWER, explanation: EXPLAIN }; },
     });
     const out = await runCli(['item-bank', 'text', '9100005', '9100006'], { storeDir, env: {}, itemCardFetch: f.itemCardFetch, visionExtractor: leaky });
     expect(out.exitCode).toBe(3);
@@ -199,13 +259,19 @@ describe('edu_ops_item_bank_text', () => {
     let calls = 0;
     const refused = (): VisionExtractor => ({
       model: 'fake-vision',
-      async transcribe() { calls++; throw new EduOpsError(3, 'permission_block', 'vision_auth_refused', ['vision'], 'x'); },
+      async transcribeItem() { calls++; throw new EduOpsError(3, 'permission_block', 'vision_auth_refused', ['vision'], 'x'); },
+      async transcribeAnswer() { throw new Error('unused'); },
     });
+    // The first key's card arrives at once; the others arrive after its 401: none of them reaches the model.
+    const slowFetch = async (url: string) => {
+      if (!url.includes('9200000')) await new Promise((r) => setTimeout(r, 30));
+      return syntheticCard();
+    };
     const keys = Array.from({ length: 20 }, (_, i) => String(9200000 + i));
-    const stop = await runCli(['item-bank', 'text', ...keys], { storeDir, env: {}, itemCardFetch: f.itemCardFetch, visionExtractor: refused });
+    const stop = await runCli(['item-bank', 'text', ...keys], { storeDir, env: {}, itemCardFetch: slowFetch, visionExtractor: refused });
     expect(stop.exitCode).toBe(3);
     expect(stop.stdout).toContain('vision_auth_refused');
-    expect(calls).toBeLessThanOrEqual(8);
+    expect(calls).toBe(1);
   });
 
   test('--fresh with --cache-only refuses; a different --type is a different cache entry', async () => {
