@@ -20,14 +20,14 @@ const NOW = Date.parse('2031-04-14T09:00:00Z');
 
 function pageHtml(sentKey: number): string {
   const entries = [{
-    report_seq: '601', stu_pri_no: '78001', student_name: 'Student A',
+    report_seq: '551001', stu_pri_no: '9000001', student_name: 'Student A',
     sent_alim_key: sentKey, sent_is_reserve: 'N', sent_datetime: sentKey ? `${DATE} 18:00` : '',
   }];
   return `<html><body><script>var schoolKey = "88001"; var sendUserKey = "99001"; var reportDate = "${DATE}"; var allList = ${JSON.stringify(entries)};</script></body></html>`;
 }
 function listHtml(rows: Array<{ alimKey: number; status: string }>): string {
   const trs = rows.map(r =>
-    `<tr data-alim-key="${r.alimKey}" data-report-seq="601" data-stu-pri-no="78001" data-report-date="${DATE}">` +
+    `<tr data-alim-key="${r.alimKey}" data-report-seq="551001" data-stu-pri-no="9000001" data-report-date="${DATE}">` +
     `<td>${DATE} 18:00</td><td>Student A</td><td>StudyReport</td><td>${r.status}</td><td>Teacher</td></tr>`).join('');
   return `<html><body><table><thead><tr><th>D</th><th>S</th><th>T</th><th>St</th><th>Se</th></tr></thead><tbody>${trs || '<tr><td colspan="5">조회된 데이터가 없습니다</td></tr>'}</tbody></table></body></html>`;
 }
@@ -54,7 +54,7 @@ function fakeTransport(state: { sentKey: number; listRows: Array<{ alimKey: numb
 }
 
 async function plan(transport: DailyReportAlimtalkTransport) {
-  const res = await runCli(['alimtalk', 'plan', '--date', DATE, '--target', '601'], { alimtalkTransport: transport, now: () => NOW });
+  const res = await runCli(['alimtalk', 'plan', '--date', DATE, '--target', '551001'], { alimtalkTransport: transport, now: () => NOW });
   return res;
 }
 
@@ -99,10 +99,12 @@ describe('dailyrecord_alimtalk_r6_ontology_ledger_fences_and_reconciles', () => 
     const openKeys = new Set<string>();
     const applied: Array<Record<string, any>> = [];
     const registered = new Set<string>();
+    const attemptKeys = new Set<string>();
     const apply: OntActionApplier = payload => {
       applied.push(payload);
       // Same constraints the real `ont` enforces on these payloads.
       if (!/^[A-Za-z0-9._-]+$/.test(String(payload.request_id))) return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_request"}' };
+      if (String(payload.request_id).length > 64) return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_request"}' };
       const pr = payload.parameters as any;
       if (payload.action_type === 'register_student') {
         if (pr.scope.namespace.instance !== 'academy://owner' || !pr.source_namespace || !pr.teacher_id || !pr.student_id) return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_parameter"}' };
@@ -115,6 +117,8 @@ describe('dailyrecord_alimtalk_r6_ontology_ledger_fences_and_reconciles', () => 
       if (payload.action_type === 'begin_alimtalk_dispatch') {
         const fence = `${p.student_id}:${p.report_date}:${p.report_seq}`;
         if (openKeys.has(fence)) return { exitCode: 2, stderr: '', stdout: '{"code":"submission_criteria","failed":["dispatch_fenced"]}' };
+        if (attemptKeys.has(pr.attempt.native_key)) return { exitCode: 2, stderr: '', stdout: '{"code":"dispatch_attempt_exists"}' };
+        attemptKeys.add(pr.attempt.native_key);
         openKeys.add(fence);
       } else {
         const [s, d, q] = String(p.attempt.native_key).split(':');
@@ -140,7 +144,7 @@ describe('dailyrecord_alimtalk_r6_ontology_ledger_fences_and_reconciles', () => 
   test('begin is applied before the POST; settle closes it; open attempt fences with 0 POSTs; reconcile reopens the way', async () => {
     const store = fakeStore();
     // 1. An open attempt (outcome unknown) fences the next send: 0 POSTs.
-    store.openKeys.add(`78001:${DATE}:601`);
+    store.openKeys.add(`9000001:${DATE}:551001`);
     const st1 = { sentKey: 0, listRows: [] as any[], posts: 0 };
     let code = '';
     try {
@@ -153,7 +157,7 @@ describe('dailyrecord_alimtalk_r6_ontology_ledger_fences_and_reconciles', () => 
 
     // 2. Reconcile against the live list closes it.
     const reconciled = reconcileAlimtalkDispatch(store.apply, {
-      attemptKey: `78001:${DATE}:601:x`, state: 'reconciled_not_sent', listEvidence: 'rows=0',
+      attemptKey: `9000001:${DATE}:551001:x`, state: 'reconciled_not_sent', listEvidence: 'rows=0',
     });
     expect(reconciled.exitCode).toBe(0);
     expect(store.openKeys.size).toBe(0);

@@ -653,7 +653,9 @@ const LEDGER_NAMESPACE = { instance: 'academy://owner', account: 'teacher' } as 
 
 /** `ont` accepts request ids of `[A-Za-z0-9._-]` only. */
 function safeRequestId(id: string): string {
-  return id.replace(/[^A-Za-z0-9._-]/g, '-');
+  // `ont` caps request ids at 64 chars: keep a short readable prefix and hash the rest.
+  const prefix = id.split(':')[0].replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 20);
+  return `${prefix}-${createHash('sha256').update(id).digest('hex').slice(0, 32)}`;
 }
 
 function ledgerAttemptKey(studentKey: string, reportDate: string, reportSeq: string, planSha256: string): string {
@@ -709,10 +711,10 @@ export function createOntAlimtalkLedgerFence(apply: OntActionApplier, now: () =>
       const targets = ctx.targets ?? ctx.targetReportSeqs.map(reportSeq => ({ reportSeq, studentKey: null }));
       for (const t of targets) {
         if (!t.studentKey) throw new DailyReportAlimtalkRefusal('reconcile_blocks_retry');
-        const key = ledgerAttemptKey(t.studentKey, ctx.reportDate, t.reportSeq, ctx.planSha256);
+        const key = `${ledgerAttemptKey(t.studentKey, ctx.reportDate, t.reportSeq, ctx.planSha256)}:${now()}`; // unique per begin: a reconciled attempt object survives
         const reg = apply({
           action_type: 'register_student',
-          request_id: safeRequestId(`alim-reg-${t.studentKey}`),
+          request_id: safeRequestId(`alim-reg:${t.studentKey}`),
           parameters: {
             scope: studentRef(t.studentKey),
             source_namespace: 'academy://lms',
@@ -723,7 +725,7 @@ export function createOntAlimtalkLedgerFence(apply: OntActionApplier, now: () =>
         if (reg.exitCode !== 0) throw new DailyReportAlimtalkRefusal('reconcile_blocks_retry');
         const res = apply({
           action_type: 'begin_alimtalk_dispatch',
-          request_id: safeRequestId(`alim-begin-${key}-${now()}`),
+          request_id: safeRequestId(`alim-begin:${key}:${now()}`),
           parameters: {
             attempt: attemptRef(key),
             student: studentRef(t.studentKey),
@@ -749,7 +751,7 @@ export function createOntAlimtalkLedgerFence(apply: OntActionApplier, now: () =>
       for (const o of open) {
         apply({
           action_type: 'settle_alimtalk_dispatch',
-          request_id: safeRequestId(`alim-settle-${o.key}-${now()}`),
+          request_id: safeRequestId(`alim-settle:${o.key}:${now()}`),
           parameters: {
             attempt: attemptRef(o.key),
             state: ctx.outcome,
@@ -769,7 +771,7 @@ export function reconcileAlimtalkDispatch(
 ): { exitCode: number; stderr: string } {
   return apply({
     action_type: 'reconcile_alimtalk_dispatch',
-    request_id: safeRequestId(`alim-reconcile-${input.attemptKey}`),
+    request_id: safeRequestId(`alim-reconcile:${input.attemptKey}`),
     parameters: {
       attempt: { object_type: 'alimtalk_dispatch_attempt', namespace: LEDGER_NAMESPACE, native_key: input.attemptKey },
       state: input.state,
