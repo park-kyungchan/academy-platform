@@ -25,38 +25,38 @@ describe('edu_ops_r8_native_sql_functions_fast_path', () => {
     try {
       cache.upsertAssessmentResults([
         {
-          student_id: 's-1', ass_no: 'a1', test_gubun: null, testing_no: 't1', paper_no: 'p1',
+          student_id: '77001', ass_no: 'a1', test_gubun: null, testing_no: 't1', paper_no: 'p1',
           paper_title: 'Synthetic Paper', taken_date: '2026-10-10', score: 80, correct_count: 8,
           item_count: 10, wrong_ordinals: '3,5', teacher_id: 'tch-1',
         },
         {
-          student_id: 's-1', ass_no: 'a2', test_gubun: null, testing_no: 't2', paper_no: null,
+          student_id: '77001', ass_no: 'a2', test_gubun: null, testing_no: 't2', paper_no: null,
           paper_title: 'Clean Paper', taken_date: '2026-10-12', score: 100, correct_count: 10,
           item_count: 10, wrong_ordinals: '', teacher_id: 'tch-1',
         },
       ]);
       cache.upsertAlimtalkDispatches([
         {
-          alim_key: '9001', student_id: 's-1', report_seq: '1', report_date: '2026-10-15',
+          alim_key: '9001', student_id: '77001', report_seq: '1', report_date: '2026-10-15',
           is_reserve: false, sent_datetime: '2026-10-15T09:00:00', status: 'sent',
           template_kind: null, teacher_id: 'tch-1',
         },
       ]);
 
-      const brief = cache.sqlStudentCacheBrief('s-1');
-      expect(brief.student_id).toBe('s-1');
+      const brief = cache.sqlStudentCacheBrief('77001');
+      expect(brief.student_id).toBe('77001');
       expect(brief.assessments_count).toBe(2);
       expect(brief.latest_assessment_date).toBe('2026-10-12');
       expect(brief.alimtalk_count).toBe(1);
 
-      const wrong = cache.sqlStudentWrongBank('s-1');
+      const wrong = cache.sqlStudentWrongBank('77001');
       expect(wrong).toHaveLength(1);
       expect(wrong[0]!.wrong_ordinals).toBe('3,5');
-      expect(cache.sqlStudentWrongBank('s-1', '2026-10-11')).toHaveLength(0);
+      expect(cache.sqlStudentWrongBank('77001', '2026-10-11')).toHaveLength(0);
 
-      const dedup = cache.sqlAlimtalkDedupCheck('s-1', '2026-10-15');
+      const dedup = cache.sqlAlimtalkDedupCheck('77001', '2026-10-15');
       expect(dedup.map((r) => r.alim_key)).toEqual(['9001']);
-      expect(cache.sqlAlimtalkDedupCheck('s-1', '2026-10-16')).toHaveLength(0);
+      expect(cache.sqlAlimtalkDedupCheck('77001', '2026-10-16')).toHaveLength(0);
 
       expect(Array.isArray(cache.sqlCacheTierHealth())).toBe(true);
     } finally {
@@ -65,7 +65,7 @@ describe('edu_ops_r8_native_sql_functions_fast_path', () => {
 
     // the brief command reads through sql_student_cache_brief; a counting transport must see no request
     const requests: string[] = [];
-    const out = await runCli(['brief', 's-1', '--store-dir', storeDir], {
+    const out = await runCli(['brief', '77001', '--store-dir', storeDir], {
       storeDir,
       principal: { teacherLabel: 'Synthetic Teacher', teacherKey: '99001', collegeKey: '88001' },
       credential: () => ({ username: 'synthetic-teacher', password: ['syn', 'pw'].join('-') }),
