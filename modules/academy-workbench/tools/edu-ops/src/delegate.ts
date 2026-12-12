@@ -216,7 +216,7 @@ export function isItemTextCommand(argv: readonly string[]): boolean {
 export interface VisionGrant { token: string; project: string }
 
 const ITEM_TEXT_VALUE_FLAGS: ReadonlySet<string> = new Set(['type', 'format', 'store-dir', 'session-cache']);
-const ITEM_TEXT_BOOLEAN_FLAGS: ReadonlySet<string> = new Set(['cache-only', 'fresh', 'with-answer', 'json', 'no-session-cache']);
+const ITEM_TEXT_BOOLEAN_FLAGS: ReadonlySet<string> = new Set(['cache-only', 'fresh', 'json', 'no-session-cache']);
 
 /**
  * Reads the argv of `item-bank text` as the worker will: its keys, --type and --format. It refuses a bad
@@ -352,7 +352,7 @@ export function delegateToIsolatedWorker(
     // a warm read runs once with --cache-only (JSON, rendered here in the requested format) and no token
     // at all; a worker refusal of that read is returned as it is. The LMS pair never reaches this command.
     const { rest, format } = itemTextArgs;
-    if (!argv.includes('--with-answer') && !argv.includes('--fresh')) {
+    if (!argv.includes('--fresh')) {
       const local = launch(['item-bank', 'text', '--cache-only', ...rest], {}, baseForwarded);
       if (local.exitCode !== 0) return { exitCode: local.exitCode, stdout: local.stdout, stderr: local.stderr };
       const warm = itemTextWarmAnswer(local.stdout);

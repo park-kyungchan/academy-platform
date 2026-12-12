@@ -610,7 +610,7 @@ Subcommands:
   categories [--cl1..--cl4]                CategoryList curriculum tree
   types | totals --cl1 --cl2 --cl3 [--cl4] GetTypeTotal pattern counts
   list --cl1 --cl2 [filters]               GetExamList (50/page) + preview PNG URLs
-  text <keys...> [--type] [--with-answer]  Item stem/choices as text (Tier 0, no answers, no LMS)
+  text <keys...> [--type]                 Item stem/choices/answer/explanation as text (Tier 0, no LMS)
   lectures <keys...>                       GetLectureList selected item details
   usage --date <d> --memo <m> <keys...>    GetLectureListLog usage history
 
@@ -638,11 +638,10 @@ Flags:
   'item-bank lectures': `Usage: edu-ops item-bank lectures <lectureKeys...>
 
 Fetch GetLectureList details for selected item keys (0 writes).`,
-  'item-bank text': `Usage: edu-ops item-bank text <lectureKeys...> [--type obj|sbj|des] [--cache-only] [--fresh] [--with-answer]
+  'item-bank text': `Usage: edu-ops item-bank text <lectureKeys...> [--type obj|sbj|des] [--cache-only] [--fresh]
 
-Stem, choices and a one-line figure note of each item, transcribed once from its public card image by a
-vision model (Vertex AI) and kept in the Tier 0 cache. Sends no LMS request. Answers and explanations are
-never cached and are printed only with --with-answer (a live transcription; not with --cache-only).`,
+Stem, choices, a one-line figure note, answer and explanation of each item, transcribed once from its public
+card image by a vision model (Vertex AI) and kept in the Tier 0 cache of this host. Sends no LMS request.`,
   'item-bank usage': `Usage: edu-ops item-bank usage --date <YYYY-MM-DD> --memo <text> <lectureKeys...>
 
 Fetch GetLectureListLog usage history for item keys (0 writes).`,
@@ -707,7 +706,7 @@ Direct-DB Item Bank Commands (Tier 0 cached, 0 writes):
   item-bank types --cl1 --cl2 --cl3     GetTypeTotal pattern counts (alias: item-bank totals)
   item-bank list --cl1 --cl2 [filters]  GetExamList (50/page) + difficulty filter + storage.studyq.net PNG URLs
   item-bank lectures <keys...>          GetLectureList selected item details
-  item-bank text <keys...>              Item stem/choices text (Tier 0, no answers)
+  item-bank text <keys...>              Item stem/choices/answer/explanation text (Tier 0)
   item-bank usage --date --memo <keys>  GetLectureListLog usage history
 
 Global Flags:
@@ -1789,7 +1788,7 @@ export async function runCli(
 
         if (sub === 'text') {
           const parsed = parseFlagsStrict(subRest, {
-            booleans: new Set(['with-answer']),
+            booleans: new Set(),
             values: new Set(['type']),
           });
           format = resolveOutputFormat(parsed.flags);
@@ -1810,7 +1809,7 @@ export async function runCli(
                 }),
               now: overrides.now,
             },
-            { keys: parsed.positionals, type: strFlag(parsed.flags, 'type'), withAnswer: boolFlag(parsed.flags, 'with-answer') },
+            { keys: parsed.positionals, type: strFlag(parsed.flags, 'type') },
           );
           return finish('item-bank text', res.data, res.cache);
         }
