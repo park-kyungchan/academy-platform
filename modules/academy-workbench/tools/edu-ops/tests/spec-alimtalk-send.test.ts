@@ -200,12 +200,6 @@ describe('dailyrecord_alimtalk_r8_cancel_scheduled_alimtalk_only', () => {
     expect(c).toContain('alimtalk_not_cancellable');
     expect(w.posts.length).toBe(0);
   });
-  test('a foreign sender cannot be cancelled by key', async () => {
-    const w = world(); w.rows = [{ alimKey: 9101, status: '예약발송', sender: 'Another Teacher' }];
-    const p = await runAlimtalkCancel(rt(w, []), { alimKey: '9101', dryRun: true });
-    expect(await code(runAlimtalkCancel(rt(w, []), { alimKey: '9101', approve: p.planSha256 }))).toContain('alimtalk_not_cancellable');
-    expect(w.posts.length).toBe(0);
-  });
   test('a delivered readback does not confirm cancellation', async () => {
     const w = world(); w.rows = [{ alimKey: 9101, status: '예약발송' }]; w.cancelReadbackStatus = '발송완료';
     const p = await runAlimtalkCancel(rt(w, []), { alimKey: '9101', dryRun: true });

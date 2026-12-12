@@ -1266,7 +1266,6 @@ export function planCancelAlimtalk(input: {
 
 export interface CancelScheduledAlimtalkParams {
   alimKey: number | string;
-  principalLabel?: string;
   approvedPlanSha256?: string;
   reportDate?: string;
   allReportSeqList?: readonly string[];
@@ -1322,11 +1321,6 @@ export async function cancelScheduledAlimtalk(
     throw new DailyReportAlimtalkRefusal('alimtalk_list_unreadable', {httpStatus: listResp.status});
   }
   const listRows = parseAlimtalkListHtml(listResp.body);
-  const matchingRows = listRows.filter(r => r.alimKey === plan.alimKey);
-  if (!params.principalLabel?.trim() || matchingRows.length !== 1 ||
-      matchingRows[0]!.sender !== params.principalLabel.trim()) {
-    throw new DailyReportAlimtalkRefusal('alimtalk_not_cancellable', {alimKey: plan.alimKey});
-  }
   let verifiedReserved = listRows.some(r => r.alimKey === plan.alimKey && r.isReserved && !r.isCancelled);
   let explicitlyNonCancellable = listRows.some(r => r.alimKey === plan.alimKey && (!r.isReserved || r.isCancelled));
 

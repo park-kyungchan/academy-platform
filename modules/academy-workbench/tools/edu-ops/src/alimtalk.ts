@@ -628,7 +628,6 @@ export async function runAlimtalkCancel(
     const cancel = await withAlimtalkTransport(rt, 'write', (transport) =>
       cancelScheduledAlimtalk(transport, {
         alimKey: plan.alimKey,
-        principalLabel: rt.principal.teacherLabel,
         approvedPlanSha256: input.approve,
         ...(plan.reportDate ? { reportDate: plan.reportDate } : {}),
         ...(plan.allReportSeqList ? { allReportSeqList: plan.allReportSeqList } : {}),
