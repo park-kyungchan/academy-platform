@@ -215,7 +215,8 @@ export function isItemTextCommand(argv: readonly string[]): boolean {
 
 export interface VisionGrant { token: string; project: string }
 
-const ITEM_TEXT_VALUE_FLAGS: ReadonlySet<string> = new Set(['type', 'format', 'store-dir', 'session-cache']);
+/** No --store-dir: the rows hold answer keys and stay in the worker's host-local store. */
+const ITEM_TEXT_VALUE_FLAGS: ReadonlySet<string> = new Set(['type', 'format', 'session-cache']);
 const ITEM_TEXT_BOOLEAN_FLAGS: ReadonlySet<string> = new Set(['cache-only', 'fresh', 'json', 'no-session-cache']);
 
 /**
@@ -228,6 +229,8 @@ export function readItemTextArgs(argv: readonly string[]): { rest: string[]; for
   let type: string | undefined;
   let format: string | undefined;
   let positionalOnly = false;
+  let fresh = false;
+  let cacheOnlyFlag = false;
   for (let i = 2; i < argv.length; i++) {
     const arg = argv[i]!;
     if (positionalOnly) { keys.push(arg); rest.push(arg); continue; }
@@ -239,11 +242,16 @@ export function readItemTextArgs(argv: readonly string[]): { rest: string[]; for
       if (ITEM_TEXT_VALUE_FLAGS.has(name)) {
         value = eq > 0 ? arg.slice(eq + 1) : argv[++i];
         if (value === undefined || value.startsWith('--')) {
-          throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'flag_value_missing', [name], 'Flag --' + name + ' needs a value.');
+          throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'missing_flag_value', ['--' + name], 'Flag --' + name + ' requires a value.');
         }
-      } else if (!ITEM_TEXT_BOOLEAN_FLAGS.has(name) || eq > 0) {
+      } else if (ITEM_TEXT_BOOLEAN_FLAGS.has(name) && eq > 0) {
+        // As the worker's parser: a boolean flag takes no value.
+        throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'boolean_flag_takes_no_value', ['--' + name], 'Flag --' + name + ' does not accept a value.');
+      } else if (!ITEM_TEXT_BOOLEAN_FLAGS.has(name)) {
         throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'unknown_flag', [name], 'Run "edu-ops item-bank text --help".');
       }
+      if (name === 'fresh') fresh = true;
+      if (name === 'cache-only') cacheOnlyFlag = true;
       if (name === 'type') type = value;
       // As the worker reads it: an explicit --format decides; --json alone means json (the default).
       if (name === 'format') { format = value; continue; }
@@ -260,6 +268,9 @@ export function readItemTextArgs(argv: readonly string[]): { rest: string[]; for
     throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'format_invalid', ['format'], 'Use --format json or table.');
   }
   validateItemTextInput({ keys, type });
+  if (fresh && cacheOnlyFlag) {
+    throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'fresh_cache_only_conflict', ['fresh', 'cache-only'], 'Pass --fresh or --cache-only, not both.');
+  }
   return { rest, format };
 }
 
@@ -278,9 +289,35 @@ function itemTextWarmAnswer(stdout: string): CliResult | null {
  * The Vertex AI access token for the worker, from root's Google ADC (1 hour lifetime), and the project.
  * Values are never logged or returned to callers.
  */
+/** Root-owned installs of the Google Cloud SDK, in order; the caller's PATH is never searched. */
+export const GCLOUD_CANDIDATES = ['/opt/google-cloud-sdk/bin/gcloud', '/usr/lib/google-cloud-sdk/bin/gcloud', '/usr/bin/gcloud'] as const;
+
+/**
+ * The first candidate that resolves to a regular file owned by expectedUid, in a directory owned by it, neither
+ * writable by group or others; else null. A gcloud another user could replace never runs as root.
+ */
+export function qualifyGcloud(candidates: readonly string[] = GCLOUD_CANDIDATES, expectedUid = 0): string | null {
+  for (const candidate of candidates) {
+    try {
+      const real = realpathSync(candidate);
+      const file = lstatSync(real);
+      const dir = lstatSync(dirname(real));
+      if (!file.isFile() || file.uid !== expectedUid || (file.mode & 0o022) !== 0) continue;
+      if (!dir.isDirectory() || dir.uid !== expectedUid || (dir.mode & 0o022) !== 0) continue;
+      return real;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 export function resolveVisionGrant(env: Record<string, string | undefined>): VisionGrant {
+  const gcloud = qualifyGcloud();
   const run = (args: string[]) => {
-    const res = spawnSync('gcloud', args, { encoding: 'utf8', timeout: 30_000, env: { PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME ?? '/root' } });
+    if (!gcloud) return '';
+    // A fixed root environment: the caller's PATH and HOME never choose the SDK, its Python or its configuration.
+    const res = spawnSync(gcloud, args, { encoding: 'utf8', timeout: 30_000, env: { PATH: '/usr/bin:/bin', HOME: '/root', CLOUDSDK_CONFIG: '/root/.config/gcloud' } });
     return res.status === 0 ? String(res.stdout).trim() : '';
   };
   const project = env.EDU_OPS_VERTEX_PROJECT?.trim() || run(['config', 'get-value', 'project']);

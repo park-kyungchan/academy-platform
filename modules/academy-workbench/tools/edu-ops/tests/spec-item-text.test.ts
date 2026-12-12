@@ -96,7 +96,10 @@ describe('edu_ops_item_bank_text', () => {
     expect(() => parseItemTranscript(JSON.stringify({ stem: 'x', choices: 'a', answer: '1' }))).toThrow('item_text_transcript_invalid');
     expect(() => parseItemTranscript(JSON.stringify({ stem: 'x', choices: [] }))).toThrow('item_text_transcript_invalid');
     expect(() => parseItemTranscript(JSON.stringify({ stem: 'x', choices: [], answer: ' ' }))).toThrow('item_text_transcript_invalid');
-    expect(parseItemTranscript(JSON.stringify({ stem: ' 문제 ', choices: ['가'], figure: '', answer: 6 }))).toEqual({ stem: '문제', choices: ['가'], figure: null, answer: '6', explanation: '' });
+    expect(parseItemTranscript(JSON.stringify({ stem: ' 문제 ', choices: ['가'], figure: '', answer: 6, explanation: '' }))).toEqual({ stem: '문제', choices: ['가'], figure: null, answer: '6', explanation: '' });
+    // An explanation the model left out is not read as "no explanation"; a figure note is one line.
+    expect(() => parseItemTranscript(JSON.stringify({ stem: 'x', choices: [], answer: '1' }))).toThrow('item_text_transcript_invalid');
+    expect(parseItemTranscript(JSON.stringify({ stem: 'x', choices: [], figure: '표\n  그림그래프', answer: '1', explanation: '' })).figure).toBe('표 그림그래프');
   });
 
   test('a Vertex answer of the wrong shape (HTTP 200) is a per-key transcript error, not a cache error', async () => {
@@ -240,7 +243,7 @@ describe('edu_ops_item_bank_text', () => {
     expect(() => delegate(['item-bank', 'text', '9100001', '--format', 'yaml'], {}, opts)).toThrow('format_invalid');
     expect(() => delegate(['item-bank', 'text', '9100001', '--fresh', '--unknown'], {}, opts)).toThrow('unknown_flag');
     expect(() => delegate(['item-bank', 'text', '9100001', '--with-answer'], {}, opts)).toThrow('unknown_flag');
-    expect(() => delegate(['item-bank', 'text', '9100001', '--type'], {}, opts)).toThrow('flag_value_missing');
+    expect(() => delegate(['item-bank', 'text', '9100001', '--type'], {}, opts)).toThrow('missing_flag_value');
     expect(launched + granted).toBe(0);
 
     const storeDir = mkdtempSync(join(tmpdir(), 'edu-ops-item-text-'));
@@ -294,5 +297,68 @@ describe('edu_ops_item_bank_text', () => {
       { lectureKey: '9100002', reasonCode: 'item_card_not_found' }, { lectureKey: '9100003', reasonCode: 'item_card_not_found' },
     ] } } as never, 'table');
     expect(mixed).toContain('| 9100003 | item_card_not_found |');
+  });
+
+  test('round 7: no write after a fatal error seen in the same tick; a body that fails after HTTP 200 stops the call', async () => {
+    const storeDir = mkdtempSync(join(tmpdir(), 'edu-ops-item-text-'));
+    const { EduOpsError } = await import('../src/types.ts');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let n = 0;
+    const racing = (): VisionExtractor => ({
+      model: 'fake-vision',
+      async transcribe() {
+        const mine = n++;
+        await gate;
+        if (mine === 0) throw new EduOpsError(3, 'permission_block', 'vision_auth_refused', ['vision'], 'x');
+        return { stem: '합성 문제', choices: [], figure: null, answer: ANSWER, explanation: '' };
+      },
+    });
+    setTimeout(() => release(), 20);
+    const out = await runCli(['item-bank', 'text', '9100301', '9100302'], { storeDir, env: {}, itemCardFetch: async () => syntheticCard(), visionExtractor: racing });
+    expect(out.exitCode).toBe(3);
+    expect(out.stdout).toContain('vision_auth_refused');
+    expect(storeBytes(storeDir)).not.toContain(ANSWER);
+
+    const broken = new ReadableStream({ start(c) { c.error(new Error('reset')); } });
+    const ex = createVertexVisionExtractor({ token: 'invented-token', project: 'invented-project', fetchImpl: (async () => new Response(broken, { status: 200 })) as unknown as typeof fetch });
+    await expect(ex.transcribe(new Uint8Array([1]))).rejects.toThrow('vision_unreachable');
+  });
+
+  test('round 7: no --store-dir; root refuses as the worker does, before any launch; gcloud is a root-owned file only', async () => {
+    const { delegateToIsolatedWorker: delegate, qualifyGcloud } = await import('../src/delegate.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'edu-ops-entry-'));
+    const entry = join(dir, 'edu-ops.mjs');
+    writeFileSync(entry, '// synthetic worker\n');
+    chmodSync(entry, 0o644);
+    let launched = 0;
+    const opts = {
+      entryPath: entry, entryOwnerUid: uid, trustedRoot: dirname(entry),
+      visionGrant: () => ({ token: 't', project: 'invented-project' }),
+      spawner: () => { launched++; return { status: 0, stdout: '{"ok":true,"data":{"items":[]}}', stderr: '', error: undefined }; },
+    };
+    expect(() => delegate(['item-bank', 'text', '9100001', '--store-dir', dir], {}, opts)).toThrow('unknown_flag');
+    expect(() => delegate(['item-bank', 'text', '9100001', '--fresh=true'], {}, opts)).toThrow('boolean_flag_takes_no_value');
+    expect(() => delegate(['item-bank', 'text', '9100001', '--fresh', '--cache-only'], {}, opts)).toThrow('fresh_cache_only_conflict');
+    expect(launched).toBe(0);
+    const worker = await runCli(['item-bank', 'text', '9100001', '--fresh=true'], { storeDir: dir, env: {} });
+    expect(worker.stdout).toContain('boolean_flag_takes_no_value');
+    const own = mkdtempSync(join(tmpdir(), 'edu-ops-store-'));
+    const named = await runCli(['item-bank', 'text', '9100001', '--cache-only', '--store-dir', own], { env: {} });
+    expect(named.stdout).toContain('unknown_flag');
+    expect(readdirSync(own)).toEqual([]);
+
+    const sdk = mkdtempSync(join(tmpdir(), 'edu-ops-sdk-'));
+    chmodSync(sdk, 0o755);
+    const g = join(sdk, 'gcloud');
+    writeFileSync(g, '#!/bin/sh\n');
+    chmodSync(g, 0o755);
+    expect(qualifyGcloud([join(sdk, 'absent'), g], uid)).toBe(g);
+    chmodSync(g, 0o777);
+    expect(qualifyGcloud([g], uid)).toBeNull();
+    chmodSync(g, 0o755);
+    chmodSync(sdk, 0o777);
+    expect(qualifyGcloud([g], uid)).toBeNull();
+    expect(qualifyGcloud([g], uid + 1)).toBeNull();
   });
 });

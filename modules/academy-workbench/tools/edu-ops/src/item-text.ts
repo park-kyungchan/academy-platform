@@ -124,11 +124,12 @@ export function parseItemTranscript(text: string): ItemTranscript {
   if (!stem) throw transcriptInvalid('stem');
   if (!Array.isArray(o.choices) || o.choices.length > 10) throw transcriptInvalid('choices');
   const choices = o.choices.map((c) => cleanText(c, 'choices'));
-  const figure = o.figure === null || o.figure === undefined ? null : cleanText(o.figure, 'figure') || null;
+  const figure = o.figure === null || o.figure === undefined ? null : cleanText(o.figure, 'figure').replace(/\s*[\r\n]+\s*/g, ' ') || null;
   if (figure && figure.length > MAX_FIGURE_CHARS) throw transcriptInvalid('figure');
   const answer = typeof o.answer === 'number' ? String(o.answer) : cleanText(o.answer, 'answer');
   if (!answer) throw transcriptInvalid('answer');
-  const explanation = o.explanation === undefined || o.explanation === null ? '' : cleanText(o.explanation, 'explanation');
+  // An explanation is always stated by the model, "" when the card has none: a missing one is not read as none.
+  const explanation = cleanText(o.explanation, 'explanation');
   return { stem, choices, figure, answer, explanation };
 }
 
@@ -197,8 +198,16 @@ export function createVertexVisionExtractor(options: {
       // A request the service refuses (project, model, payload) fails every key alike.
       throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'vision_request_refused', ['vision'], 'Vertex AI refused the request (HTTP ' + res.status + '); check the project and model.');
     }
+    let raw: string;
     try {
-      const answer = (await res.json()) as { candidates?: { content?: { parts?: { text?: unknown; thought?: unknown }[] } }[] };
+      raw = await res.text();
+    } catch {
+      // The connection failed after the headers: a transport error of the call, not a malformed answer.
+      if (signal?.aborted) throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'item_text_aborted', ['vision'], 'Stopped after another key failed the call.');
+      throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'vision_unreachable', ['vision'], 'Vertex AI did not answer; retry later.');
+    }
+    try {
+      const answer = JSON.parse(raw) as { candidates?: { content?: { parts?: { text?: unknown; thought?: unknown }[] } }[] };
       const parts = answer?.candidates?.[0]?.content?.parts;
       if (!Array.isArray(parts)) throw new Error('shape');
       return parts.filter((p) => p && p.thought !== true && typeof p.text === 'string').map((p) => p.text as string).join('');
@@ -283,10 +292,15 @@ export async function readItemText(
       };
     } catch (error) {
       if (error instanceof EduOpsError && PER_KEY.has(error.reasonCode)) return { kind: 'failed', reasonCode: error.reasonCode };
-      if (error instanceof EduOpsError) throw error;
+      if (error instanceof EduOpsError) {
+        // Recorded here, before control returns to the pool, so no key in flight writes after it.
+        if (!fatal) { fatal = error; abort.abort(); }
+        throw error;
+      }
       return { kind: 'failed', reasonCode: 'item_text_failed' };
     }
-    // A write error stops the call.
+    // A write error stops the call; nothing is written once another key has failed the call.
+    stopIfFatal();
     try {
       deps.cache.putEnvelope({ cacheKey, tier: 'tier0_immutable', entityKind: ITEM_TEXT_ENTITY_KIND, scopeKey: key + ':' + type, payload: record });
     } catch {

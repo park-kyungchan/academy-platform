@@ -43,7 +43,7 @@ import {
   readItemBankTypes,
   readItemBankUsage,
 } from './item-bank.ts';
-import { consumeVisionFromEnv, createVertexVisionExtractor, readItemText, type VisionExtractor } from './item-text.ts';
+import { consumeVisionFromEnv, createVertexVisionExtractor, readItemText, validateItemTextInput, type VisionExtractor } from './item-text.ts';
 import {
   parseStudentSelectorArg,
   readAlimtalkList,
@@ -1792,6 +1792,15 @@ export async function runCli(
             values: new Set(['type']),
           });
           format = resolveOutputFormat(parsed.flags);
+          // The rows hold answer keys: they stay in the host-local store, never a directory named on the command line.
+          if (parsed.flags['store-dir'] !== undefined) {
+            refuse('invalid_input', 'unknown_flag', ['store-dir'], 'item-bank text uses the host-local store only.');
+          }
+          // Input and flag conflicts refuse before the store is opened.
+          validateItemTextInput({ keys: parsed.positionals, type: strFlag(parsed.flags, 'type') });
+          if (boolFlag(parsed.flags, 'fresh') && boolFlag(parsed.flags, 'cache-only')) {
+            refuse('invalid_input', 'fresh_cache_only_conflict', ['fresh', 'cache-only'], 'Pass --fresh or --cache-only, not both.');
+          }
           const res = await readItemText(
             {
               cache: getCache(),
