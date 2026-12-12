@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import type {
   DailyReportAlimtalkTransport,
@@ -155,5 +158,27 @@ describe('dailyrecord_alimtalk_r6_ontology_ledger_fences_and_reconciles', () => 
     expect(out.dispatch?.status).toBe('sent_confirmed');
     expect(st2.posts).toBe(1);
     expect(store.applied.map(a => a.action_type)).toEqual(['begin_alimtalk_dispatch', 'settle_alimtalk_dispatch']);
+  });
+
+  test('default send (no injected fence) applies begin through the ont binary and refuses a fenced attempt with 0 POSTs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'presend-ont-'));
+    const bin = join(dir, 'ont');
+    writeFileSync(bin, '#!/bin/sh\necho \'{"code":"submission_criteria","failed":["dispatch_fenced"]}\'\nexit 2\n', { mode: 0o755 });
+    const prev = process.env.EDU_OPS_ONT_BIN;
+    process.env.EDU_OPS_ONT_BIN = bin;
+    try {
+      const st = { sentKey: 0, listRows: [] as any[], posts: 0 };
+      let code = '';
+      try {
+        await sendOnce(st, undefined as any);
+      } catch (e: any) {
+        code = e?.reasonCode ?? e?.code ?? JSON.stringify(e?.details ?? e?.message ?? '');
+      }
+      expect(code).toContain('dispatch_fenced');
+      expect(st.posts).toBe(0);
+    } finally {
+      if (prev === undefined) delete process.env.EDU_OPS_ONT_BIN; else process.env.EDU_OPS_ONT_BIN = prev;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

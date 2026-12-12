@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DEFAULT_STORE_DIR, ONT_BIN } from './runner.ts';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import {
@@ -556,7 +557,7 @@ export async function runAlimtalkSend(
         plan,
         approvedPlanSha256: input.approve,
         now: nowMs,
-        ledgerFence: rt.ledgerFence,
+        ledgerFence: rt.ledgerFence ?? createOntAlimtalkLedgerFence(createOntActionApplier(defaultLedgerStoreDir(), process.env.EDU_OPS_ONT_BIN?.trim() || ONT_BIN)),
       });
 
       return redactSensitive({
@@ -661,6 +662,11 @@ function ledgerAttemptKey(studentKey: string, reportDate: string, reportSeq: str
 
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text).digest('hex');
+}
+
+/** Store dir of the `academy` ledger: `EDU_OPS_LEDGER_STORE_DIR`, else the default store dir. */
+export function defaultLedgerStoreDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.EDU_OPS_LEDGER_STORE_DIR?.trim() || DEFAULT_STORE_DIR;
 }
 
 /** Applier that runs `ont --sql-store <dir> action apply` (same call shape as `createCliOntRunner`). */
