@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import {
   ACADEMY_ORIGIN,
@@ -640,4 +642,111 @@ export async function runAlimtalkCancel(
   } catch (error) {
     mapAlimtalkRefusal(error, checked);
   }
+}
+
+// ---- Ontology dispatch ledger (`academy` v2: begin / settle / reconcile) ---------------------------
+
+export type OntActionApplier = (payload: Record<string, unknown>) => { exitCode: number; stderr: string };
+
+const LEDGER_NAMESPACE = { instance: 'academy://read', account: 'teacher' } as const;
+
+function ledgerAttemptKey(studentKey: string, reportDate: string, reportSeq: string, planSha256: string): string {
+  return `${studentKey}:${reportDate}:${reportSeq}:${planSha256.slice(0, 16)}`;
+}
+
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+/** Applier that runs `ont --sql-store <dir> action apply` (same call shape as `createCliOntRunner`). */
+export function createOntActionApplier(storeDir: string, ontBin = 'ont'): OntActionApplier {
+  return payload => {
+    const res = spawnSync(ontBin, ['--sql-store', storeDir, 'action', 'apply'], {
+      input: JSON.stringify(payload),
+      encoding: 'utf8',
+    });
+    return { exitCode: res.status ?? 1, stderr: res.stderr ?? '' };
+  };
+}
+
+/**
+ * Ledger fence applying `begin_alimtalk_dispatch` (durable, before the send POST) and
+ * `settle_alimtalk_dispatch` after verified readback. An open attempt for the same
+ * (student, report_date, report_seq) refuses `dispatch_fenced`; any other store failure
+ * refuses `reconcile_blocks_retry`, in both cases before any HTTP POST.
+ */
+export function createOntAlimtalkLedgerFence(apply: OntActionApplier, now: () => number = Date.now): AlimtalkLedgerFence {
+  const open: Array<{ key: string; reportSeq: string }> = [];
+  const studentRef = (studentKey: string) => ({
+    object_type: 'student',
+    namespace: LEDGER_NAMESPACE,
+    native_key: studentKey,
+  });
+  const attemptRef = (key: string) => ({
+    object_type: 'alimtalk_dispatch_attempt',
+    namespace: LEDGER_NAMESPACE,
+    native_key: key,
+  });
+  return {
+    async beginDispatch(ctx) {
+      const targets = ctx.targets ?? ctx.targetReportSeqs.map(reportSeq => ({ reportSeq, studentKey: null }));
+      for (const t of targets) {
+        if (!t.studentKey) throw new DailyReportAlimtalkRefusal('reconcile_blocks_retry');
+        const key = ledgerAttemptKey(t.studentKey, ctx.reportDate, t.reportSeq, ctx.planSha256);
+        const res = apply({
+          action_type: 'begin_alimtalk_dispatch',
+          request_id: `alim-begin-${key}-${now()}`,
+          parameters: {
+            attempt: attemptRef(key),
+            student: studentRef(t.studentKey),
+            student_id: t.studentKey,
+            report_date: ctx.reportDate,
+            report_seq: t.reportSeq,
+            ...(ctx.reserveDateTime ? { reserve_datetime: ctx.reserveDateTime } : {}),
+            request_ref: `alimtalk-send:${ctx.planSha256}`,
+            payload_sha256: ctx.planSha256,
+            execution_key: key,
+          },
+        });
+        if (res.exitCode !== 0) {
+          throw new DailyReportAlimtalkRefusal(
+            /dispatch_fenced|dispatch_attempt_exists/.test(res.stderr) ? 'dispatch_fenced' : 'reconcile_blocks_retry',
+          );
+        }
+        open.push({ key, reportSeq: t.reportSeq });
+      }
+    },
+    async settleDispatch(ctx) {
+      if (ctx.outcome === 'unverified') return; // stays open: reconcile against live AlimtalkList
+      for (const o of open) {
+        apply({
+          action_type: 'settle_alimtalk_dispatch',
+          request_id: `alim-settle-${o.key}-${now()}`,
+          parameters: {
+            attempt: attemptRef(o.key),
+            state: ctx.outcome,
+            ...(ctx.sentAlimKeys.length === 1 ? { sent_alim_key: String(ctx.sentAlimKeys[0]) } : {}),
+            outcome_sha256: sha256Hex(`${ctx.planSha256}:${ctx.outcome}:${ctx.sentAlimKeys.join(',')}`),
+          },
+        });
+      }
+    },
+  };
+}
+
+/** Closes an open attempt after comparing it with the live `AlimtalkList` (`reconcile_alimtalk_dispatch`). */
+export function reconcileAlimtalkDispatch(
+  apply: OntActionApplier,
+  input: { attemptKey: string; state: 'reconciled_sent' | 'reconciled_not_sent' | 'reconciled_conflict'; sentAlimKey?: number; listEvidence: string },
+): { exitCode: number; stderr: string } {
+  return apply({
+    action_type: 'reconcile_alimtalk_dispatch',
+    request_id: `alim-reconcile-${input.attemptKey}`,
+    parameters: {
+      attempt: { object_type: 'alimtalk_dispatch_attempt', namespace: LEDGER_NAMESPACE, native_key: input.attemptKey },
+      state: input.state,
+      ...(input.sentAlimKey ? { sent_alim_key: String(input.sentAlimKey) } : {}),
+      reconciliation_sha256: sha256Hex(input.listEvidence),
+    },
+  });
 }

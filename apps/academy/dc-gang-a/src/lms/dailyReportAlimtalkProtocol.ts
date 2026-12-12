@@ -102,6 +102,8 @@ export interface AlimtalkLedgerFence {
     planSha256: string;
     reportDate: string;
     targetReportSeqs: readonly string[];
+    /** Per-target `(student, report_seq)` pairs the ledger fences. */
+    targets?: ReadonlyArray<{reportSeq: string; studentKey: string | null}>;
     reserveDateTime: string;
   }): Promise<void>;
   markUncertain?(context: {planSha256: string; reasonCode: string}): Promise<void>;
@@ -1070,6 +1072,7 @@ export async function executeAlimtalkDispatch(
       planSha256: plan.planSha256,
       reportDate: plan.reportDate,
       targetReportSeqs: plan.targetReportSeqList,
+      targets: plan.targetSummary.map(t => ({reportSeq: t.reportSeq, studentKey: t.studentKey})),
       reserveDateTime: plan.reserveDateTime,
     });
   }
