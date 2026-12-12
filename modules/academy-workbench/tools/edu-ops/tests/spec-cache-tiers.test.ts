@@ -25,6 +25,9 @@ const PRINCIPAL_HTML =
   '<a href="/logout">Synthetic Teacher- [로그아웃]</a>' +
   '<form name="userForm"><input name="pri_no" value="99001"></form>' +
   '<form name="form1"><input name="g_pri_no" value="99001"><input name="g_clg_no" value="88001"><input name="g_mem_type" value="teacher"></form>';
+const SELECTOR_HTML =
+  '<html><body><input name="category_iden" value="1"><input name="make_school_key" value="88001"><input name="test_type" value="0">' +
+  '<script>var make_school_key = "88001"; var category_iden = "1"; var categ_type = "1";</script></body></html>';
 const HTML = { 'Content-Type': 'text/html; charset=utf-8' };
 
 /** Stub LMS: `requests` records every call that reaches the transport (login included). */
@@ -34,7 +37,7 @@ function fakeLms() {
   const transport: SourceTransport = async (url, init) => {
     const u = new URL(url);
     const body = typeof init.body === 'string' ? init.body : '';
-    requests.push(`${(init.method ?? 'GET').toUpperCase()} ${u.pathname}`);
+    requests.push(`${u.pathname} ${body.slice(0, 80)}`);
     if (u.pathname === '/c_login.jsp' || u.pathname === '/') return new Response(LOGIN_HTML, { status: 200, headers: HTML });
     if (u.pathname === '/servlet/controller.login.LoginServlet' || u.pathname === '/common/main.jsp')
       return new Response(PRINCIPAL_HTML, { status: 200, headers: HTML });
@@ -45,8 +48,21 @@ function fakeLms() {
         { key: '102', title: 'Synthetic Unit 2', cl1, cl2: 11, cl3: 0, cl4: 0, isFolder: true, isLazy: true },
       ]);
     }
+    if (u.pathname === '/servlet/controller.coursemanage.CourseManageServlet')
+      return new Response(PRINCIPAL_HTML, { status: 200, headers: HTML });
+    if (u.pathname === '/common/testpage/testpage_select_hwp.jsp') return new Response(SELECTOR_HTML, { status: 200, headers: HTML });
     const form = new URLSearchParams(body);
     const cmd = form.get('reqCmd') ?? u.searchParams.get('reqCmd');
+    if (u.pathname === '/servlet/controller.first.RegAppCommandServlet' && cmd === 'getStudentList')
+      return Response.json({
+        result: 'OK',
+        student_list: [{ user_key: '77001', user_name: 'Student Alpha', grade_name: 'M1', user_jumin: '000000-0000000' }],
+      });
+    if (u.pathname === '/servlet/controller.first.RegAppCommandServlet' && cmd === 'appTestingList')
+      return Response.json({
+        result: 'OK',
+        data: { testing_list: [{ ass_no: '1005', ass_name: 'DailyTest', p_no: '4002', testing_no: '6002', testing_name: 'Synthetic Daily Test', date: '2026-10-12', score: 90, o_questions: 9, questions: 10 }] },
+      });
     if (u.pathname === '/servlet/controller.first.RegAppCommandServlet' && cmd === 'getStudentExamResult') {
       const start = form.get('start_date') ?? '';
       assessmentWindows.push({ start, end: form.get('end_date') ?? '' });
@@ -124,7 +140,8 @@ describe('edu-ops cache tiers (R5-R7)', () => {
     const q = (end: string, extra: string[] = []) =>
       ['assessments', '77001', '--start-date', '2026-10-01', '--end-date', end, ...extra, '--store-dir', storeDir];
 
-    expect((await runCli(q('2026-10-15'), o)).exitCode).toBe(EXIT_OK);
+    const c0 = await runCli(q('2026-10-15'), o);
+    expect(c0.exitCode).toBe(EXIT_OK);
     expect(assessmentWindows).toEqual([{ start: '2026-10-01', end: '2026-10-15' }]);
 
     // at or before the watermark: answered locally, no request at all
@@ -155,7 +172,8 @@ describe('edu-ops cache tiers (R5-R7)', () => {
     const run = async (extra: string[] = []) =>
       JSON.parse((await runCli(['prestudy', '77001', ...extra, '--store-dir', storeDir], o)).stdout);
 
-    expect((await run()).cache.hit).toBe(false);
+    const first = await run();
+    expect(first.cache.hit).toBe(false);
 
     // inside the 10-minute window: served from cache, no request
     now += 5 * 60 * 1000;
