@@ -213,6 +213,16 @@ export function isItemTextCommand(argv: readonly string[]): boolean {
 
 export interface VisionGrant { token: string; project: string }
 
+/** True when a --cache-only answer of item-bank text names keys it could not answer (or cannot be read). */
+function itemTextHasMisses(stdout: string): boolean {
+  try {
+    const parsed = JSON.parse(stdout) as { data?: { missingKeys?: unknown } };
+    return Array.isArray(parsed.data?.missingKeys) && parsed.data.missingKeys.length > 0;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * The Vertex AI access token for the worker, from root's Google ADC (1 hour lifetime), and the project.
  * Values are never logged or returned to callers.
@@ -264,30 +274,41 @@ export function delegateToIsolatedWorker(
   const cacheOnly = argv.includes('--cache-only');
   const itemText = isItemTextCommand(argv);
   const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || cacheOnly || itemText;
-  const forwarded: Record<string, string> = { TMPDIR: WORKER_TMPDIR };
-  let secretEnv: WorkerSecretEnv = credentialFree ? {} : resolveWorkerCredentials(env, options.credentialPaths);
-  if (itemText && !cacheOnly) {
-    // The model credential only; the LMS pair never reaches this command.
-    const grant = (options.visionGrant ?? resolveVisionGrant)(env);
-    secretEnv = { EDU_OPS_VERTEX_TOKEN: grant.token };
-    forwarded.EDU_OPS_VERTEX_PROJECT = grant.project;
-  }
+  const baseForwarded: Record<string, string> = { TMPDIR: WORKER_TMPDIR };
   for (const key of FORWARDED_ENV) {
     const value = env[key]?.trim();
-    if (value) forwarded[key] = value;
+    if (value) baseForwarded[key] = value;
   }
-  const result = runIsolatedWorker(
-    {
-      entryPath,
-      args: workerArgs,
-      euid: 0,
-      ownerUid: OWNER_UID,
-      storeDir: options.storeDir ?? DEFAULT_WORKER_STORE_DIR,
-      ...(itemText ? { lockPath: ITEM_TEXT_LOCK_PATH } : {}),
-      extraNonSecretEnv: forwarded,
-    },
-    options.spawner,
-    secretEnv,
-  );
+  const launch = (args: readonly string[], secretEnv: WorkerSecretEnv, forwarded: Record<string, string>) =>
+    runIsolatedWorker(
+      {
+        entryPath,
+        args,
+        euid: 0,
+        ownerUid: OWNER_UID,
+        storeDir: options.storeDir ?? DEFAULT_WORKER_STORE_DIR,
+        ...(itemText ? { lockPath: ITEM_TEXT_LOCK_PATH } : {}),
+        extraNonSecretEnv: forwarded,
+      },
+      options.spawner,
+      secretEnv,
+    );
+
+  if (itemText && !cacheOnly) {
+    // The model credential only, and only when the cache cannot answer: a warm read (and an argument
+    // refusal) runs once with --cache-only and no token at all. The LMS pair never reaches this command.
+    if (!argv.includes('--with-answer') && !argv.includes('--fresh')) {
+      const local = launch([...workerArgs, '--cache-only'], {}, baseForwarded);
+      if (local.exitCode !== 0 || !itemTextHasMisses(local.stdout)) {
+        return { exitCode: local.exitCode, stdout: local.stdout, stderr: local.stderr };
+      }
+    }
+    const grant = (options.visionGrant ?? resolveVisionGrant)(env);
+    const result = launch(workerArgs, { EDU_OPS_VERTEX_TOKEN: grant.token }, { ...baseForwarded, EDU_OPS_VERTEX_PROJECT: grant.project });
+    return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+  }
+
+  const secretEnv: WorkerSecretEnv = credentialFree ? {} : resolveWorkerCredentials(env, options.credentialPaths);
+  const result = launch(workerArgs, secretEnv, baseForwarded);
   return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
 }

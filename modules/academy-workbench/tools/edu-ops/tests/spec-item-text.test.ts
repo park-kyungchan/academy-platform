@@ -139,17 +139,84 @@ describe('edu_ops_item_bank_text', () => {
       visionGrant: () => ({ token: 'invented-token', project: 'invented-project' }),
       spawner: (_c: string, args: readonly string[], opts: { env: Record<string, string> }) => {
         seen = { args, env: opts.env };
-        return { status: 0, stdout: '{"ok":true}\n', stderr: '', error: undefined };
+        launches.push(args.includes('--cache-only') ? 'local' : 'live');
+        return { status: 0, stdout: JSON.stringify({ ok: true, data: { items: [], ...(warm ? {} : { missingKeys: ['9100001'] }) } }), stderr: '', error: undefined };
       },
     };
-    expect(delegateToIsolatedWorker(['item-bank', 'text', '9100001'], { DC_ACADEMY_HTTP_PASSWORD: 'x', DC_ACADEMY_HTTP_USERNAME: 'y' }, base).exitCode).toBe(0);
+    const launches: string[] = [];
+    let warm = false;
+    let grants = 0;
+    const counted = { ...base, visionGrant: () => { grants++; return base.visionGrant(); } };
+    expect(delegateToIsolatedWorker(['item-bank', 'text', '9100001'], { DC_ACADEMY_HTTP_PASSWORD: 'x', DC_ACADEMY_HTTP_USERNAME: 'y' }, counted).exitCode).toBe(0);
+    expect(launches).toEqual(['local', 'live']);
+    expect(grants).toBe(1);
     expect(seen!.env.EDU_OPS_VERTEX_TOKEN).toBe('invented-token');
     expect(seen!.env.EDU_OPS_VERTEX_PROJECT).toBe('invented-project');
     expect(seen!.env.DC_ACADEMY_HTTP_PASSWORD).toBeUndefined();
     expect(seen!.args).toContain(ITEM_TEXT_LOCK_PATH);
     expect(seen!.args.join(' ')).not.toContain('invented-token');
+    // A warm read asks the cache once and never asks for a token.
+    warm = true;
+    launches.length = 0;
+    delegateToIsolatedWorker(['item-bank', 'text', '9100001'], {}, counted);
+    expect(launches).toEqual(['local']);
+    expect(grants).toBe(1);
+    expect(seen!.env.EDU_OPS_VERTEX_TOKEN).toBeUndefined();
     // --cache-only needs no grant at all.
     delegateToIsolatedWorker(['item-bank', 'text', '9100001', '--cache-only'], {}, { ...base, visionGrant: () => { throw new Error('no grant'); } });
     expect(seen!.env.EDU_OPS_VERTEX_TOKEN).toBeUndefined();
+  });
+
+  test('a transcript that mixes the answer area into the item text is refused per key and never cached', async () => {
+    const storeDir = mkdtempSync(join(tmpdir(), 'edu-ops-item-text-'));
+    const f = fakes();
+    const leaky = (): VisionExtractor => ({
+      model: 'fake-vision',
+      async transcribe() { return parseVisionTranscript(JSON.stringify({ stem: '합성 문제', choices: ['1개'], figure: '정답 : ' + ANSWER, answer: ANSWER, explanation: EXPLAIN })); },
+    });
+    const out = await runCli(['item-bank', 'text', '9100005', '9100006'], { storeDir, env: {}, itemCardFetch: f.itemCardFetch, visionExtractor: leaky });
+    expect(out.exitCode).toBe(3);
+    expect(out.stdout).toContain('item_text_all_failed');
+    expect(out.stdout).toContain('item_text_answer_in_body');
+    expect(out.stdout).not.toContain(ANSWER);
+    expect(storeBytes(storeDir)).not.toContain(ANSWER);
+  });
+
+  test('a mixed batch keeps the good keys, lists the bad ones in input order; a refused model credential stops the call with exit 3', async () => {
+    const storeDir = mkdtempSync(join(tmpdir(), 'edu-ops-item-text-'));
+    const f = fakes();
+    const { EduOpsError } = await import('../src/types.ts');
+    const fetchCard = async (url: string) => {
+      if (url.includes('9100007')) throw new EduOpsError(2, 'no_data', 'item_card_not_found', ['storage'], 'x');
+      return f.itemCardFetch(url);
+    };
+    const mixed = await runCli(['item-bank', 'text', '9100007', '9100008'], { storeDir, env: {}, itemCardFetch: fetchCard, visionExtractor: f.visionExtractor });
+    const m = JSON.parse(mixed.stdout);
+    expect(mixed.exitCode).toBe(EXIT_OK);
+    expect(m.data.items.map((i: { lectureKey: string }) => i.lectureKey)).toEqual(['9100008']);
+    expect(m.data.failures).toEqual([{ lectureKey: '9100007', reasonCode: 'item_card_not_found' }]);
+
+    let calls = 0;
+    const refused = (): VisionExtractor => ({
+      model: 'fake-vision',
+      async transcribe() { calls++; throw new EduOpsError(3, 'permission_block', 'vision_auth_refused', ['vision'], 'x'); },
+    });
+    const keys = Array.from({ length: 20 }, (_, i) => String(9200000 + i));
+    const stop = await runCli(['item-bank', 'text', ...keys], { storeDir, env: {}, itemCardFetch: f.itemCardFetch, visionExtractor: refused });
+    expect(stop.exitCode).toBe(3);
+    expect(stop.stdout).toContain('vision_auth_refused');
+    expect(calls).toBeLessThanOrEqual(8);
+  });
+
+  test('--fresh with --cache-only refuses; a different --type is a different cache entry', async () => {
+    const storeDir = mkdtempSync(join(tmpdir(), 'edu-ops-item-text-'));
+    const f = fakes();
+    const both = await runCli(['item-bank', 'text', '9100009', '--fresh', '--cache-only'], { storeDir, env: {} });
+    expect(both.stdout).toContain('fresh_cache_only_conflict');
+    await runCli(['item-bank', 'text', '9100009'], { storeDir, env: {}, itemCardFetch: f.itemCardFetch, visionExtractor: f.visionExtractor });
+    const sbj = await runCli(['item-bank', 'text', '9100009', '--type', 'sbj', '--cache-only'], { storeDir, env: {} });
+    expect(JSON.parse(sbj.stdout).data.missingKeys).toEqual(['9100009']);
+    await runCli(['item-bank', 'text', '9100009', '--fresh'], { storeDir, env: {}, itemCardFetch: f.itemCardFetch, visionExtractor: f.visionExtractor });
+    expect(f.calls.transcribe).toBe(2);
   });
 });

@@ -602,7 +602,7 @@ roster name; without --student-name the name is read from the branch roster by k
   'report official': `Usage: edu-ops report official --view <viewName> [--param key=value ...]
 
 Direct JSON ReportViewServlet read (0 writes). --param is repeatable.`,
-  'item-bank': `Usage: edu-ops item-bank <categories|types|totals|list|lectures|usage> [flags]
+  'item-bank': `Usage: edu-ops item-bank <categories|types|totals|list|lectures|text|usage> [flags]
 
 Direct-DB item bank commands (Tier 0 cached, 0 writes).
 
@@ -610,6 +610,7 @@ Subcommands:
   categories [--cl1..--cl4]                CategoryList curriculum tree
   types | totals --cl1 --cl2 --cl3 [--cl4] GetTypeTotal pattern counts
   list --cl1 --cl2 [filters]               GetExamList (50/page) + preview PNG URLs
+  text <keys...> [--type] [--with-answer]  Item stem/choices as text (Tier 0, no answers, no LMS)
   lectures <keys...>                       GetLectureList selected item details
   usage --date <d> --memo <m> <keys...>    GetLectureListLog usage history
 
