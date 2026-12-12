@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
@@ -19,6 +20,8 @@ export const OWNER_IDENTITY_PATH = '/root/.local/share/academy-owner/owner-ident
 export const DEFAULT_WORKER_ENTRY = '/opt/edu-ops/current/edu-ops.mjs' as const;
 export const DEFAULT_WORKER_STORE_DIR = '/var/lib/academy-read/edu-ops' as const;
 export const WORKER_TMPDIR = '/opt/data/tmp' as const;
+/** `item-bank text` sends no LMS request, so it never holds the LMS account lock; its own lock serializes it. */
+export const ITEM_TEXT_LOCK_PATH = '/var/lib/academy-read/item-text.lock' as const;
 
 /** Commands root runs itself; everything else runs in the worker. */
 const ROOT_LOCAL_COMMANDS: ReadonlySet<string> = new Set(['help', 'pdf']);
@@ -203,6 +206,36 @@ export function qualifyWorkerEntry(path: string, expectedOwnerUid = 0, trustedRo
   return real;
 }
 
+/** True for `item-bank text`: it reads public card images and a vision model, never the LMS. */
+export function isItemTextCommand(argv: readonly string[]): boolean {
+  return argv[0] === 'item-bank' && argv[1] === 'text';
+}
+
+export interface VisionGrant { token: string; project: string }
+
+/**
+ * The Vertex AI access token for the worker, from root's Google ADC (1 hour lifetime), and the project.
+ * Values are never logged or returned to callers.
+ */
+export function resolveVisionGrant(env: Record<string, string | undefined>): VisionGrant {
+  const run = (args: string[]) => {
+    const res = spawnSync('gcloud', args, { encoding: 'utf8', timeout: 30_000, env: { PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME ?? '/root' } });
+    return res.status === 0 ? String(res.stdout).trim() : '';
+  };
+  const project = env.EDU_OPS_VERTEX_PROJECT?.trim() || run(['config', 'get-value', 'project']);
+  const token = run(['auth', 'application-default', 'print-access-token']);
+  if (!token || !project) {
+    throw new EduOpsError(
+      EXIT_UNAVAILABLE,
+      'system_error',
+      'vision_credentials_unavailable',
+      ['gcloud_adc'],
+      'Google ADC or the gcloud project is missing on this host; run gcloud auth application-default login as root, or pass --cache-only.',
+    );
+  }
+  return { token, project };
+}
+
 export interface DelegateOptions {
   entryPath?: string;
   storeDir?: string;
@@ -212,6 +245,8 @@ export interface DelegateOptions {
   trustedRoot?: string;
   callerCwd?: string;
   spawner?: SpawnSyncLike;
+  /** Tests only: the Vertex grant of `item-bank text` (default resolveVisionGrant). */
+  visionGrant?: (env: Record<string, string | undefined>) => VisionGrant;
 }
 
 export function delegateToIsolatedWorker(
@@ -226,9 +261,17 @@ export function delegateToIsolatedWorker(
   );
   const workerArgs = prepareWorkerArgs(argv, options.callerCwd ?? process.cwd());
   // Diagnostics and offline cache reads never need the LMS: they get no credential pair at all.
-  const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || argv.includes('--cache-only');
-  const secretEnv: WorkerSecretEnv = credentialFree ? {} : resolveWorkerCredentials(env, options.credentialPaths);
+  const cacheOnly = argv.includes('--cache-only');
+  const itemText = isItemTextCommand(argv);
+  const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || cacheOnly || itemText;
   const forwarded: Record<string, string> = { TMPDIR: WORKER_TMPDIR };
+  let secretEnv: WorkerSecretEnv = credentialFree ? {} : resolveWorkerCredentials(env, options.credentialPaths);
+  if (itemText && !cacheOnly) {
+    // The model credential only; the LMS pair never reaches this command.
+    const grant = (options.visionGrant ?? resolveVisionGrant)(env);
+    secretEnv = { EDU_OPS_VERTEX_TOKEN: grant.token };
+    forwarded.EDU_OPS_VERTEX_PROJECT = grant.project;
+  }
   for (const key of FORWARDED_ENV) {
     const value = env[key]?.trim();
     if (value) forwarded[key] = value;
@@ -240,6 +283,7 @@ export function delegateToIsolatedWorker(
       euid: 0,
       ownerUid: OWNER_UID,
       storeDir: options.storeDir ?? DEFAULT_WORKER_STORE_DIR,
+      ...(itemText ? { lockPath: ITEM_TEXT_LOCK_PATH } : {}),
       extraNonSecretEnv: forwarded,
     },
     options.spawner,

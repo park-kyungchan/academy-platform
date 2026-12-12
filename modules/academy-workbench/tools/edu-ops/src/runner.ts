@@ -196,7 +196,8 @@ export interface IsolatedRunResult {
  * Executes an LMS worker under the canonical account lock and uid 10000 boundary.
  * Maps flock exit code 75 to structured `owner_account_busy` (exit 3) with 0 LMS calls.
  */
-export const WORKER_SECRET_ENV_KEYS = ['DC_ACADEMY_HTTP_USERNAME', 'DC_ACADEMY_HTTP_PASSWORD'] as const;
+/** The LMS credential pair, and the short-lived Vertex AI access token of `item-bank text` (item-text.ts). */
+export const WORKER_SECRET_ENV_KEYS = ['DC_ACADEMY_HTTP_USERNAME', 'DC_ACADEMY_HTTP_PASSWORD', 'EDU_OPS_VERTEX_TOKEN'] as const;
 export type WorkerSecretEnv = Partial<Record<(typeof WORKER_SECRET_ENV_KEYS)[number], string>>;
 
 export function runIsolatedWorker(
@@ -213,7 +214,7 @@ export function runIsolatedWorker(
         'permission_block',
         'secret_env_key_forbidden',
         ['runner'],
-        'Only the LMS credential pair may be handed to the isolated worker.',
+        'Only the LMS credential pair and the Vertex token may be handed to the isolated worker.',
       );
     }
   }

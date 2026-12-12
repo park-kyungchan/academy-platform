@@ -16,6 +16,7 @@ CLI surface and isolation
 Direct-DB item bank
 
 - R4: `edu-ops item-bank` exposes read-only direct-DB commands `categories` (`CategoryList`), `totals` (`GetTypeTotal`), `list` (`GetExamList`, 50 items per page), `lectures` (`GetLectureList`), and `usage` (`GetLectureListLog`), and resolves deterministic visual item-card URLs (`https://storage.studyq.net/data/contents/exam/...-examcard-<type>.png`). Every `item-bank` command sends 0 write-classed HTTP requests. Tests: modules/academy-workbench/tools/edu-ops/tests/spec-item-bank.test.ts (`edu_ops_r4_item_bank_reads_and_card_urls`).
+- R4a [draft]: `edu-ops item-bank text <lectureKeys...> [--type obj|sbj|des] [--cache-only] [--fresh] [--with-answer]` answers per key the item's `stem`, `choices` and a one-line `figure` note, with `model`, `cardSha256` and `extractedAt`. The LMS holds no item text (measured 2026-12-12: `examtext_key` is a passage key; the vendor print path `<key>-print.zip` holds images only, in a password-protected archive that is not opened), so on a miss the public item card PNG of R4 is transcribed once by a Vertex AI vision model (`gemini-4-neon`) and kept as a Tier 0 envelope (`cache_payload_envelope`, `entity_kind` `item_bank_text`, key `item_bank:text:v1:<key>:<type>`); a hit answers locally with 0 requests. It sends 0 LMS requests and holds no LMS credential: as root it delegates to the uid 10000 worker under its own lock `/var/lib/academy-read/item-text.lock` (never the LMS account lock) and hands over only a short-lived Vertex access token from root's Google ADC, in the spawned environment, which the worker removes from its environment on first read; `--cache-only` needs no token and names misses in `missingKeys`. Answer and explanation are never cached and never in the default answer; `--with-answer` adds them from a live transcription on stdout only and refuses with `--cache-only` (`with_answer_needs_live_read`). A key whose card is missing or whose model answer is ill-shaped is listed in `failures` (`item_card_not_found`, `item_text_transcript_invalid`) without failing the other keys; a missing or refused model credential refuses the call (`vision_unavailable`, `vision_auth_refused`, `vision_credentials_unavailable`). Tests: modules/academy-workbench/tools/edu-ops/tests/spec-item-text.test.ts (`edu_ops_item_bank_text`).
 
 3-Tier incremental `academy_read` v3 cache
 
@@ -52,6 +53,7 @@ Safety, archive boundary, and privacy
 | `edu-ops attendance [--month <YYYY-MM>] [--fresh]` | read | Tier 2 (10 minutes) |
 | `edu-ops alimtalk list [<student>] [--since <date>] [--fresh]` | read | Tier 1 (`alimtalk_dispatch`) |
 | `edu-ops item-bank categories\|totals\|list\|lectures\|usage [filters]` | read | Tier 0 (`item_bank_entry`) |
+| `edu-ops item-bank text <keys...> [--type] [--cache-only] [--with-answer]` | read (no LMS) | Tier 0 envelope (`item_bank_text`) |
 
 ### Cache bounds and exit codes
 
