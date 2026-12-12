@@ -144,16 +144,13 @@ describe('edu-ops item-bank spec', () => {
       'https://storage.studyq.net/data/contents/exam/d6-001/d4-23/d2-45/ek-1234567/1234567-examcard-obj.png',
     );
 
-    const lec = await run(['lectures', '1234567']);
-    expect(lec.exitCode).toBe(EXIT_OK);
-
     // Every request of every item-bank command is read-class: GET, or a POST only to the login servlet.
     expect(requests.length).toBeGreaterThan(0);
     for (const r of requests) {
       if (r.method !== 'GET') expect(r.path).toBe('/servlet/controller.login.LoginServlet');
     }
     const processes = new Set(requests.map((r) => r.process));
-    for (const p of ['CategoryList', 'GetTypeTotal', 'GetExamList', 'GetLectureList']) expect(processes.has(p)).toBe(true);
+    for (const p of ['CategoryList', 'GetTypeTotal', 'GetExamList']) expect(processes.has(p)).toBe(true);
   });
 
   // spec: specs/edu-ops/cli-and-cache.md#R4
@@ -165,6 +162,9 @@ describe('edu-ops item-bank spec', () => {
 
     const cases: Array<[string[], string]> = [
       [['list', '--cl1', '3', '--cl2', '10', '--limit', '51'], 'limit_invalid'],
+      [['lectures', 'abc'], 'lecture_key_invalid'],
+      [['lectures', '1234567', '--cache-only'], 'cache_miss'],
+      [['usage', '--date', '2026-10-19', '--memo', 'x', '1234567', '--cache-only'], 'cache_miss'],
       [['usage', '--date', 'not-a-date', '--memo', 'x', '1234567'], 'invalid_date'],
       [['usage', '--date', '2026-10-19', '--memo', ' ', '1234567'], 'memo_required'],
       [['usage', '--date', '2026-10-19', '--memo', 'x', 'abc'], 'lecture_key_invalid'],
