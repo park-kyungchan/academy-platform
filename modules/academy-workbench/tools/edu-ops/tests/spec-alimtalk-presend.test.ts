@@ -97,10 +97,14 @@ describe('dailyrecord_alimtalk_r6_ontology_ledger_fences_and_reconciles', () => 
     const applied: Array<Record<string, any>> = [];
     const apply: OntActionApplier = payload => {
       applied.push(payload);
+      // Same constraints the real `ont` enforces on these payloads.
+      if (!/^[A-Za-z0-9._-]+$/.test(String(payload.request_id))) return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_request"}' };
+      const ns = (payload.parameters as any).attempt.namespace.instance;
+      if (ns !== 'academy://owner') return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_parameter"}' };
       const p = payload.parameters as Record<string, any>;
       if (payload.action_type === 'begin_alimtalk_dispatch') {
         const fence = `${p.student_id}:${p.report_date}:${p.report_seq}`;
-        if (openKeys.has(fence)) return { exitCode: 1, stderr: 'dispatch_fenced' };
+        if (openKeys.has(fence)) return { exitCode: 2, stderr: '', stdout: '{"code":"submission_criteria","failed":["dispatch_fenced"]}' };
         openKeys.add(fence);
       } else {
         const [s, d, q] = String(p.attempt.native_key).split(':');

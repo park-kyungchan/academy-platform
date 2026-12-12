@@ -646,9 +646,14 @@ export async function runAlimtalkCancel(
 
 // ---- Ontology dispatch ledger (`academy` v2: begin / settle / reconcile) ---------------------------
 
-export type OntActionApplier = (payload: Record<string, unknown>) => { exitCode: number; stderr: string };
+export type OntActionApplier = (payload: Record<string, unknown>) => { exitCode: number; stderr: string; stdout?: string };
 
-const LEDGER_NAMESPACE = { instance: 'academy://read', account: 'teacher' } as const;
+const LEDGER_NAMESPACE = { instance: 'academy://owner', account: 'teacher' } as const;
+
+/** `ont` accepts request ids of `[A-Za-z0-9._-]` only. */
+function safeRequestId(id: string): string {
+  return id.replace(/[^A-Za-z0-9._-]/g, '-');
+}
 
 function ledgerAttemptKey(studentKey: string, reportDate: string, reportSeq: string, planSha256: string): string {
   return `${studentKey}:${reportDate}:${reportSeq}:${planSha256.slice(0, 16)}`;
@@ -665,7 +670,7 @@ export function createOntActionApplier(storeDir: string, ontBin = 'ont'): OntAct
       input: JSON.stringify(payload),
       encoding: 'utf8',
     });
-    return { exitCode: res.status ?? 1, stderr: res.stderr ?? '' };
+    return { exitCode: res.status ?? 1, stderr: res.stderr ?? '', stdout: res.stdout ?? '' };
   };
 }
 
@@ -695,7 +700,7 @@ export function createOntAlimtalkLedgerFence(apply: OntActionApplier, now: () =>
         const key = ledgerAttemptKey(t.studentKey, ctx.reportDate, t.reportSeq, ctx.planSha256);
         const res = apply({
           action_type: 'begin_alimtalk_dispatch',
-          request_id: `alim-begin-${key}-${now()}`,
+          request_id: safeRequestId(`alim-begin-${key}-${now()}`),
           parameters: {
             attempt: attemptRef(key),
             student: studentRef(t.studentKey),
@@ -710,7 +715,7 @@ export function createOntAlimtalkLedgerFence(apply: OntActionApplier, now: () =>
         });
         if (res.exitCode !== 0) {
           throw new DailyReportAlimtalkRefusal(
-            /dispatch_fenced|dispatch_attempt_exists/.test(res.stderr) ? 'dispatch_fenced' : 'reconcile_blocks_retry',
+            /dispatch_fenced|dispatch_attempt_exists/.test(`${res.stdout ?? ''}\n${res.stderr}`) ? 'dispatch_fenced' : 'reconcile_blocks_retry',
           );
         }
         open.push({ key, reportSeq: t.reportSeq });
@@ -721,7 +726,7 @@ export function createOntAlimtalkLedgerFence(apply: OntActionApplier, now: () =>
       for (const o of open) {
         apply({
           action_type: 'settle_alimtalk_dispatch',
-          request_id: `alim-settle-${o.key}-${now()}`,
+          request_id: safeRequestId(`alim-settle-${o.key}-${now()}`),
           parameters: {
             attempt: attemptRef(o.key),
             state: ctx.outcome,
@@ -741,7 +746,7 @@ export function reconcileAlimtalkDispatch(
 ): { exitCode: number; stderr: string } {
   return apply({
     action_type: 'reconcile_alimtalk_dispatch',
-    request_id: `alim-reconcile-${input.attemptKey}`,
+    request_id: safeRequestId(`alim-reconcile-${input.attemptKey}`),
     parameters: {
       attempt: { object_type: 'alimtalk_dispatch_attempt', namespace: LEDGER_NAMESPACE, native_key: input.attemptKey },
       state: input.state,
