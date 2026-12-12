@@ -43,6 +43,7 @@ import {
   readItemBankTypes,
   readItemBankUsage,
 } from './item-bank.ts';
+import { consumeVisionFromEnv, createVertexVisionExtractor, readItemText, validateItemTextInput, type VisionExtractor } from './item-text.ts';
 import {
   parseStudentSelectorArg,
   readAlimtalkList,
@@ -109,6 +110,9 @@ export interface CliRuntimeOverrides {
   examAssignLedgerFence?: MonthlyExamAssignLedgerFence;
   expectedExamWireHashes?: ExpectedExamWireHashes;
   pdfDeps?: PdfCliDeps;
+  /** Tests only: `item-bank text` card fetch and vision model. */
+  itemCardFetch?: (url: string) => Promise<Uint8Array>;
+  visionExtractor?: () => VisionExtractor;
 }
 
 export interface CliOutput {
@@ -598,7 +602,7 @@ roster name; without --student-name the name is read from the branch roster by k
   'report official': `Usage: edu-ops report official --view <viewName> [--param key=value ...]
 
 Direct JSON ReportViewServlet read (0 writes). --param is repeatable.`,
-  'item-bank': `Usage: edu-ops item-bank <categories|types|totals|list|lectures|usage> [flags]
+  'item-bank': `Usage: edu-ops item-bank <categories|types|totals|list|lectures|text|usage> [flags]
 
 Direct-DB item bank commands (Tier 0 cached, 0 writes).
 
@@ -606,6 +610,7 @@ Subcommands:
   categories [--cl1..--cl4]                CategoryList curriculum tree
   types | totals --cl1 --cl2 --cl3 [--cl4] GetTypeTotal pattern counts
   list --cl1 --cl2 [filters]               GetExamList (50/page) + preview PNG URLs
+  text <keys...> [--type]                 Item stem/choices/answer/explanation as text (Tier 0, no LMS)
   lectures <keys...>                       GetLectureList selected item details
   usage --date <d> --memo <m> <keys...>    GetLectureListLog usage history
 
@@ -633,6 +638,10 @@ Flags:
   'item-bank lectures': `Usage: edu-ops item-bank lectures <lectureKeys...>
 
 Fetch GetLectureList details for selected item keys (0 writes).`,
+  'item-bank text': `Usage: edu-ops item-bank text <lectureKeys...> [--type obj|sbj|des] [--cache-only] [--fresh]
+
+Stem, choices, a one-line figure note, answer and explanation of each item, transcribed once from its public
+card image by a vision model (Vertex AI) and kept in the Tier 0 cache of this host. Sends no LMS request.`,
   'item-bank usage': `Usage: edu-ops item-bank usage --date <YYYY-MM-DD> --memo <text> <lectureKeys...>
 
 Fetch GetLectureListLog usage history for item keys (0 writes).`,
@@ -697,6 +706,7 @@ Direct-DB Item Bank Commands (Tier 0 cached, 0 writes):
   item-bank types --cl1 --cl2 --cl3     GetTypeTotal pattern counts (alias: item-bank totals)
   item-bank list --cl1 --cl2 [filters]  GetExamList (50/page) + difficulty filter + storage.studyq.net PNG URLs
   item-bank lectures <keys...>          GetLectureList selected item details
+  item-bank text <keys...>              Item stem/choices/answer/explanation text (Tier 0)
   item-bank usage --date --memo <keys>  GetLectureListLog usage history
 
 Global Flags:
@@ -1776,6 +1786,43 @@ export async function runCli(
           return finish('item-bank lectures', res.data, res.cache);
         }
 
+        if (sub === 'text') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(),
+            values: new Set(['type']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          // The rows hold answer keys: they stay in the host-local store, never a directory named on the command line.
+          if (parsed.flags['store-dir'] !== undefined) {
+            refuse('invalid_input', 'unknown_flag', ['store-dir'], 'item-bank text uses the host-local store only.');
+          }
+          // Input and flag conflicts refuse before the store is opened.
+          validateItemTextInput({ keys: parsed.positionals, type: strFlag(parsed.flags, 'type') });
+          if (boolFlag(parsed.flags, 'fresh') && boolFlag(parsed.flags, 'cache-only')) {
+            refuse('invalid_input', 'fresh_cache_only_conflict', ['fresh', 'cache-only'], 'Pass --fresh or --cache-only, not both.');
+          }
+          const res = await readItemText(
+            {
+              cache: getCache(),
+              cacheOnly: boolFlag(parsed.flags, 'cache-only'),
+              fresh: boolFlag(parsed.flags, 'fresh'),
+              fetchCard: overrides.itemCardFetch,
+              extractor:
+                overrides.visionExtractor ??
+                (() => {
+                  const grant = consumeVisionFromEnv(env);
+                  if (!grant) {
+                    return refuse('system_error', 'vision_unavailable', ['vision'], 'No model credential reached this process; run edu-ops as root (it hands one over) or pass --cache-only.');
+                  }
+                  return createVertexVisionExtractor(grant);
+                }),
+              now: overrides.now,
+            },
+            { keys: parsed.positionals, type: strFlag(parsed.flags, 'type') },
+          );
+          return finish('item-bank text', res.data, res.cache);
+        }
+
         if (sub === 'usage') {
           const parsed = parseFlagsStrict(subRest, {
             booleans: new Set(),
@@ -1794,7 +1841,7 @@ export async function runCli(
           'invalid_input',
           'unknown_subcommand',
           ['item-bank'],
-          'Use item-bank categories|types|totals|list|lectures|usage.',
+          'Use item-bank categories|types|totals|list|lectures|text|usage.',
         );
       }
 
