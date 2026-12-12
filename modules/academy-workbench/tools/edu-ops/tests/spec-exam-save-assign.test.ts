@@ -12,7 +12,7 @@ import type {
   MonthlyExamSaveTransport,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/monthlyExamCuration.ts';
 import { runCli, type CliRuntimeOverrides } from '../src/cli.ts';
-import { EXIT_OK, EXIT_REFUSED, EXIT_UNAVAILABLE } from '../src/types.ts';
+import { EXIT_OK, EXIT_REFUSED } from '../src/types.ts';
 
 // All values are invented.
 const BASE_TIME = Date.UTC(2031, 2, 10, 10, 0, 0);
@@ -187,7 +187,7 @@ describe('monthly_exam_r3_decoupled_save_ab_zero_assign_calls', () => {
     expect(dry.exitCode).toBe(EXIT_OK);
     const dryData = JSON.parse(dry.stdout).data;
     expect(dryData.planSha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(JSON.stringify(dryData)).toMatch(/[a-f0-9]{64}/);
+    expect(dryData.plan.itemsSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(calls).toHaveLength(0);
 
     const noApprove = await runCli(['exam', 'save', '--draft', draftPath], overrides);
