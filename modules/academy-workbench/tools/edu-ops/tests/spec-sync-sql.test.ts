@@ -3,7 +3,8 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcademyReadCache, type OntIndexRunner } from '../src/cache.ts';
-import { EXIT_UNAVAILABLE } from '../src/types.ts';
+import { runCli } from '../src/cli.ts';
+import { EXIT_OK, EXIT_UNAVAILABLE } from '../src/types.ts';
 
 // All values are invented; no network, LMS, live store or credential is reached.
 const dirs: string[] = [];
@@ -18,9 +19,9 @@ afterEach(() => {
 
 // spec: specs/edu-ops/cli-and-cache.md#R8
 describe('edu_ops_r8_native_sql_functions_fast_path', () => {
-  test('edu_ops_r8_native_sql_functions_fast_path: composite reads answer locally with no transport request', () => {
-    const transportRequests = 0; // the cache takes no transport; a store-only read cannot reach the LMS
-    const cache = new AcademyReadCache({ storeDir: tmp() });
+  test('edu_ops_r8_native_sql_functions_fast_path: composite reads answer locally with no transport request', async () => {
+    const storeDir = tmp();
+    const cache = new AcademyReadCache({ storeDir });
     try {
       cache.upsertAssessmentResults([
         {
@@ -61,7 +62,24 @@ describe('edu_ops_r8_native_sql_functions_fast_path', () => {
     } finally {
       cache.close();
     }
-    expect(transportRequests).toBe(0);
+
+    // the brief command reads through sql_student_cache_brief; a counting transport must see no request
+    const requests: string[] = [];
+    const out = await runCli(['brief', 's-1', '--store-dir', storeDir], {
+      storeDir,
+      principal: { teacherLabel: 'Synthetic Teacher', teacherKey: '99001', collegeKey: '88001' },
+      credential: () => ({ username: 'synthetic-teacher', password: ['syn', 'pw'].join('-') }),
+      transport: async (url) => {
+        requests.push(String(url));
+        return new Response('', { status: 500 });
+      },
+      now: () => Date.parse('2026-10-15T01:00:00Z'),
+    });
+    expect(out.exitCode).toBe(EXIT_OK);
+    const json = JSON.parse(out.stdout);
+    expect(json.cache.lmsCalls).toBe(0);
+    expect(json.data.cacheBrief.assessments_count).toBe(2);
+    expect(requests).toHaveLength(0);
   });
 });
 
