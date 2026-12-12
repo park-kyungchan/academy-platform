@@ -127,7 +127,7 @@ describe('edu_ops_item_bank_text', () => {
     expect(() => parseItemTranscript('not json')).toThrow('item_text_transcript_invalid');
     expect(() => parseItemTranscript(JSON.stringify({ stem: '', choices: [] }))).toThrow('item_text_transcript_invalid');
     expect(() => parseItemTranscript(JSON.stringify({ stem: 'x', choices: 'a' }))).toThrow('item_text_transcript_invalid');
-    expect(parseItemTranscript(JSON.stringify({ stem: ' 문제 ', choices: ['가'], figure: '' }))).toEqual({ stem: '문제', choices: ['가'], figure: null });
+    expect(parseItemTranscript(JSON.stringify({ stem: ' 문제 ', choices: ['가'], figure: '', answerAreaSeen: false }))).toEqual({ stem: '문제', choices: ['가'], figure: null });
   });
 
   test('the crop: the cut is the first of two blue lines; a card without them is refused per key', async () => {
@@ -160,7 +160,7 @@ describe('edu_ops_item_bank_text', () => {
       project: 'invented-project',
       fetchImpl: (async (url: string, init: RequestInit) => {
         seen = { url, init };
-        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'thinking', thought: true }, { text: JSON.stringify({ stem: 's', choices: [], figure: null }) }] } }] }));
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'thinking', thought: true }, { text: JSON.stringify({ stem: 's', choices: [], figure: null, answerAreaSeen: false }) }] } }] }));
       }) as unknown as typeof fetch,
     });
     const t = await ex.transcribeItem(new Uint8Array([1]));
@@ -233,7 +233,7 @@ describe('edu_ops_item_bank_text', () => {
     const f = fakes();
     const leaky = (): VisionExtractor => ({
       model: 'fake-vision',
-      async transcribeItem() { return parseItemTranscript(JSON.stringify({ stem: '합성 문제', choices: ['1개'], figure: '정답 : ' + ANSWER })); },
+      async transcribeItem() { return parseItemTranscript(JSON.stringify({ stem: '합성 문제', choices: ['1개'], figure: '정답 : ' + ANSWER, answerAreaSeen: false })); },
       async transcribeAnswer() { return { answer: ANSWER, explanation: EXPLAIN }; },
     });
     const out = await runCli(['item-bank', 'text', '9100005', '9100006'], { storeDir, env: {}, itemCardFetch: f.itemCardFetch, visionExtractor: leaky });
@@ -375,5 +375,28 @@ describe('edu_ops_item_bank_text', () => {
       { lectureKey: '9100002', reasonCode: 'item_card_layout_unqualified' }, { lectureKey: '9100003', reasonCode: 'item_card_layout_unqualified' },
     ] } } as never, 'table');
     expect(mixed).toContain('| 9100003 | item_card_layout_unqualified |');
+  });
+  test('round 5: the model reports an answer area it sees, and root keeps the last of a repeated flag as the worker does', async () => {
+    // An answer line in stem colour, transcribed without its label: the model flag refuses it.
+    expect(() => parseItemTranscript(JSON.stringify({ stem: '합성 문제', choices: ['1개'], figure: null, answerAreaSeen: true }))).toThrow('item_text_answer_in_body');
+    expect(() => parseItemTranscript(JSON.stringify({ stem: '합성 문제', choices: [], figure: null }))).toThrow('item_text_transcript_invalid');
+
+    const { delegateToIsolatedWorker: delegate } = await import('../src/delegate.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'edu-ops-entry-'));
+    const entry = join(dir, 'edu-ops.mjs');
+    writeFileSync(entry, '// synthetic worker\n');
+    chmodSync(entry, 0o644);
+    let launched = 0;
+    const opts = {
+      entryPath: entry, entryOwnerUid: uid, trustedRoot: dirname(entry),
+      visionGrant: () => ({ token: 't', project: 'invented-project' }),
+      spawner: () => { launched++; return { status: 0, stdout: '{"ok":true,"data":{"items":[]}}', stderr: '', error: undefined }; },
+    };
+    expect(delegate(['item-bank', 'text', '9100001', '--cache-only', '--format', 'yaml', '--format', 'table'], {}, opts).exitCode).toBe(0);
+    expect(launched).toBe(1);
+    expect(() => delegate(['item-bank', 'text', '9100001', '--cache-only', '--format', 'table', '--format', 'yaml'], {}, opts)).toThrow('format_invalid');
+    const storeDir = mkdtempSync(join(tmpdir(), 'edu-ops-item-text-'));
+    const worker = await runCli(['item-bank', 'text', '9100001', '--cache-only', '--format', 'yaml', '--format', 'table'], { storeDir, env: {} });
+    expect(worker.stdout.startsWith('# edu-ops')).toBe(true);
   });
 });

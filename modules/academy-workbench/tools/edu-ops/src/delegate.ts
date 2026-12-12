@@ -244,9 +244,6 @@ export function readItemTextArgs(argv: readonly string[]): { rest: string[]; for
       } else if (!ITEM_TEXT_BOOLEAN_FLAGS.has(name) || eq > 0) {
         throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'unknown_flag', [name], 'Run "edu-ops item-bank text --help".');
       }
-      if (name === 'format' && value !== 'json' && value !== 'table') {
-        throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'format_invalid', ['format'], 'Use --format json or table.');
-      }
       if (name === 'type') type = value;
       // As the worker reads it: an explicit --format decides; --json alone means json (the default).
       if (name === 'format') { format = value; continue; }
@@ -257,6 +254,10 @@ export function readItemTextArgs(argv: readonly string[]): { rest: string[]; for
     }
     keys.push(arg);
     rest.push(arg);
+  }
+  // As in the worker, a repeated value flag keeps its last value, and only that value is checked.
+  if (format !== undefined && format !== 'json' && format !== 'table') {
+    throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'format_invalid', ['format'], 'Use --format json or table.');
   }
   validateItemTextInput({ keys, type });
   return { rest, format };

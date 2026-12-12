@@ -83,7 +83,8 @@ export const ITEM_TEXT_PROMPT = [
   'This image is the question part of one Korean elementary math item: the stem, then the choices.',
   'Transcribe exactly as printed, in Korean. Write fractions as a/b and mixed numbers as "2 1/3"; keep units and the signs × ÷ − as printed.',
   'Answer only JSON: {"stem": string, "choices": [string] (without the circled numbers; [] when there are none),',
-  '"figure": string|null (one short sentence describing a picture, table or graph the item needs, else null)}.',
+  '"figure": string|null (one short sentence describing a picture, table or graph the item needs, else null),',
+  '"answerAreaSeen": boolean (true when the image shows any answer, 정답, 해설, solution or worked result of the item, in any colour; else false)}.',
 ].join(' ');
 export const ANSWER_TEXT_PROMPT = [
   'This image is one Korean elementary math item card; its last part is 정답 and 해설.',
@@ -140,7 +141,10 @@ export function parseItemTranscript(text: string): ItemTranscript {
   const choices = o.choices.map((c) => cleanText(c, 'choices'));
   const figure = o.figure === null || o.figure === undefined ? null : cleanText(o.figure, 'figure') || null;
   if (figure && figure.length > MAX_FIGURE_CHARS) throw transcriptInvalid('figure');
-  // A second guard behind the crop: the labels of the answer area never belong to the item text.
+  // Guards behind the crop, which no pixel rule makes complete (the stem ink itself is a navy black):
+  // the model reports any answer area it sees, and the labels of the answer area never belong to the item text.
+  if (typeof o.answerAreaSeen !== 'boolean') throw transcriptInvalid('answerAreaSeen');
+  if (o.answerAreaSeen) throw answerLeak('answerAreaSeen');
   if (ANSWER_MARKERS.test(stem)) throw answerLeak('stem');
   if (choices.some((c) => ANSWER_MARKERS.test(c))) throw answerLeak('choices');
   if (figure && ANSWER_MARKERS.test(figure)) throw answerLeak('figure');
