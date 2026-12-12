@@ -110,7 +110,7 @@ describe('dailyrecord_alimtalk_r6_ontology_ledger_fences_and_reconciles', () => 
         return { exitCode: 0, stderr: '' };
       }
       const ns = pr.attempt.namespace.instance;
-      if (ns !== 'academy://owner' || !registered.has(pr.student_id ?? '')) return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_parameter"}' };
+      if (ns !== 'academy://owner' || (payload.action_type === 'begin_alimtalk_dispatch' && !registered.has(pr.student_id))) return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_parameter"}' };
       const p = payload.parameters as Record<string, any>;
       if (payload.action_type === 'begin_alimtalk_dispatch') {
         const fence = `${p.student_id}:${p.report_date}:${p.report_seq}`;
