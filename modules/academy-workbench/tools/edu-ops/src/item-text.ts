@@ -18,8 +18,8 @@ import { EXIT_REFUSED, EXIT_UNAVAILABLE, EduOpsError, refuse, type CacheMeta } f
  * No LMS request is sent: the card lives on public storage, and no LMS credential is needed.
  */
 
-/** v2: text made from the card cut above its answer area (card-crop.ts); v1 rows (full card) are never read. */
-export const ITEM_TEXT_CACHE_VERSION = 'v2' as const;
+/** v3: text from the cut card, checked by the model's answerAreaSeen flag; v1 (full card) and v2 (no flag) rows are never read. */
+export const ITEM_TEXT_CACHE_VERSION = 'v3' as const;
 export const ITEM_TEXT_ENTITY_KIND = 'item_bank_text' as const;
 export const DEFAULT_VISION_MODEL = 'gemini-4-neon' as const;
 export const MAX_ITEM_TEXT_KEYS = 200;

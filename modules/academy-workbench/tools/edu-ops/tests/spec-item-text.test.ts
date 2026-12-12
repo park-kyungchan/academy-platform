@@ -399,4 +399,12 @@ describe('edu_ops_item_bank_text', () => {
     const worker = await runCli(['item-bank', 'text', '9100001', '--cache-only', '--format', 'yaml', '--format', 'table'], { storeDir, env: {} });
     expect(worker.stdout.startsWith('# edu-ops')).toBe(true);
   });
+  test('round 6: rows are keyed v3, so rows of earlier builds (v1 full card, v2 without answerAreaSeen) are never read', async () => {
+    const storeDir = mkdtempSync(join(tmpdir(), 'edu-ops-item-text-'));
+    const f = fakes();
+    const out = await runCli(['item-bank', 'text', '9100201'], { storeDir, env: {}, itemCardFetch: f.itemCardFetch, visionExtractor: f.visionExtractor });
+    expect(out.exitCode).toBe(0);
+    expect(storeBytes(storeDir)).toContain('item_bank:text:v3:9100201:obj');
+    expect(storeBytes(storeDir)).not.toContain('item_bank:text:v2:');
+  });
 });
