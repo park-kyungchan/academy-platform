@@ -1006,6 +1006,12 @@ export async function executeAlimtalkDispatch(
     throw new DailyReportAlimtalkRefusal('user_approval_required');
   }
   validateReserveDateTime(plan.reserveDateTime);
+  if (plan.sendPayload.reserveDateTime !== plan.reserveDateTime ||
+      plan.sendPayload.schoolKey !== plan.schoolKey ||
+      plan.sendPayload.sendUserKey !== plan.sendUserKey ||
+      plan.sendPayload.reportDate !== plan.reportDate) {
+    throw new DailyReportAlimtalkRefusal('approval_plan_mismatch');
+  }
   const recomputed = computeAlimtalkPlanSha256({
     schoolKey: plan.schoolKey,
     sendUserKey: plan.sendUserKey,
@@ -1400,8 +1406,8 @@ export async function cancelScheduledAlimtalk(
       };
     }
     const afterRows = parseAlimtalkListHtml(afterListResp.body);
-    const stillActiveReserved = afterRows.some(r => r.alimKey === plan.alimKey && r.isReserved && !r.isCancelled);
-    if (stillActiveReserved) {
+    const matchingAfter = afterRows.filter(r => r.alimKey === plan.alimKey);
+    if (matchingAfter.length !== 1 || !matchingAfter[0]!.isCancelled) {
       return {
         status: 'unverified',
         effectStatus: 'uncertain',
