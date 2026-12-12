@@ -12,7 +12,6 @@ import {
   cismWeek,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/cismWeeklyProtocol.ts';
 import { runCli, type CliRuntimeOverrides } from '../src/cli.ts';
-import { EXIT_OK, EXIT_REFUSED, EXIT_UNAVAILABLE } from '../src/types.ts';
 
 // Invented identities only; no network, LMS, live store or credential.
 const PRINCIPAL: AcademyPrincipal = {
@@ -363,7 +362,12 @@ function createFakeLmsTransport(options?: {
       }
     }
 
-    if (parsed.pathname === '/servlet/controller.common.ReportViewServlet' && pProcess === 'GaReportView') {
+    if (parsed.pathname === '/servlet/controller.coursemanage.TextBookManageServlet' && reqCmd === 'getCourseBookReport') {
+      const blocks: Record<string, Array<Record<string, string>>> = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`block${i + 1}`, [{ '1': `synthetic-${i + 1}` }]]));
+      blocks.block1 = [{ '1': 'Synthetic Book', '4': 'Student Alpha' }];
+      return new Response('<body>SERVER_RET = OK<BR>' + JSON.stringify(blocks) + '<END_DATA></body>');
+    }
+    if (parsed.pathname === '/servlet/controller.common.ReportViewServlet') {
       return new Response('<body>SERVER_RET = OK<BR>' + JSON.stringify({ block1: [{ '1': 'Synthetic unit summary', '2': '2031.01.01', '3': 'Student Alpha' }], block2: [{ '1': '1' }] }) + '<END_DATA></body>', {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
@@ -548,13 +552,13 @@ describe('edu_ops_r1_cli_contract_and_exit_codes', () => {
     writeFileSync(lockPath, '');
 
     const ver = await runCli(['--version']);
-    expect(ver.exitCode).toBe(EXIT_OK);
+    expect(ver.exitCode).toBe(0);
     const verJson = JSON.parse(ver.stdout);
     expect(verJson.ok).toBe(true);
     expect(verJson.status).toBe('ok');
 
-    const doc = await runCli(['doctor', '--store-dir', storeDir], { lockPath });
-    expect(doc.exitCode).toBe(EXIT_OK);
+    const doc = await runCli(['doctor', '--store-dir', storeDir], { lockPath, env: {}, sessionCachePath: join(storeDir, 'session.json') });
+    expect(doc.exitCode).toBe(0);
     expect(JSON.parse(doc.stdout).cache.lmsCalls).toBe(0);
 
     // exit 2: input refusals are machine-readable objects
@@ -564,9 +568,9 @@ describe('edu_ops_r1_cli_contract_and_exit_codes', () => {
       [['doctor', 'extra', '--store-dir', storeDir], 'unexpected_positional_arguments'],
     ] as const) {
       const res = await runCli([...argv]);
-      expect(res.exitCode).toBe(EXIT_REFUSED);
+      expect(res.exitCode).toBe(2);
       const j = JSON.parse(res.stdout);
-      expect(j).toMatchObject({ ok: false, status: 'refused', exitCode: EXIT_REFUSED, reasonCode: code });
+      expect(j).toMatchObject({ ok: false, status: 'refused', exitCode: 2, reasonCode: code });
       expect(typeof j.causeClass).toBe('string');
       expect(Array.isArray(j.checked)).toBe(true);
       expect(typeof j.nextAction).toBe('string');
@@ -583,8 +587,8 @@ describe('edu_ops_r1_cli_contract_and_exit_codes', () => {
       transport: failing,
       now: () => Date.parse('2026-10-15T01:00:00Z'),
     });
-    expect(down.exitCode).toBe(EXIT_UNAVAILABLE);
-    expect(JSON.parse(down.stdout)).toMatchObject({ ok: false, status: 'unavailable', exitCode: EXIT_UNAVAILABLE });
+    expect(down.exitCode).toBe(3);
+    expect(JSON.parse(down.stdout)).toMatchObject({ ok: false, status: 'unavailable', exitCode: 3, causeClass: 'system_error', reasonCode: 'academy_transport_failed', checked: ['edu-ops'], nextAction: 'Inspect edu-ops doctor output and resolve the runtime condition before retrying.' });
 
     // --format table is compact Markdown, not JSON
     const { transport } = createFakeLmsTransport();
@@ -595,8 +599,8 @@ describe('edu_ops_r1_cli_contract_and_exit_codes', () => {
       transport,
       now: () => Date.parse('2026-10-15T01:00:00Z'),
     });
-    expect(table.exitCode).toBe(EXIT_OK);
-    expect(table.stdout.startsWith('#')).toBe(true);
+    expect(table.exitCode).toBe(0);
+    expect(table.stdout).toMatch(/^# edu-ops alimtalk list \[tier=.*\]\n\n\| .+ \|\n\| ---.*\|\n\| .+ \|\n$/);
   });
 });
 
@@ -614,7 +618,7 @@ describe('edu_ops_r3_read_parity_across_twelve_domains', () => {
     };
     const run = async (argv: string[]) => {
       const res = await runCli([...argv, '--store-dir', storeDir], o);
-      expect({ argv, exit: res.exitCode }).toEqual({ argv, exit: EXIT_OK });
+      expect({ argv, exit: res.exitCode }).toEqual({ argv, exit: 0 });
       return JSON.parse(res.stdout);
     };
 
@@ -661,8 +665,26 @@ describe('edu_ops_r3_read_parity_across_twelve_domains', () => {
     const brief = await run(['brief', '77001']);
     expect(brief.cache.lmsCalls).toBe(0);
 
-    // the requests counted: every read above was a read (no write route reached)
-    expect(requests.length).toBeGreaterThan(0);
+    const book = await run(['report', 'book', '77001', '--course-key', '3001', '--book-no', '501']);
+    for (let i = 1; i <= 12; i++) {
+      expect(book.data.raw[`block${i}`]).toEqual(i === 1 ? [{ '1': 'Synthetic Book', '4': 'Student Alpha' }] : [{ '1': `synthetic-${i}` }]);
+    }
+    const views: Array<[string, string[]]> = [
+      ...['DiagReportView', 'FaView', 'GaReportView', 'NaScoreResultView'].map((view): [string, string[]] => [view, ['testingNo=6101', 'studentKey=77001', 'classNo=0']]),
+      ['NewStudentReportView', ['paperNo=4001', 'applyCode=synthetic', 'collegeKey=88001']],
+      ['SmartBookReportView', ['bookCode=synthetic', 'studentKey=77001']],
+    ];
+    for (const [view, params] of views) {
+      const before = requests.length;
+      const report = await run(['report', 'official', '--view', view, ...params.flatMap((p) => ['--param', p])]);
+      expect(report.data).toMatchObject({ view, report: { block2: [{ '1': '1' }] } });
+      const sent = requests.slice(before).filter((r) => r.path.endsWith('ReportViewServlet'));
+      expect(sent).toHaveLength(1);
+      expect(new URLSearchParams(sent[0]!.body).get('p_process')).toBe(view);
+    }
+    expect(requests.filter((r) => r.path.endsWith('TextBookManageServlet') && new URLSearchParams(r.body).get('reqCmd') === 'getCourseBookReport')).toHaveLength(1);
+    // Every read above was a read (no write route reached).
+    expect(requests.length).toBe(88);
     expect(requests.some((r) => r.path.includes('Save'))).toBe(false);
   });
 });
