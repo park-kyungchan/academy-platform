@@ -335,7 +335,7 @@ export async function readStudent(
     }
   }
   if (rt.cacheOnly) {
-    refuse('invalid_input', 'cache_miss', ['academy_read', cacheKey], 'Student data not cached locally.');
+    refuse('invalid_input', 'cache_miss', ['academy_read', 'student'], 'Student data not cached locally.');
   }
 
   const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
@@ -530,7 +530,7 @@ export async function readTextbookResults(
     }
   }
   if (rt.cacheOnly) {
-    refuse('invalid_input', 'cache_miss', ['academy_read', cacheKey], 'Textbook results not cached locally.');
+    refuse('invalid_input', 'cache_miss', ['academy_read', 'textbook_results'], 'Textbook results not cached locally.');
   }
 
   const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
@@ -1642,7 +1642,7 @@ export async function readDailyRecord(
     refuse(
       'invalid_input',
       includesToday ? 'cache_stale_or_missing' : 'cache_miss',
-      ['academy_read', cacheKey],
+      ['academy_read', 'dailyrecord'],
       'DailyRecord is not cached locally (or today snapshot expired).',
     );
   }
