@@ -18,7 +18,8 @@ const CANCEL = 'p_process=cancelAlimtalk';
 interface World {
   sentKey: number;
   reserve: 'Y' | 'N';
-  rows: Array<{ alimKey: number; status: string }>;
+  rows: Array<{ alimKey: number; status: string; sender?: string }>;
+  cancelReadbackStatus: string;
   posts: Array<{ path: string; body: string; headers: Record<string, string> }>;
   sendReply: () => string;
   cancelReply: string;
@@ -26,7 +27,7 @@ interface World {
   authChecks: number;
 }
 function world(): World {
-  return { sentKey: 0, reserve: 'N', rows: [], posts: [], sendReply: () => JSON.stringify({ result: 'OK' }), cancelReply: JSON.stringify({ result: 'OK' }), sendThrows: false, authChecks: 0 };
+  return { sentKey: 0, reserve: 'N', rows: [], posts: [], sendReply: () => JSON.stringify({ result: 'OK' }), cancelReply: JSON.stringify({ result: 'OK' }), cancelReadbackStatus: '취소', sendThrows: false, authChecks: 0 };
 }
 function pageHtml(w: World): string {
   const entries = [{
@@ -38,7 +39,7 @@ function pageHtml(w: World): string {
 function listHtml(rows: World['rows']): string {
   const trs = rows.map(r =>
     `<tr data-alim-key="${r.alimKey}" data-report-seq="551001" data-stu-pri-no="9000001" data-report-date="${DATE}">` +
-    `<td>${DATE} 18:00</td><td>Student A</td><td>StudyReport</td><td>${r.status}</td><td>Teacher</td></tr>`).join('');
+    `<td>${DATE} 18:00</td><td>Student A</td><td>StudyReport</td><td>${r.status}</td><td>${r.sender ?? 'Synthetic Teacher'}</td></tr>`).join('');
   return `<html><body><table><thead><tr><th>D</th><th>S</th><th>T</th><th>St</th><th>Se</th></tr></thead><tbody>${trs || '<tr><td colspan="5">조회된 데이터가 없습니다</td></tr>'}</tbody></table></body></html>`;
 }
 function transport(w: World): DailyReportAlimtalkTransport {
@@ -63,7 +64,7 @@ function transport(w: World): DailyReportAlimtalkTransport {
         return { status: 200, body: reply };
       }
       if (path.includes(CANCEL)) {
-        if (this && w.cancelReply.includes('"OK"')) { w.rows = [{ alimKey: 9101, status: '취소' }]; w.sentKey = 0; }
+        if (this && w.cancelReply.includes('"OK"')) { w.rows = [{ alimKey: 9101, status: w.cancelReadbackStatus }]; w.sentKey = 0; }
         return { status: 200, body: w.cancelReply };
       }
       return { status: 400, body: '' };
@@ -132,6 +133,18 @@ describe('dailyrecord_alimtalk_r7_send_multi_study_report_immediate_and_schedule
     expect(out.dispatch?.status).toBe('scheduled_confirmed');
   });
 
+  test('a modified payload reservation refuses the original approval with 0 POSTs', async () => {
+    const w = world(); const runtime = rt(w, []);
+    const p = await runAlimtalkSend(runtime, { dryRun: true, reportDate: DATE, targetReportSeqs: ['551001'], reserveDateTime: '2031-04-15 08:30' });
+    const dir = mkdtempSync(join(tmpdir(), 'send-spec-'));
+    try {
+      const path = join(dir, 'plan.json');
+      writeFileSync(path, JSON.stringify({ ...p.plan, sendPayload: { ...p.plan!.sendPayload, reserveDateTime: 'invalid' } }));
+      expect(await code(runAlimtalkSend(runtime, { planPath: path, approve: p.planSha256 }))).toContain('approval_plan_mismatch');
+      expect(w.posts.length).toBe(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('a malformed reserve time refuses with 0 POSTs', async () => {
     const w = world();
     const c = await code(sendWith(w, [], '2031-04-15T08:30'));
@@ -186,6 +199,20 @@ describe('dailyrecord_alimtalk_r8_cancel_scheduled_alimtalk_only', () => {
     const c = await code(runAlimtalkCancel(rt(w, []), { alimKey: '9101', reportDate: DATE, allReportSeqs: ['551001'], targetReportSeqs: ['551001'], approve: p.planSha256 }));
     expect(c).toContain('alimtalk_not_cancellable');
     expect(w.posts.length).toBe(0);
+  });
+  test('a foreign sender cannot be cancelled by key', async () => {
+    const w = world(); w.rows = [{ alimKey: 9101, status: '예약발송', sender: 'Another Teacher' }];
+    const p = await runAlimtalkCancel(rt(w, []), { alimKey: '9101', dryRun: true });
+    expect(await code(runAlimtalkCancel(rt(w, []), { alimKey: '9101', approve: p.planSha256 }))).toContain('alimtalk_not_cancellable');
+    expect(w.posts.length).toBe(0);
+  });
+  test('a delivered readback does not confirm cancellation', async () => {
+    const w = world(); w.rows = [{ alimKey: 9101, status: '예약발송' }]; w.cancelReadbackStatus = '발송완료';
+    const p = await runAlimtalkCancel(rt(w, []), { alimKey: '9101', dryRun: true });
+    const result = await runAlimtalkCancel(rt(w, []), { alimKey: '9101', approve: p.planSha256 });
+    expect(w.posts.length).toBe(1);
+    expect(result.cancel?.status).toBe('unverified');
+    expect((result.cancel as any)?.reasonCode).toBe('readback_unconfirmed');
   });
   test('without the plan digest nothing is sent', async () => {
     const w = world();

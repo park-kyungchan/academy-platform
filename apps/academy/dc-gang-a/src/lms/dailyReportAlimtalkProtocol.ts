@@ -1006,6 +1006,12 @@ export async function executeAlimtalkDispatch(
     throw new DailyReportAlimtalkRefusal('user_approval_required');
   }
   validateReserveDateTime(plan.reserveDateTime);
+  if (plan.sendPayload.reserveDateTime !== plan.reserveDateTime ||
+      plan.sendPayload.schoolKey !== plan.schoolKey ||
+      plan.sendPayload.sendUserKey !== plan.sendUserKey ||
+      plan.sendPayload.reportDate !== plan.reportDate) {
+    throw new DailyReportAlimtalkRefusal('approval_plan_mismatch');
+  }
   const recomputed = computeAlimtalkPlanSha256({
     schoolKey: plan.schoolKey,
     sendUserKey: plan.sendUserKey,
@@ -1260,6 +1266,7 @@ export function planCancelAlimtalk(input: {
 
 export interface CancelScheduledAlimtalkParams {
   alimKey: number | string;
+  principalLabel?: string;
   approvedPlanSha256?: string;
   reportDate?: string;
   allReportSeqList?: readonly string[];
@@ -1315,6 +1322,11 @@ export async function cancelScheduledAlimtalk(
     throw new DailyReportAlimtalkRefusal('alimtalk_list_unreadable', {httpStatus: listResp.status});
   }
   const listRows = parseAlimtalkListHtml(listResp.body);
+  const matchingRows = listRows.filter(r => r.alimKey === plan.alimKey);
+  if (!params.principalLabel?.trim() || matchingRows.length !== 1 ||
+      matchingRows[0]!.sender !== params.principalLabel.trim()) {
+    throw new DailyReportAlimtalkRefusal('alimtalk_not_cancellable', {alimKey: plan.alimKey});
+  }
   let verifiedReserved = listRows.some(r => r.alimKey === plan.alimKey && r.isReserved && !r.isCancelled);
   let explicitlyNonCancellable = listRows.some(r => r.alimKey === plan.alimKey && (!r.isReserved || r.isCancelled));
 
@@ -1400,8 +1412,8 @@ export async function cancelScheduledAlimtalk(
       };
     }
     const afterRows = parseAlimtalkListHtml(afterListResp.body);
-    const stillActiveReserved = afterRows.some(r => r.alimKey === plan.alimKey && r.isReserved && !r.isCancelled);
-    if (stillActiveReserved) {
+    const matchingAfter = afterRows.filter(r => r.alimKey === plan.alimKey);
+    if (matchingAfter.length !== 1 || !matchingAfter[0]!.isCancelled) {
       return {
         status: 'unverified',
         effectStatus: 'uncertain',
