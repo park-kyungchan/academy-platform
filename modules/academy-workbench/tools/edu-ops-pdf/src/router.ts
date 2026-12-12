@@ -194,6 +194,10 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
 
     let info = await vm.getStatus();
     let startedVm = false;
+    // Tier 2 is reachable over Tailscale only: a VM that carries a public IP is refused (R8).
+    if (info.hasPublicIp) {
+      throw new PdfRouterError('gcp_vm_public_ip', { executor: 'gcp_windows_vm' });
+    }
 
     if (info.status !== 'RUNNING') {
       if (STOPPED_VM_STATES.has(info.status)) {
