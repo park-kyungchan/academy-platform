@@ -964,6 +964,7 @@ export interface ExecuteAlimtalkDispatchParams {
   approvedPlanSha256?: string;
   now?: number;
   ledgerFence?: AlimtalkLedgerFence;
+  updateCache?: (rows: readonly {alimKey: number; studentKey: string; reportSeq: string; reportDate: string; isReserve: boolean}[]) => void;
 }
 
 export type ExecuteAlimtalkDispatchResult =
@@ -1148,7 +1149,6 @@ export async function executeAlimtalkDispatch(
       transport.get(ALIMTALK_LIST_PATH),
     ]);
     if (postPageResp.status < 200 || postPageResp.status >= 300 || postListResp.status < 200 || postListResp.status >= 300) {
-      await ledgerFence?.settleDispatch?.({planSha256: plan.planSha256, outcome: 'unverified', sentAlimKeys: []});
       return {
         status: 'unverified',
         effectStatus: 'uncertain',
@@ -1164,30 +1164,30 @@ export async function executeAlimtalkDispatch(
     const postPage = parseSendStudyReportAlimtalkPage(postPageResp.body);
     const postList = parseAlimtalkListHtml(postListResp.body);
     const postBySeq = new Map(postPage.allList.map(e => [e.report_seq, e]));
-    const activePostRows = postList.filter(r => !r.isCancelled);
-
     const sentAlimKeys: number[] = [];
-    let allConfirmed = true;
+    const cacheRows: Array<{alimKey: number; studentKey: string; reportSeq: string; reportDate: string; isReserve: boolean}> = [];
+    let allConfirmed = postPage.reportDate === plan.reportDate;
     for (const seq of plan.targetReportSeqList) {
       const entry = postBySeq.get(seq);
-      const priorKey = priorKeyBySeq.get(seq) ?? 0;
-      const pageConfirmed = entry !== undefined && entry.sent_alim_key > 0 && (!plan.allowResend || entry.sent_alim_key !== priorKey);
-      const listRow = activePostRows.find(r =>
-        (r.reportSeq && r.reportSeq === seq)
-        || (entry?.sent_alim_key && r.alimKey === entry.sent_alim_key)
-        || (r.reportDate === plan.reportDate && entry?.stu_pri_no && r.studentKey === entry.stu_pri_no),
-      );
-      if (pageConfirmed && entry) {
-        sentAlimKeys.push(entry.sent_alim_key);
-      } else if (listRow && listRow.alimKey && listRow.alimKey > 0) {
-        sentAlimKeys.push(listRow.alimKey);
-      } else if (!listRow) {
+      const target = plan.targetSummary.find(t => t.reportSeq === seq);
+      const rows = postList.filter(r => r.alimKey === entry?.sent_alim_key && !r.isCancelled);
+      const row = rows.length === 1 ? rows[0] : undefined;
+      const reserved = plan.mode === 'scheduled';
+      if (!entry || !target?.studentKey || entry.stu_pri_no !== target.studentKey ||
+          entry.sent_alim_key <= 0 || (plan.allowResend && entry.sent_alim_key === priorKeyBySeq.get(seq)) ||
+          entry.sent_is_reserve !== reserved || !row || row.isReserved !== reserved ||
+          (!reserved && !/발송완료|전송완료|sent|delivered|success/i.test(row.status ?? '')) ||
+          (row.reportSeq !== null && row.reportSeq !== seq) ||
+          (row.studentKey !== null && row.studentKey !== target.studentKey) ||
+          (row.reportDate !== null && row.reportDate !== plan.reportDate)) {
         allConfirmed = false;
+        continue;
       }
+      sentAlimKeys.push(entry.sent_alim_key);
+      cacheRows.push({alimKey: entry.sent_alim_key, studentKey: target.studentKey, reportSeq: seq, reportDate: plan.reportDate, isReserve: reserved});
     }
 
     if (!allConfirmed) {
-      await ledgerFence?.settleDispatch?.({planSha256: plan.planSha256, outcome: 'unverified', sentAlimKeys});
       return {
         status: 'unverified',
         effectStatus: 'uncertain',
@@ -1202,6 +1202,7 @@ export async function executeAlimtalkDispatch(
     }
 
     const confirmedStatus = plan.mode === 'scheduled' ? 'scheduled_confirmed' as const : 'sent_confirmed' as const;
+    params.updateCache?.(cacheRows);
     await ledgerFence?.settleDispatch?.({planSha256: plan.planSha256, outcome: confirmedStatus, sentAlimKeys});
     return {
       status: confirmedStatus,
@@ -1214,7 +1215,6 @@ export async function executeAlimtalkDispatch(
       automaticRetryAllowed: false,
     };
   } catch {
-    await ledgerFence?.settleDispatch?.({planSha256: plan.planSha256, outcome: 'unverified', sentAlimKeys: []});
     return {
       status: 'unverified',
       effectStatus: 'uncertain',

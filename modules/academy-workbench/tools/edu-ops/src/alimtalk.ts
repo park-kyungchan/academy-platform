@@ -1,3 +1,4 @@
+import type { AcademyReadCache } from './cache.ts';
 import { createHash } from 'node:crypto';
 import { ONT_BIN } from './runner.ts';
 import { spawnSync } from 'node:child_process';
@@ -51,6 +52,7 @@ export interface AlimtalkCommandRuntime {
   noSessionCache?: boolean;
   alimtalkTransport?: DailyReportAlimtalkTransport;
   ledgerFence?: AlimtalkLedgerFence;
+  cache?: () => AcademyReadCache;
   now?: () => number;
 }
 
@@ -558,6 +560,12 @@ export async function runAlimtalkSend(
         approvedPlanSha256: input.approve,
         now: nowMs,
         ledgerFence: rt.ledgerFence ?? defaultLedgerFence(),
+        updateCache: (rows) => rt.cache?.().upsertAlimtalkDispatches(rows.map(row => ({
+          alim_key: String(row.alimKey), student_id: row.studentKey, report_seq: row.reportSeq,
+          report_date: row.reportDate, is_reserve: row.isReserve, sent_datetime: null,
+          status: row.isReserve ? 'scheduled_confirmed' : 'sent_confirmed', template_kind: null,
+          teacher_id: rt.principal.teacherKey,
+        }))),
       });
 
       return redactSensitive({
@@ -749,7 +757,7 @@ export function createOntAlimtalkLedgerFence(apply: OntActionApplier, now: () =>
     async settleDispatch(ctx) {
       if (ctx.outcome === 'unverified') return; // stays open: reconcile against live AlimtalkList
       for (const o of open) {
-        apply({
+        const result = apply({
           action_type: 'settle_alimtalk_dispatch',
           request_id: safeRequestId(`alim-settle:${o.key}:${now()}`),
           parameters: {
@@ -759,6 +767,7 @@ export function createOntAlimtalkLedgerFence(apply: OntActionApplier, now: () =>
             outcome_sha256: sha256Hex(`${ctx.planSha256}:${ctx.outcome}:${ctx.sentAlimKeys.join(',')}`),
           },
         });
+        if (result.exitCode !== 0) throw new DailyReportAlimtalkRefusal('reconcile_blocks_retry');
       }
     },
   };

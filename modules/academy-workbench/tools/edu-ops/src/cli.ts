@@ -903,6 +903,7 @@ export async function runCli(
           noSessionCache,
           alimtalkTransport: overrides.alimtalkTransport,
           ledgerFence: overrides.alimtalkLedgerFence,
+          cache: overrides.alimtalkTransport && preStoreDir === DEFAULT_STORE_DIR && !overrides.sqlitePath ? undefined : getCache,
           now: overrides.now,
         };
       };
