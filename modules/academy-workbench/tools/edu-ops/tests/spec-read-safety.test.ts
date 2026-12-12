@@ -132,6 +132,21 @@ function allFileText(dir: string): string {
 
 // spec: specs/edu-ops/cli-and-cache.md#R12
 describe('edu_ops_r12_zero_pii_and_credentials', () => {
+  test('a prestudy cache miss never echoes the supplied name and makes no requests', async () => {
+    const storeDir = tempDir();
+    let requests = 0;
+    const transport: SourceTransport = async () => {
+      requests++;
+      return new Response('{}');
+    };
+    const result = await runCli(['prestudy', STUDENT_NAME, '--cache-only', '--store-dir', storeDir],
+      { storeDir, principal: PRINCIPAL, credential, transport, ontRunner: null });
+    expect(result.exitCode).toBe(EXIT_REFUSED);
+    expect(result.stdout).toContain('cache_stale_or_missing');
+    expect(result.stdout + result.stderr).not.toContain(STUDENT_NAME);
+    expect(requests).toBe(0);
+  });
+
   test('errors, outputs, cache files carry no cookie, credential or student name', async () => {
     const storeDir = tempDir();
     const cookie = `JSESSIONID=${COOKIE_VALUE}; Path=/`;

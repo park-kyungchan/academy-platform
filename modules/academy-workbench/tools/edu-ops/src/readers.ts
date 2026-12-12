@@ -1399,7 +1399,7 @@ export async function readPrestudy(
     refuse(
       'invalid_input',
       'cache_stale_or_missing',
-      ['academy_read', cacheKey],
+      ['academy_read', 'prestudy'],
       'Tier 2 prestudy snapshot is missing or expired (>10m); re-run without --cache-only.',
     );
   }
