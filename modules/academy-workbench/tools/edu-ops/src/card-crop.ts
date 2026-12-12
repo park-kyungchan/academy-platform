@@ -47,9 +47,14 @@ export function decodePng(png: Uint8Array): RgbImage {
     pos += 12 + len;
   }
   if (!width || idat.length === 0 || (colorType === 3 && !palette)) throw new CardLayoutError('png_incomplete');
-  const raw = inflateSync(Buffer.concat(idat));
   const bpp = colorType === 2 ? 3 : colorType === 6 ? 4 : 1;
   const stride = width * bpp;
+  let raw: Buffer;
+  try {
+    raw = inflateSync(Buffer.concat(idat), { maxOutputLength: (stride + 1) * height });
+  } catch {
+    throw new CardLayoutError('png_data');
+  }
   if (raw.length < (stride + 1) * height) throw new CardLayoutError('png_truncated');
   const cur = new Uint8Array(stride), prev = new Uint8Array(stride);
   const out = new Uint8Array(width * height * 3);
@@ -136,6 +141,9 @@ export function answerCutRow(img: RgbImage): number {
   const i = bands.findIndex((b, k) => isBlueLine(b) && isBlueLine(bands[k + 1]));
   // The answer area needs a stem above it; no such pair, or nothing above, is not a card of the known shape.
   if (i < 1) throw new CardLayoutError('card_layout_unqualified');
+  // Fail closed: above the cut no line may hold bluish ink at all (a 정답 line the strict test missed
+  // would show here). A card may end at "해설 :" (measured), so nothing is required below the pair.
+  if (bands.slice(0, i).some((b) => b.blue >= 3)) throw new CardLayoutError('card_layout_unqualified');
   return bands[i]!.top;
 }
 

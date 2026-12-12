@@ -216,6 +216,7 @@ export function isItemTextCommand(argv: readonly string[]): boolean {
 export interface VisionGrant { token: string; project: string }
 
 const ITEM_TEXT_VALUE_FLAGS: ReadonlySet<string> = new Set(['type', 'format', 'store-dir', 'session-cache']);
+const ITEM_TEXT_BOOLEAN_FLAGS: ReadonlySet<string> = new Set(['cache-only', 'fresh', 'with-answer', 'json', 'no-session-cache']);
 
 /**
  * Reads the argv of `item-bank text` as the worker will: its keys, --type and --format. It refuses a bad
@@ -235,7 +236,17 @@ export function readItemTextArgs(argv: readonly string[]): { rest: string[]; for
       const eq = arg.indexOf('=');
       const name = eq > 0 ? arg.slice(2, eq) : arg.slice(2);
       let value: string | undefined;
-      if (ITEM_TEXT_VALUE_FLAGS.has(name)) value = eq > 0 ? arg.slice(eq + 1) : argv[++i];
+      if (ITEM_TEXT_VALUE_FLAGS.has(name)) {
+        value = eq > 0 ? arg.slice(eq + 1) : argv[++i];
+        if (value === undefined || value.startsWith('--')) {
+          throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'flag_value_missing', [name], 'Flag --' + name + ' needs a value.');
+        }
+      } else if (!ITEM_TEXT_BOOLEAN_FLAGS.has(name) || eq > 0) {
+        throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'unknown_flag', [name], 'Run "edu-ops item-bank text --help".');
+      }
+      if (name === 'format' && value !== 'json' && value !== 'table') {
+        throw new EduOpsError(EXIT_REFUSED, 'invalid_input', 'format_invalid', ['format'], 'Use --format json or table.');
+      }
       if (name === 'type') type = value;
       if (name === 'format') { format = value; continue; }
       if (name === 'json') { format = 'json'; continue; }

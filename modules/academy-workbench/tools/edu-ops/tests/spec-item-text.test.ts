@@ -14,7 +14,7 @@ const EXPLAIN = 'INVENTED-EXPLANATION-5520';
 const uid = process.getuid?.() ?? 0;
 
 /** A synthetic card: black stem and choice lines, then two blue lines (정답, 해설) and a blue explanation. */
-function syntheticCard(blue = true): Uint8Array {
+function syntheticCard(blue = true, faintFirstAnswerLine = false): Uint8Array {
   const width = 64, height = 120;
   const data = new Uint8Array(width * height * 3).fill(255);
   const paint = (top: number, bottom: number, rgb: [number, number, number]) => {
@@ -23,7 +23,8 @@ function syntheticCard(blue = true): Uint8Array {
   paint(5, 15, [0, 0, 0]);
   paint(25, 35, [0, 0, 0]);
   const answerColor: [number, number, number] = blue ? [40, 60, 220] : [0, 0, 0];
-  paint(60, 70, answerColor);
+  paint(60, 70, faintFirstAnswerLine ? [0, 0, 0] : answerColor);
+  if (faintFirstAnswerLine) for (let x = 40; x < 44; x++) data.set([40, 60, 220], (65 * width + x) * 3);
   paint(80, 90, answerColor);
   paint(100, 110, answerColor);
   return encodePngRows({ width, height, data }, height);
@@ -284,5 +285,57 @@ describe('edu_ops_item_bank_text', () => {
     expect(JSON.parse(sbj.stdout).data.missingKeys).toEqual(['9100009']);
     await runCli(['item-bank', 'text', '9100009', '--fresh'], { storeDir, env: {}, itemCardFetch: f.itemCardFetch, visionExtractor: f.visionExtractor });
     expect(f.calls.transcribe).toBe(2);
+  });
+
+  test('round 3: fail-closed crop, strict root flags, table keeps misses, empty answer refused, no write after a fatal error', async () => {
+    // A 정답 line the strict blue test misses still has bluish ink above the cut: refused, not cut lower.
+    expect(() => answerCutRow(decodePng(syntheticCard(true, true)))).toThrow('card_layout_unqualified');
+
+    const { delegateToIsolatedWorker: delegate } = await import('../src/delegate.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'edu-ops-entry-'));
+    const entry = join(dir, 'edu-ops.mjs');
+    writeFileSync(entry, '// synthetic worker\n');
+    chmodSync(entry, 0o644);
+    let launched = 0, granted = 0;
+    const opts = {
+      entryPath: entry, entryOwnerUid: uid, trustedRoot: dirname(entry),
+      visionGrant: () => { granted++; return { token: 't', project: 'invented-project' }; },
+      spawner: () => { launched++; return { status: 0, stdout: '{"ok":true,"data":{"items":[]}}', stderr: '', error: undefined }; },
+    };
+    expect(() => delegate(['item-bank', 'text', '9100001', '--format', 'yaml'], {}, opts)).toThrow('format_invalid');
+    expect(() => delegate(['item-bank', 'text', '9100001', '--fresh', '--unknown'], {}, opts)).toThrow('unknown_flag');
+    expect(() => delegate(['item-bank', 'text', '9100001', '--type'], {}, opts)).toThrow('flag_value_missing');
+    expect(launched + granted).toBe(0);
+
+    const storeDir = mkdtempSync(join(tmpdir(), 'edu-ops-item-text-'));
+    const table = await runCli(['item-bank', 'text', '9100012', '--cache-only', '--format', 'table'], { storeDir, env: {} });
+    expect(table.stdout).toContain('missingKeys');
+    expect(table.stdout).toContain('9100012');
+
+    const { EduOpsError } = await import('../src/types.ts');
+    const emptyAnswer = (): VisionExtractor => ({
+      model: 'fake-vision',
+      async transcribeItem() { return { stem: '합성 문제', choices: [], figure: null }; },
+      async transcribeAnswer() { const { parseAnswerTranscript } = await import('../src/item-text.ts'); return parseAnswerTranscript('{}'); },
+    });
+    const wa = await runCli(['item-bank', 'text', '9100013', '--with-answer'], { storeDir, env: {}, itemCardFetch: async () => syntheticCard(), visionExtractor: emptyAnswer });
+    expect(wa.exitCode).toBe(3);
+    expect(wa.stdout).toContain('item_text_transcript_invalid');
+
+    // Key A's model answer arrives after key B's 401: A is not written to the cache.
+    const ordered = (): VisionExtractor => ({
+      model: 'fake-vision',
+      async transcribeItem(png) {
+        void png;
+        if (order++ === 0) { await new Promise((r) => setTimeout(r, 40)); return { stem: '합성 문제 A', choices: [], figure: null }; }
+        throw new EduOpsError(3, 'permission_block', 'vision_auth_refused', ['vision'], 'x');
+      },
+      async transcribeAnswer() { throw new Error('unused'); },
+    });
+    let order = 0;
+    const late = await runCli(['item-bank', 'text', '9100014', '9100015'], { storeDir, env: {}, itemCardFetch: async () => syntheticCard(), visionExtractor: ordered });
+    expect(late.exitCode).toBe(3);
+    const after = await runCli(['item-bank', 'text', '9100014', '--cache-only'], { storeDir, env: {} });
+    expect(JSON.parse(after.stdout).data.missingKeys).toEqual(['9100014']);
   });
 });

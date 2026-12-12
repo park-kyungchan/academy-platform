@@ -150,10 +150,9 @@ export function parseItemTranscript(text: string): ItemTranscript {
 /** Checks a model answer for the answer part (--with-answer only). */
 export function parseAnswerTranscript(text: string): AnswerTranscript {
   const o = parseObject(text);
-  return {
-    answer: o.answer === undefined || o.answer === null ? '' : cleanText(String(o.answer), 'answer'),
-    explanation: o.explanation === undefined || o.explanation === null ? '' : cleanText(o.explanation, 'explanation'),
-  };
+  const answer = typeof o.answer === 'number' ? String(o.answer) : cleanText(o.answer, 'answer');
+  if (!answer) throw transcriptInvalid('answer');
+  return { answer, explanation: cleanText(o.explanation, 'explanation') };
 }
 
 async function defaultFetchCard(url: string, signal?: AbortSignal): Promise<Uint8Array> {
@@ -169,11 +168,17 @@ async function defaultFetchCard(url: string, signal?: AbortSignal): Promise<Uint
   if (!res.ok) {
     throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'item_card_unavailable', ['storage'], 'The card storage did not answer; retry later.');
   }
-  const body = new Uint8Array(await res.arrayBuffer());
-  if (body.length === 0 || body.length > MAX_CARD_BYTES) {
-    throw new EduOpsError(EXIT_UNAVAILABLE, 'parser_drift', 'item_card_unqualified', ['storage'], 'The card file is empty or too large.');
+  const tooLarge = () => new EduOpsError(EXIT_UNAVAILABLE, 'parser_drift', 'item_card_unqualified', ['storage'], 'The card file is empty or too large.');
+  if (Number(res.headers.get('content-length') ?? 0) > MAX_CARD_BYTES || !res.body) throw tooLarge();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const part of res.body as unknown as AsyncIterable<Uint8Array>) {
+    size += part.length;
+    if (size > MAX_CARD_BYTES) throw tooLarge();
+    chunks.push(part);
   }
-  return body;
+  if (size === 0) throw tooLarge();
+  return new Uint8Array(Buffer.concat(chunks));
 }
 
 /** A Vertex AI generateContent extractor; token and project come from the caller (the root delegator). */
@@ -310,6 +315,7 @@ export async function readItemText(
         stopIfFatal();
         extra = await ex.transcribeAnswer(png, abort.signal);
       }
+      stopIfFatal(); // nothing is written once the call has failed
       record = {
         lectureKey: key, type, stem: t.stem, choices: t.choices, figure: t.figure, model: ex.model,
         cardSha256: createHash('sha256').update(png).digest('hex'), extractedAt: new Date(now()).toISOString(),

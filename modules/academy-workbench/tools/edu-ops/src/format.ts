@@ -56,6 +56,11 @@ export function formatCliOutput(result: CliResult, format: OutputFormat): string
   const rows = findPrimaryRows(result.data);
   if (rows) {
     lines.push(renderMarkdownTable(rows));
+    // Keys a command could not answer are part of the answer: a table never drops them.
+    for (const key of ['missingKeys', 'failures'] as const) {
+      const value = (result.data as Record<string, unknown>)[key];
+      if (Array.isArray(value) && value.length > 0) lines.push(`\n${key}: ${cellString(value)}`);
+    }
   } else {
     const kvRows = Object.entries(result.data).map(([key, value]) => ({
       field: key,
