@@ -304,7 +304,10 @@ export async function readItemText(
     try {
       deps.cache.putEnvelope({ cacheKey, tier: 'tier0_immutable', entityKind: ITEM_TEXT_ENTITY_KIND, scopeKey: key + ':' + type, payload: record });
     } catch {
-      throw new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'item_text_cache_write_failed', ['academy_read'], 'The local cache could not be written; check the store directory.');
+      const error = new EduOpsError(EXIT_UNAVAILABLE, 'system_error', 'item_text_cache_write_failed', ['academy_read'], 'The local cache could not be written; check the store directory.');
+      // Recorded here, before control returns to the pool, so no key in flight writes after it.
+      if (!fatal) { fatal = error; abort.abort(); }
+      throw error;
     }
     return { kind: 'new', record };
   };

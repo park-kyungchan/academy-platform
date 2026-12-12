@@ -361,4 +361,23 @@ describe('edu_ops_item_bank_text', () => {
     expect(qualifyGcloud([g], uid)).toBeNull();
     expect(qualifyGcloud([g], uid + 1)).toBeNull();
   });
+
+  test('round 8: a cache write error in one key stops the sibling key of the same tick from writing', async () => {
+    const { readItemText } = await import('../src/item-text.ts');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const writes: string[] = [];
+    let puts = 0;
+    const cache = {
+      getEnvelope: () => null,
+      putEnvelope: (e: { cacheKey: string }) => { if (puts++ === 0) throw new Error('disk full'); writes.push(e.cacheKey); },
+    } as never;
+    const extractor = (): VisionExtractor => ({
+      model: 'fake-vision',
+      async transcribe() { await gate; return { stem: '합성 문제', choices: [], figure: null, answer: ANSWER, explanation: '' }; },
+    });
+    setTimeout(() => release(), 20);
+    await expect(readItemText({ cache, fetchCard: async () => syntheticCard(), extractor }, { keys: ['9100401', '9100402'] })).rejects.toThrow('item_text_cache_write_failed');
+    expect(writes).toEqual([]);
+  });
 });
