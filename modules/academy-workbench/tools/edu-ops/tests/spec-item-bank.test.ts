@@ -54,6 +54,7 @@ function fakeLms() {
     if (u.pathname === '/servlet/controller.login.LoginServlet') return html(PRINCIPAL_HTML, { 'Set-Cookie': cookie });
     if (u.pathname === '/common/main.jsp' || u.pathname.includes('MainFrame')) return html(PRINCIPAL_HTML);
     if (u.pathname === '/common/testpage/testpage_select_hwp.jsp') return html(SELECTOR_HTML);
+    if (u.pathname === '/servlet/controller.coursemanage.CourseManageServlet') return html(PRINCIPAL_HTML);
     const proc = u.searchParams.get('p_process');
     if (u.pathname === '/servlet/controller.common.TestPageShowServlet' && proc === 'CategoryList') {
       return Response.json([
