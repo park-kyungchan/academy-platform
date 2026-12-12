@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { DEFAULT_STORE_DIR, ONT_BIN } from './runner.ts';
+import { ONT_BIN } from './runner.ts';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import {
@@ -557,7 +557,7 @@ export async function runAlimtalkSend(
         plan,
         approvedPlanSha256: input.approve,
         now: nowMs,
-        ledgerFence: rt.ledgerFence ?? createOntAlimtalkLedgerFence(createOntActionApplier(defaultLedgerStoreDir(), process.env.EDU_OPS_ONT_BIN?.trim() || ONT_BIN)),
+        ledgerFence: rt.ledgerFence ?? defaultLedgerFence(),
       });
 
       return redactSensitive({
@@ -664,9 +664,15 @@ function sha256Hex(text: string): string {
   return createHash('sha256').update(text).digest('hex');
 }
 
-/** Store dir of the `academy` ledger: `EDU_OPS_LEDGER_STORE_DIR`, else the default store dir. */
-export function defaultLedgerStoreDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.EDU_OPS_LEDGER_STORE_DIR?.trim() || DEFAULT_STORE_DIR;
+/** Store dir of the owner `academy` ledger (`<root>.ledger`): `EDU_OPS_LEDGER_STORE_DIR`; undefined when unset (never the read cache store). */
+export function defaultLedgerStoreDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.EDU_OPS_LEDGER_STORE_DIR?.trim() || undefined;
+}
+
+function defaultLedgerFence(): AlimtalkLedgerFence | undefined {
+  const dir = defaultLedgerStoreDir();
+  if (!dir) return undefined;
+  return createOntAlimtalkLedgerFence(createOntActionApplier(dir, process.env.EDU_OPS_ONT_BIN?.trim() || ONT_BIN));
 }
 
 /** Applier that runs `ont --sql-store <dir> action apply` (same call shape as `createCliOntRunner`). */
@@ -704,6 +710,17 @@ export function createOntAlimtalkLedgerFence(apply: OntActionApplier, now: () =>
       for (const t of targets) {
         if (!t.studentKey) throw new DailyReportAlimtalkRefusal('reconcile_blocks_retry');
         const key = ledgerAttemptKey(t.studentKey, ctx.reportDate, t.reportSeq, ctx.planSha256);
+        const reg = apply({
+          action_type: 'register_student',
+          request_id: safeRequestId(`alim-reg-${t.studentKey}`),
+          parameters: {
+            scope: studentRef(t.studentKey),
+            source_namespace: 'academy://lms',
+            teacher_id: LEDGER_NAMESPACE.account,
+            student_id: t.studentKey,
+          },
+        });
+        if (reg.exitCode !== 0) throw new DailyReportAlimtalkRefusal('reconcile_blocks_retry');
         const res = apply({
           action_type: 'begin_alimtalk_dispatch',
           request_id: safeRequestId(`alim-begin-${key}-${now()}`),

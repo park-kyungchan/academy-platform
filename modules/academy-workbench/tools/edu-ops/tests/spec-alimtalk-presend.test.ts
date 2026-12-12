@@ -98,12 +98,19 @@ describe('dailyrecord_alimtalk_r6_ontology_ledger_fences_and_reconciles', () => 
   function fakeStore() {
     const openKeys = new Set<string>();
     const applied: Array<Record<string, any>> = [];
+    const registered = new Set<string>();
     const apply: OntActionApplier = payload => {
       applied.push(payload);
       // Same constraints the real `ont` enforces on these payloads.
       if (!/^[A-Za-z0-9._-]+$/.test(String(payload.request_id))) return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_request"}' };
-      const ns = (payload.parameters as any).attempt.namespace.instance;
-      if (ns !== 'academy://owner') return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_parameter"}' };
+      const pr = payload.parameters as any;
+      if (payload.action_type === 'register_student') {
+        if (pr.scope.namespace.instance !== 'academy://owner' || !pr.source_namespace || !pr.teacher_id || !pr.student_id) return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_parameter"}' };
+        registered.add(pr.student_id);
+        return { exitCode: 0, stderr: '' };
+      }
+      const ns = pr.attempt.namespace.instance;
+      if (ns !== 'academy://owner' || !registered.has(pr.student_id ?? '')) return { exitCode: 2, stderr: '', stdout: '{"code":"invalid_parameter"}' };
       const p = payload.parameters as Record<string, any>;
       if (payload.action_type === 'begin_alimtalk_dispatch') {
         const fence = `${p.student_id}:${p.report_date}:${p.report_seq}`;
@@ -157,15 +164,17 @@ describe('dailyrecord_alimtalk_r6_ontology_ledger_fences_and_reconciles', () => 
     const out = await sendOnce(st2, createOntAlimtalkLedgerFence(store.apply, () => NOW));
     expect(out.dispatch?.status).toBe('sent_confirmed');
     expect(st2.posts).toBe(1);
-    expect(store.applied.map(a => a.action_type)).toEqual(['begin_alimtalk_dispatch', 'settle_alimtalk_dispatch']);
+    expect(store.applied.map(a => a.action_type)).toEqual(['register_student', 'begin_alimtalk_dispatch', 'settle_alimtalk_dispatch']);
   });
 
   test('default send (no injected fence) applies begin through the ont binary and refuses a fenced attempt with 0 POSTs', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'presend-ont-'));
     const bin = join(dir, 'ont');
-    writeFileSync(bin, '#!/bin/sh\necho \'{"code":"submission_criteria","failed":["dispatch_fenced"]}\'\nexit 2\n', { mode: 0o755 });
+    writeFileSync(bin, '#!/bin/sh\ncat | grep -q register_student && exit 0\necho \'{"code":"submission_criteria","failed":["dispatch_fenced"]}\'\nexit 2\n', { mode: 0o755 });
     const prev = process.env.EDU_OPS_ONT_BIN;
     process.env.EDU_OPS_ONT_BIN = bin;
+    const prevDir = process.env.EDU_OPS_LEDGER_STORE_DIR;
+    process.env.EDU_OPS_LEDGER_STORE_DIR = dir;
     try {
       const st = { sentKey: 0, listRows: [] as any[], posts: 0 };
       let code = '';
@@ -178,6 +187,7 @@ describe('dailyrecord_alimtalk_r6_ontology_ledger_fences_and_reconciles', () => 
       expect(st.posts).toBe(0);
     } finally {
       if (prev === undefined) delete process.env.EDU_OPS_ONT_BIN; else process.env.EDU_OPS_ONT_BIN = prev;
+      if (prevDir === undefined) delete process.env.EDU_OPS_LEDGER_STORE_DIR; else process.env.EDU_OPS_LEDGER_STORE_DIR = prevDir;
       rmSync(dir, { recursive: true, force: true });
     }
   });
