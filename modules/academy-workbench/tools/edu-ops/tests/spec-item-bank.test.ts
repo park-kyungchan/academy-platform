@@ -7,6 +7,7 @@ import type {
   AcademyPrincipal,
   SourceTransport,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
+import { requestEffect } from '../../../../../apps/academy/dc-gang-a/src/lms/readModeGuard.ts';
 import { runCli, type CliRuntimeOverrides } from '../src/cli.ts';
 import { computeItemCardPreviews, computeItemCardUrl } from '../src/item-bank.ts';
 import { EXIT_OK, EXIT_REFUSED } from '../src/types.ts';
@@ -35,7 +36,219 @@ const SELECTOR_HTML =
   'url="/servlet/controller.common.TestPageShowExServlet?p_process=GetExamList&category_iden="+c+"&make_school_key="+s+"&cl1="+a+"&cl2="+b+"&cl3="+c+"&cl4="+d+"&exam_type="+e+"&difficulty="+f+"&pat_no="+p+"&beh_no="+h;' +
   '</script></body></html>';
 
-interface Req { method: string; path: string; process: string | null; pageSize: string | null }
+const loader=`var loadPaperOptions = function() {
+ var param={p_process:"getTestOption",stage_id:"",ass_type:""};
+ $.ajax({type:"GET",url:"/servlet/controller.common.TestpageSelectExServlet",data:param,
+ success:function(data){if(data.result=="ok"){paperOptions=data;}else{alert(data.message);}},
+ error:function(xhr,status,error){alert(error);}});
+};`;
+const tab='<script>var inputPath="'+'/common/testpage/testpage_lecture_input_hwp.jsp'+'";'+loader+'globalThis.nativePaperScriptExecuted=true;fetch("https://fictional.invalid/never");</script>';
+
+const selectedInput='<script>'+String.raw`
+function checkValidate(item) {
+ if (item == null || item == undefined || item == "") { return "EMPTY"; }
+ if (item.match(/^[0-9]+$/) == null) { return "ONLY_DIGITS"; }
+ if (item.length > 9) { return "OVER_LENGTH"; }
+ return "OK";
+}
+function lecture_info() {
+ var lecture_list = document.form1.lecture_list.value;
+ if (lecture_list == "") { alert("강의번호를 입력해야 합니다."); return; }
+ lecture_list = replaceAll(lecture_list, ".", ",");
+ lecture_list = replaceAll(lecture_list, "\r\n", ",");
+ lecture_list = replaceAll(lecture_list, "\n", ",");
+ lecture_list = replaceAll(lecture_list, "\t", ",");
+ lecture_list = replaceAll(lecture_list, " ", ",");
+`+Array.from({length:10},()=>`lecture_list = replaceAll(lecture_list, ",,", ",");`).join('\n')+String.raw`
+ var firstChar = lecture_list.charAt(0);
+ if (firstChar == ",") { lecture_list = lecture_list.substring(1); }
+ var lastChar = lecture_list.charAt(lecture_list.length - 1);
+ if (lastChar == ",") { lecture_list = lecture_list.slice(0, -1); }
+ var itemArray = lecture_list.split(",");
+ for (var i=0; i<itemArray.length; i++) {
+  var item = itemArray[i];
+  var checkResult = checkValidate(item);
+  if (checkResult == "EMPTY") { alert("공백없이 강의번호를 입력해야 합니다."); return; }
+  else if (checkResult == "ONLY_DIGITS") { alert("강의번호는 숫자로만 입력해야 합니다."); return; }
+  else if (checkResult == "OVER_LENGTH") { alert("강의번호는 10자리 이상일 수 없습니다."); return; }
+  if (checkResult != "OK") { alert("알수없는 에러."); return; }
+ }
+ var str_lecture_list = itemArray.join(",");
+ var uniq = new Date();
+ uniq = uniq.getTime();
+ var url = "/servlet/controller.common.TestPageShowExServlet?p_process=GetLectureList&lecture_list="+str_lecture_list+"&uniq="+uniq;
+ IFRAME__GET_EXAM_LIST.document.location.href = url;
+}
+function onResultGetExamList() {
+ var jsonStr = IFRAME__GET_EXAM_LIST.document.body.innerHTML;
+ IFRAME__GET_EXAM_LIST.document.body.innerHTML = "";
+ if (jsonStr != "") {
+  var format = detectFormat(jsonStr);
+  if (format != "json") { alert("문항 목록 구하기 실패. parse."); return; }
+  var result = MODULE.Util.JsonStrToObject(jsonStr);
+  if (result == undefined) { alert("문항 목록 구하기 실패. 1"); return; }
+  if (result.result == "OK") {
+   var rows = result.rows;
+   $(top.window).scrollTop(0);
+   parent.resultFrame(rows);
+  } else { alert("문항 목록 구하기 실패. 2"); }
+ } else { }
+}
+globalThis.nativeSelectedInputExecuted=true;
+`+'</script>';
+
+const usageTabFunctions=String.raw`function getTextExamList() {
+	var examList = "";
+
+	var ids = jQuery('#gridList').getDataIDs();
+
+	for (var i=0; i<ids.length; i++) {
+		var rowId = ids[i];
+		var currRow = jQuery('#gridList').getRowData(rowId);
+
+		if (examList != "") {
+			examList = examList + "<BR>";
+		}
+
+		examList = examList +"1|,|"+currRow.lecture_key;
+	}
+
+	return examList;
+}
+
+function saveUseLog() {
+	var def = jQuery.Deferred();
+
+	var keyworkTitle = document.regist_form.keyword_title.value;
+	var examList = getTextExamList();
+
+	var param = {
+		reqCmd: "SaveLectureUseLog",
+		keyword_title: keyworkTitle,
+		exam_list: examList
+	}
+
+	MODULE.XmlRequest.request({
+		type: "POST",
+		url: "/servlet/controller.common.TestpageSelectServlet",
+		data: param,
+		contentType: "application/x-www-form-urlencoded; charset=UTF-8"
+	}).then(function (xmlObject) {
+
+		var result = xmlObject.find("result").first().text();
+		def.resolve();
+
+	}).fail(function (fail_message) {
+		return def.reject(fail_message).promise();
+		//MODULE.DialogBox.message("알림", fail_message);
+	});
+
+	return def.promise();
+}
+
+function showUseLog(element, lectureKey) {
+	g_ap = getAbsolutePosition(element);
+
+	var url = "/servlet/controller.common.TestPageShowExServlet?p_process=GetLectureListLog&lecture_key="+lectureKey;
+
+	jsRequest5.open("GET", url, true);
+	jsRequest5.onreadystatechange = onGetUseLogResult;
+	jsRequest5.send(null);
+}
+
+function onGetUseLogResult() {
+
+	if (jsRequest5.readyState == 4) {
+		if (jsRequest5.status == 200) {
+
+			try {
+				var html = "";
+
+				var w_resultXML = jsRequest5.responseXML;
+				if (w_resultXML == null) {
+					return 0;
+				}
+
+				var w_result = w_resultXML.getElementsByTagName("result");
+				var w_result_data = w_result[0].childNodes[0].data;
+
+				if (w_result_data == "result_ok") {
+
+					var w_result = w_resultXML.getElementsByTagName("lectureList");
+					var w_result_data = w_result[0].childNodes[0].data;
+
+					var ass_type = "";
+
+					var return_result= " {mans : ["+ w_result_data +"]}" ;
+
+					eval("resultJson="+return_result)
+
+					html += ("<table width='270' border='0' cellpadding='0' cellspacing='0'>");
+
+					html += ("<tr>");
+					html += ("<td width='260' height='22' align='center' valign='middle' background='/image/testpage/fimg_01.png'>&nbsp;</td>");
+					html += ("</tr>");
+
+					html += ("<tr>");
+					html += ("<td height='22' align='center' valign='middle' background='/image/testpage/fimg_02.png'>");
+
+					html += ("<table width='260' height='40' border='0' cellpadding='0' cellspacing='0'>");
+
+					for (var i=0; i<resultJson.mans.length; i++) {
+						if (resultJson.mans[i].ass_no == "1000") {
+							ass_type = "진단";
+						} else if (resultJson.mans[i].ass_no == "1001") {
+							ass_type = "형성";
+						} else if (resultJson.mans[i].ass_no == "1002") {
+							ass_type = "수시";
+						} else {
+							ass_type = "문제지";
+						}
+
+						html += ("<tr>");
+						html += ("<td width='43' height='26' align='center'><span class='style2'>"+ass_type+"</span></td>");
+						html += ("<td align='center'><span class='style2'>"+resultJson.mans[i].title+"</span></td>");
+						html += ("<td width='80' align='center'><span class='style2'>"+resultJson.mans[i].use_date+"</span></td>");
+						html += ("</tr>");
+
+						if (i < (resultJson.mans.length-1)) {
+							html += ("<tr>");
+							html += ("<td height='1' colspan='3' align='center' background='/image/testpage/fimg_04.png'></td>");
+							html += ("</tr>");
+						}
+					}
+
+					html += ("</table>");
+
+					html += ("</td>");
+					html += ("</tr>");
+
+					html += ("<tr>");
+					html += ("<td height='15' align='center' valign='middle' background='/image/testpage/fimg_03.png'></td>");
+					html += ("</tr>");
+
+					html += ("</table>");
+
+
+					var useLogLayer  = document.getElementById( "use_log_layer" );
+					var scrollPosition = jQuery("#gridList").closest(".ui-jqgrid-bdiv").scrollTop();
+
+					useLogLayer.innerHTML = html;
+
+					useLogLayer.style.left = (g_ap.x + 30) + 'px';
+					useLogLayer.style.top = (g_ap.y + 10 - scrollPosition ) + 'px';
+					useLogLayer.style.display = "block";
+				} else {
+					alert("로그가 없습니다.");
+				}
+			} catch (e) {
+				alert("실패했습니다.#2");
+			}
+		}
+	}
+}`;
+
+interface Req { method: string; path: string; process: string | null; pageSize: string | null; effect: 'read' | 'write' }
 
 function fakeLms() {
   const requests: Req[] = [];
@@ -49,10 +262,13 @@ function fakeLms() {
       path: u.pathname,
       process: u.searchParams.get('p_process'),
       pageSize: u.searchParams.get('rows') ?? u.searchParams.get('pageSize'),
+      effect: requestEffect(init.method, u, init.body),
     });
     if (u.pathname === '/c_login.jsp' || u.pathname === '/') return html(LOGIN_HTML, { 'Set-Cookie': cookie });
     if (u.pathname === '/servlet/controller.login.LoginServlet') return html(PRINCIPAL_HTML, { 'Set-Cookie': cookie });
     if (u.pathname === '/common/main.jsp' || u.pathname.includes('MainFrame')) return html(PRINCIPAL_HTML);
+    if (u.pathname === '/common/etest_pool.jsp') return html(tab.replace('</script>', usageTabFunctions + '</script>').replace('<script>', '<form name="regist_form"><input name="keyword_title"></form><script>'));
+    if (u.pathname === '/common/testpage/testpage_lecture_input_hwp.jsp') return html(selectedInput);
     if (u.pathname === '/common/testpage/testpage_select_hwp.jsp') return html(SELECTOR_HTML);
     if (u.pathname === '/servlet/controller.coursemanage.CourseManageServlet') return html(PRINCIPAL_HTML);
     const proc = u.searchParams.get('p_process');
@@ -80,6 +296,7 @@ function fakeLms() {
           }],
         });
       }
+      if (proc === 'GetLectureListLog') return new Response('<response><result>result_fail</result><lectureList></lectureList></response>');
       if (proc === 'GetLectureList') {
         return Response.json({
           result: 'OK',
@@ -106,9 +323,9 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
-describe('edu-ops item-bank spec', () => {
-  // spec: specs/edu-ops/cli-and-cache.md#R4
-  test('edu_ops_r4_item_bank_reads_and_card_urls', async () => {
+// spec: specs/edu-ops/cli-and-cache.md#R4
+describe('edu_ops_r4_item_bank_reads_and_card_urls', () => {
+  test('successful reads and card URLs', async () => {
     const storeDir = tempStore();
     const { transport, requests } = fakeLms();
     const o: CliRuntimeOverrides = { storeDir, principal: PRINCIPAL, credential, transport };
@@ -144,17 +361,22 @@ describe('edu-ops item-bank spec', () => {
       'https://storage.studyq.net/data/contents/exam/d6-001/d4-23/d2-45/ek-1234567/1234567-examcard-obj.png',
     );
 
-    // Every request of every item-bank command is read-class: GET, or a POST only to the login servlet.
-    expect(requests.length).toBeGreaterThan(0);
-    for (const r of requests) {
-      if (r.method !== 'GET') expect(r.path).toBe('/servlet/controller.login.LoginServlet');
-    }
-    const processes = new Set(requests.map((r) => r.process));
-    for (const p of ['CategoryList', 'GetTypeTotal', 'GetExamList']) expect(processes.has(p)).toBe(true);
+    const lectures = await run(['lectures', '1234567']);
+    expect(lectures.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(lectures.stdout).data.items[0].cardUrl).toBe(items[0].cardUrl);
+
+    const usage = await run(['usage', '--date', '2026-10-19', '--memo', 'x', '1234567']);
+    expect(usage.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(usage.stdout).data.histories).toHaveLength(1);
+
+    expect(Object.fromEntries(['CategoryList', 'GetTypeTotal', 'GetExamList', 'GetLectureList', 'GetLectureListLog'].map(
+      (process) => [process, requests.filter((r) => r.process === process).length],
+    ))).toEqual({ CategoryList: 1, GetTypeTotal: 2, GetExamList: 1, GetLectureList: 1, GetLectureListLog: 1 });
+    expect(requests.find((r) => r.process === 'GetExamList')?.pageSize).toBe('50');
+    expect(requests.filter((r) => r.effect === 'write')).toHaveLength(0);
   });
 
-  // spec: specs/edu-ops/cli-and-cache.md#R4
-  test('edu_ops_r4_item_bank_refusals_send_zero_requests', async () => {
+  test('refusals send zero requests', async () => {
     const storeDir = tempStore();
     const { transport, requests } = fakeLms();
     const o: CliRuntimeOverrides = { storeDir, principal: PRINCIPAL, credential, transport };
