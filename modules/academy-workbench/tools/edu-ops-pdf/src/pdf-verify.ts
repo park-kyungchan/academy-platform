@@ -82,6 +82,7 @@ export type PdfRouterReasonCode =
   | 'pc_input_unencodable'
   | 'paper_print_item_incomplete'
   | 'gcp_vm_not_configured'
+  | 'gcp_vm_public_ip'
   | 'gcp_vm_auth_failed'
   | 'gcp_vm_api_failed'
   | 'gcp_vm_start_timeout'
