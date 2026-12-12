@@ -267,6 +267,7 @@ describe('edu-ops v4.0.0 Unified CLI Dispatch (Waves 1 + 2 + 3 + 4)', () => {
     };
 
     const overrides: CliRuntimeOverrides = {
+      alimtalkLedgerFence: { beginDispatch: async () => {} },
       alimtalkTransport: fakeAlimtalkTransport,
       now: () => BASE_TIME,
     };
@@ -1107,7 +1108,7 @@ describe('edu-ops v4.0.0 Unified CLI Dispatch (Waves 1 + 2 + 3 + 4)', () => {
     const sha = JSON.parse(planned.stdout).data.planSha256 as string;
     const sendUncertain = await runCli(
       ['alimtalk', 'send', '--plan', planPath, '--approve', sha],
-      { alimtalkTransport: baseTransport, now: () => BASE_TIME },
+      { alimtalkTransport: baseTransport, alimtalkLedgerFence: { beginDispatch: async () => {} }, now: () => BASE_TIME },
     );
     expect(sendUncertain.exitCode).toBe(EXIT_UNAVAILABLE);
     const sendJson = JSON.parse(sendUncertain.stdout);
