@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Teachers author a student's 6 DailyRecord fields, generate the corresponding StudyReport (`report_seq`), and send or schedule the Parent KakaoTalk/Alimtalk notification directly through the LMS backend. Previously this required split `*_review` / `*_save` MCP calls plus manual browser clicks for parent Alimtalk. This specification defines one unified `--dry-run` preview + single teacher approval gate covering DailyRecord save, `SetDailyReportData`, `sendMultiStudyReport`, and `cancelAlimtalk`, backed by `academy` v2 ledger fencing, triple-layer idempotency (`AlimtalkList` + `sent_alim_key`), fresh authentication, and 0 auto-retries.
+Teachers author a student's 6 DailyRecord fields, generate the corresponding StudyReport (`report_seq`), and send or schedule the Parent KakaoTalk/Alimtalk notification directly through the LMS backend. Previously this required split `*_review` / `*_save` MCP calls plus manual browser clicks for parent Alimtalk. This specification defines one unified `--dry-run` preview + single teacher approval gate covering DailyRecord save, `SetDailyReportData`, `sendMultiStudyReport`, and `cancelAlimtalk`, backed by `academy` v2 ledger fencing, triple-layer idempotency (`AlimtalkList` + `sent_alim_key`), fresh authentication, and 0 auto-retries. The save of the six DailyRecord fields is gate G3 of [dailyrecord-g3.md](dailyrecord-g3.md) (`edu-ops dailyrecord draft|apply`); R1 and R3 below stay the draft of a combined command that G3 replaced for the field save.
 
 ## Requirements
 

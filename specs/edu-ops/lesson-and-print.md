@@ -49,6 +49,6 @@ Printing
 
 ## Not included
 
-- DailyRecord authoring (gate G3, `academy-dailyrecord-authoring`) and Drive filing (`academy-gdrive-upload`): separate steps after the PDFs exist.
+- DailyRecord authoring (gate G3, [dailyrecord-g3.md](dailyrecord-g3.md); the plan only names it as `gates.G3`) and Drive filing (`academy-gdrive-upload`): separate steps after the PDFs exist.
 - Deciding that a unit is complete: a teacher word, never a server score.
 - Printing through the Windows spooler (R10).

@@ -43,13 +43,15 @@ export function shouldDelegateToWorker(argv: readonly string[], euid: number | n
   if (argv.some((a) => a === '--help' || a === '-h' || a === '--version' || a === '-V')) return false;
   const cmd = argv[0]!;
   if (cmd === 'lesson' && argv[1] === 'apply') return false;
+  // dailyrecord check reads a local file and sends no LMS request (specs/edu-ops/dailyrecord-g3.md R2).
+  if (cmd === 'dailyrecord' && argv[1] === 'check') return false;
   return !ROOT_LOCAL_COMMANDS.has(cmd);
 }
 
 /** Flags whose value is a file path the worker (uid 10000, cwd = release dir) reads or writes. */
 const PATH_FLAGS: ReadonlySet<string> = new Set([
   'plan', 'draft', 'blueprint', 'ops', 'out', 'out-json', 'plan-out', 'report-input', 'input', 'output', 'output-path',
-  'answer-output', 'reprint-dir', 'store-dir', 'session-cache', 'candidates', 'wrong-history',
+  'answer-output', 'reprint-dir', 'store-dir', 'session-cache', 'candidates', 'wrong-history', 'teacher-notes',
 ]);
 export const WORKER_FILES_DIR = '/var/lib/academy-read/edu-ops/files' as const;
 
@@ -365,7 +367,9 @@ export function delegateToIsolatedWorker(
   // Diagnostics and offline cache reads never need the LMS: they get no credential pair at all.
   const cacheOnly = argv.includes('--cache-only');
   const itemText = isItemTextCommand(argv);
-  const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || cacheOnly || itemText;
+  // A teacher resolution of dailyrecord reconcile sends no LMS request (specs/edu-ops/dailyrecord-g3.md R3): no credential goes to the worker.
+  const drResolve = argv[0] === 'dailyrecord' && argv[1] === 'reconcile' && argv.some((a) => a === '--resolve' || a.startsWith('--resolve='));
+  const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || cacheOnly || itemText || drResolve;
   const baseForwarded: Record<string, string> = { TMPDIR: WORKER_TMPDIR };
   for (const key of FORWARDED_ENV) {
     const value = env[key]?.trim();

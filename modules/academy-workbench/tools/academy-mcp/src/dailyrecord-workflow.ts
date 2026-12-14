@@ -1,3 +1,4 @@
+import type {G3Ledger} from './g3-attempt-ledger.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {dlopen,FFIType} from 'bun:ffi';
 import {closeSync,fsyncSync,linkSync,lstatSync,mkdirSync,openSync,readFileSync,readdirSync,realpathSync,unlinkSync,writeSync} from 'node:fs';
@@ -139,7 +140,9 @@ export const userRequestSchema=z.object({
 }).strict();
 export type DailyRecordUserRequest=z.infer<typeof userRequestSchema>;
 
-export interface DailyRecordWorkflow {readonly store:DailyRecordWorkflowStore}
+export interface DailyRecordWorkflow {readonly store:DailyRecordWorkflowStore;
+  /** The edu-ops G3 attempt ledger a save also holds on (g3-attempt-ledger.ts); null or absent: not consulted. Only the native launch injects it. */
+  readonly g3Ledger?:G3Ledger|null}
 /** The store must sit under a real (non-symlink) owner root with no symlink
  * component, so records cannot escape to another location. */
 function assertOwnerStorePath(storeDir:string,requiredRoot:string){
@@ -153,9 +156,9 @@ function assertOwnerStorePath(storeDir:string,requiredRoot:string){
     catch(error){if(errno(error)==='ENOENT')break;throw error;}
   }
 }
-export function createDailyRecordWorkflow(input:{storeDir:string;requiredRoot?:string}):DailyRecordWorkflow{
+export function createDailyRecordWorkflow(input:{storeDir:string;requiredRoot?:string;g3Ledger?:G3Ledger|null}):DailyRecordWorkflow{
   if(input.requiredRoot)assertOwnerStorePath(input.storeDir,input.requiredRoot);
-  return {store:new DailyRecordWorkflowStore(input.storeDir)};
+  return {store:new DailyRecordWorkflowStore(input.storeDir),g3Ledger:input.g3Ledger??null};
 }
 /**
  * Launch flags only; nothing is created here. Native launches enable the

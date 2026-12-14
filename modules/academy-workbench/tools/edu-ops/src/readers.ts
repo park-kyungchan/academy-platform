@@ -396,7 +396,7 @@ export function parseStudentSelectorArg(raw: string | undefined): StudentSelecto
   return { studentName: trimmed };
 }
 
-async function resolveStudentLive(
+export async function resolveStudentLive(
   client: AcademyHttpClient,
   principal: AcademyPrincipal,
   input: StudentSelector,
