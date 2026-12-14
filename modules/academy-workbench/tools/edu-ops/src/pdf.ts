@@ -1,4 +1,4 @@
-import { closeSync, constants, fsyncSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
 import {
   assertValidNewOutputPath,
   runCli as runPdfRouterCli,
@@ -474,7 +474,13 @@ export async function runPdfMerge(
   const clinicCountPreviews: AttemptClinicCountPreview[] = [];
   if (previewTestings.length > 0) {
     if (!deps.getCache) {
-      refuse('system_error', 'cache_unavailable', ['preview-testing'], 'Local cache is unavailable for --preview-testing.');
+      // As root no academy_read store is opened (R12); the attempt items live in the uid 10000 worker's store.
+      refuse(
+        'system_error',
+        'cache_unavailable',
+        ['preview-testing'],
+        'Local cache is unavailable for --preview-testing (as root pdf merge opens no store; read the attempt with "edu-ops paper <paperNo> --testing-no <n>").',
+      );
     }
     const cache = deps.getCache();
     for (const tno of previewTestings) {
@@ -646,7 +652,8 @@ export async function runPdfMerge(
       }
     }
     if (!paperRec) {
-      if (deps.cacheOnly) {
+      // With no local store (root), `--cache-only` is passed on to the worker's own Tier 0 read instead.
+      if (deps.cacheOnly && deps.getCache) {
         refuse('no_data', 'cache_miss', ['paper', paperNo], `Paper ${paperNo} is not in local Tier 0 cache.`);
       }
       if (!deps.fetchPaper) {
@@ -810,6 +817,19 @@ export async function runPdfMerge(
   let answerResult: Record<string, unknown> | undefined;
   const allPdfs: Record<string, unknown>[] = [];
 
+  // A later job's refusal removes the PDFs an earlier job of this call committed (--variant both is all or nothing).
+  const removeCommitted = (): void => {
+    for (const entry of allPdfs) {
+      const p = entry.outputPath;
+      if (typeof p !== 'string' || p.length === 0) continue;
+      try {
+        unlinkSync(p);
+      } catch {
+        // already gone
+      }
+    }
+  };
+
   for (const job of jobs) {
     const payloadText = JSON.stringify({ item: job.item, principal, fromExamList: false });
     const forward = buildPdfForwardArgv('paper', {
@@ -818,12 +838,19 @@ export async function runPdfMerge(
       'school-key': schoolKey,
       'teacher-key': teacherKey,
     });
-    const res = await runPdfRouterCli(forward, {
-      ...(deps.env !== undefined ? { env: deps.env } : {}),
-      ...deps.pdfDeps,
-      readStdin: () => payloadText,
-    });
+    let res: Awaited<ReturnType<typeof runPdfRouterCli>>;
+    try {
+      res = await runPdfRouterCli(forward, {
+        ...(deps.env !== undefined ? { env: deps.env } : {}),
+        ...deps.pdfDeps,
+        readStdin: () => payloadText,
+      });
+    } catch (err) {
+      removeCommitted();
+      throw err;
+    }
     if (res.exitCode !== 0) {
+      removeCommitted();
       throwFromPdfCliFailure('merge', res.output);
     }
     const clean = redactSensitive(res.output);

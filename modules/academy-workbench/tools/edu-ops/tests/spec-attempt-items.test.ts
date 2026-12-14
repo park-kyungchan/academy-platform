@@ -350,8 +350,8 @@ afterEach(() => {
   while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
-describe('edu-ops item-level attempt results & item-label audit (R3b, R6a)', () => {
-  test('pure: countPaperTypesForTestingDetail counts obj vs sbj+des, and interleaved ordinal alignment matches 1:1', () => {
+describe('edu_ops_r3b_r6a_item_level_attempt_results_and_audit_tables', () => {
+  test('edu_ops_r3b_item_level_attempt_results_canonical_shape: countPaperTypesForTestingDetail counts obj vs sbj+des, and interleaved ordinal alignment matches 1:1', () => {
     const p = PAPERS['4101']!;
     expect(countPaperTypesForTestingDetail(p.examList)).toEqual({ multipleCount: 2, subjectiveCount: 2 });
 
@@ -397,7 +397,7 @@ describe('edu-ops item-level attempt results & item-label audit (R3b, R6a)', () 
     ]);
   });
 
-  test('pure: correlateBatchStudyResults matches sub_title despite colliding examset_title, and rejects student mismatch', () => {
+  test('edu_ops_r3b_item_level_attempt_results_canonical_shape: correlateBatchStudyResults matches sub_title despite colliding examset_title, and rejects student mismatch', () => {
     const ok = correlateBatchStudyResults({
       studentKey: '77001',
       studentName: 'Student Alpha',
@@ -424,7 +424,7 @@ describe('edu-ops item-level attempt results & item-label audit (R3b, R6a)', () 
     expect(mismatch).toEqual({ fallbackReason: 'student_mismatch' });
   });
 
-  test('paper --testing-no returns canonical attemptDetail (with and without --student), caches in Tier 1, and handles multi-student safely', async () => {
+  test('edu_ops_r3b_item_level_attempt_results_canonical_shape: paper --testing-no returns canonical attemptDetail (with and without --student), caches in Tier 1, and handles multi-student safely', async () => {
     const storeDir = makeStore();
     const { transport, calls } = createSyntheticAuditLms();
     const o: CliRuntimeOverrides = {
@@ -501,7 +501,7 @@ describe('edu-ops item-level attempt results & item-label audit (R3b, R6a)', () 
     expect(jMulti.data.attemptDetailNote).toContain('--student');
   });
 
-  test('assessments --items hydrates all 4 families in 1 batch call, populates wrong_ordinals/correct_count/items, and serves warm reads in <10ms', async () => {
+  test('edu_ops_r3b_item_level_attempt_results_canonical_shape: assessments --items hydrates all 4 families in 1 batch call, populates wrong_ordinals/correct_count/items, and serves warm reads in <10ms', async () => {
     const storeDir = makeStore();
     const { transport, calls } = createSyntheticAuditLms();
     const o: CliRuntimeOverrides = {
@@ -613,7 +613,7 @@ describe('edu-ops item-level attempt results & item-label audit (R3b, R6a)', () 
     expect(calls.length).toBe(beforeWarm);
   });
 
-  test('assessments --testing-no auto-resolves paperNo, returns canonical attemptDetail, and falls back on batch mismatch', async () => {
+  test('edu_ops_r3b_item_level_attempt_results_canonical_shape: assessments --testing-no auto-resolves paperNo, returns canonical attemptDetail, and falls back on batch mismatch', async () => {
     const storeDir = makeStore();
     const { transport, calls } = createSyntheticAuditLms({ forceBatchMismatch: true });
     const o: CliRuntimeOverrides = {
@@ -660,7 +660,7 @@ describe('edu-ops item-level attempt results & item-label audit (R3b, R6a)', () 
     expect(JSON.parse(bad.stdout).reasonCode).toBe('paper_no_required_without_student');
   });
 
-  test('textbook-results batches sections via MultiTesting, emits canonical items[], and persists to object_attempt_item', async () => {
+  test('edu_ops_r3b_item_level_attempt_results_canonical_shape: textbook-results batches sections via MultiTesting, emits canonical items[], and persists to object_attempt_item', async () => {
     const storeDir = makeStore();
     const { transport, calls } = createSyntheticAuditLms();
     const o: CliRuntimeOverrides = {
@@ -709,7 +709,7 @@ describe('edu-ops item-level attempt results & item-label audit (R3b, R6a)', () 
     }
   });
 
-  test('cache audit: retroactive Tier 0 enrichment (pat_no, max_score, has_item_text), no row duplication, and legacy poison-row protection', () => {
+  test('edu_ops_r6a_item_label_audit_tables_additive: retroactive Tier 0 enrichment (pat_no, max_score, has_item_text), no row duplication, and legacy poison-row protection', () => {
     const storeDir = makeStore();
     const cache = new AcademyReadCache({ storeDir, now: () => Date.parse('2026-10-16T00:00:00Z') });
     try {
@@ -833,7 +833,7 @@ describe('edu-ops item-level attempt results & item-label audit (R3b, R6a)', () 
     }
   });
 
-  test('sync --tier 1 --student <key> --items populates object_attempt_item and object_paper_item with zero writes', async () => {
+  test('edu_ops_r6a_item_label_audit_tables_additive: sync --tier 1 --student <key> --items populates object_attempt_item and object_paper_item with zero writes', async () => {
     const storeDir = makeStore();
     const { transport, calls } = createSyntheticAuditLms();
     const res = await runCli(

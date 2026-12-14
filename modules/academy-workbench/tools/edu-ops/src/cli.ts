@@ -81,7 +81,7 @@ import {
   inspectRuntimeHealth,
   loadPrincipalFromEnv,
 } from './runner.ts';
-import { delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
+import { DEFAULT_WORKER_STORE_DIR, delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
 import {
   EDU_OPS_VERSION,
   EXIT_OK,
@@ -120,6 +120,10 @@ export interface CliRuntimeOverrides {
   /** Tests only: `item-bank text` card fetch and vision model. */
   itemCardFetch?: (url: string) => Promise<Uint8Array>;
   visionExtractor?: () => VisionExtractor;
+  /** Tests only: the effective uid `pdf merge` decides its root path by (default process.getuid()). */
+  euid?: number;
+  /** Tests only: the uid 10000 worker launch `pdf merge` uses for `--paper-no` reads as root. */
+  isolatedWorker?: typeof delegateToIsolatedWorker;
 }
 
 export interface CliOutput {
@@ -1713,20 +1717,34 @@ export async function runCli(
           format = resolveOutputFormat(parsed.flags);
           assertMaxPositionals(parsed.positionals, 0, 'pdf merge');
           const orderedSpecs = extractOrderedMergeSources(subRest);
-          const fetchPaper = async (paperNo: string): Promise<Record<string, unknown>> => {
-            // When running as root without an injected test client/transport, isolate the read-only LMS paper fetch
-            // inside the uid 10000 worker so the LMS lock is released before any PC render begins (R9).
-            if (
-              (process.getuid?.() ?? -1) === 0 &&
-              !overrides.transport &&
-              !overrides.credential &&
-              overrides.env === undefined
-            ) {
-              const workerRes = delegateToIsolatedWorker(
-                ['paper', paperNo, '--print-case', 'student_paper', '--json'],
-                env,
-                { storeDir: preStoreDir },
+          // As root, `pdf merge` stays credential-free and SQLite-free (R9, R12): it opens no academy_read store
+          // (the root store is not the worker's Tier 0 store, and the worker's store is uid 10000's), and resolves
+          // `--paper-no` only through a read-only `paper` read in the uid 10000 worker against the worker's own store.
+          const mergeEuid = overrides.euid ?? process.getuid?.() ?? -1;
+          const rootMerge = mergeEuid === 0 && !overrides.transport && !overrides.credential;
+          if (rootMerge) {
+            const explicitStore = strFlag(parsed.flags, 'store-dir');
+            if (explicitStore !== undefined && explicitStore.replace(/\/+$/, '') !== DEFAULT_WORKER_STORE_DIR) {
+              refuse(
+                'invalid_input',
+                'pdf_merge_store_dir_unsupported',
+                ['--store-dir'],
+                `As root, pdf merge reads papers only through the uid 10000 worker store ${DEFAULT_WORKER_STORE_DIR}.`,
               );
+            }
+          }
+          const cacheOnlyMerge = boolFlag(parsed.flags, 'cache-only');
+          const freshMerge = boolFlag(parsed.flags, 'fresh');
+          const fetchPaper = async (paperNo: string): Promise<Record<string, unknown>> => {
+            // As root, the read-only LMS paper read runs in the uid 10000 worker (its own store, its own lock); the
+            // spawn is synchronous, so the LMS lock is released before any PC render begins (R9).
+            if (rootMerge) {
+              const workerArgs = ['paper', paperNo, '--print-case', 'student_paper', '--json'];
+              if (cacheOnlyMerge) workerArgs.push('--cache-only');
+              else if (freshMerge) workerArgs.push('--fresh');
+              const workerRes = (overrides.isolatedWorker ?? delegateToIsolatedWorker)(workerArgs, env, {
+                storeDir: DEFAULT_WORKER_STORE_DIR,
+              });
               if (workerRes.exitCode !== 0) {
                 let reason = 'paper_source_unavailable';
                 try {
@@ -1752,10 +1770,10 @@ export async function runCli(
           const data = await runPdfMerge(orderedSpecs, parsed.flags, {
             ...(overrides.env !== undefined ? { env: overrides.env } : {}),
             pdfDeps: overrides.pdfDeps,
-            getCache,
+            ...(rootMerge ? {} : { getCache }),
             fetchPaper,
-            cacheOnly: boolFlag(parsed.flags, 'cache-only'),
-            fresh: boolFlag(parsed.flags, 'fresh'),
+            cacheOnly: cacheOnlyMerge,
+            fresh: freshMerge,
             allowHostPrincipalDefault: overrides.env === undefined,
           });
           return finish('pdf merge', data);

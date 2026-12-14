@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PdfRouter, RouterPaperRequest, RouterRenderResult } from '../../edu-ops-pdf/src/router.ts';
@@ -14,7 +14,24 @@ import {
   previewClinicCountFromAttempt,
   stampExamSectionLabel,
 } from '../src/paper-merge.ts';
+import { DEFAULT_WORKER_STORE_DIR } from '../src/delegate.ts';
+import { DEFAULT_STORE_DIR } from '../src/runner.ts';
 import { EXIT_OK, EXIT_REFUSED } from '../src/types.ts';
+import { PdfRouterError } from '../../edu-ops-pdf/src/pdf-verify.ts';
+
+/** The uid the merge tests run as unless they pin the root path (never the host's root default). */
+const WORKER_EUID = 10000;
+/** The host's root academy_read store: no test of this file may open it (REVIEW.md kind 4). */
+const HOST_ROOT_STORE_SQLITE = join(DEFAULT_STORE_DIR, 'edu-ops-cache.sqlite');
+const hostStoreStamp = (): string => {
+  try {
+    const st = statSync(HOST_ROOT_STORE_SQLITE);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return 'absent';
+  }
+};
+const HOST_STORE_STAMP_AT_LOAD = hostStoreStamp();
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
@@ -120,8 +137,8 @@ function makeSyntheticReprint(
   return filePath;
 }
 
-describe('merged clinic/paper printing, section labels (all books), and multiply x1 preview', () => {
-  test('deriveSectionLabel covers ALL book families and paper headers while stripping student names', () => {
+describe('monthly_exam_r12_pdf_merge_ordered_sources_section_labels_and_multiply_preview', () => {
+  test('monthly_exam_r12_pdf_merge_ordered_sources_section_labels_and_multiply_preview: deriveSectionLabel covers all book families and paper headers while stripping student names', () => {
     const cases: Array<[Parameters<typeof deriveSectionLabel>[0], string]> = [
       // Gauss sections
       [{ testingName: '[필수예제] [가우스] 5-1 직사각형 6개로 둘러싸인 도형 - 홍길동', studentName: '홍길동' }, '가우스 5-1 필수예제'],
@@ -180,7 +197,7 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
     }
   });
 
-  test('stampExamSectionLabel uses dedicated exam_part on obj/sbj and falls back to pat_name on des items', () => {
+  test('monthly_exam_r12_pdf_merge_ordered_sources_section_labels_and_multiply_preview: stampExamSectionLabel uses exam_part on obj/sbj and falls back to pat_name on des items', () => {
     const obj = stampExamSectionLabel(
       { exam_no: 1, sel_type: 'obj', pat_name: '어떤 식 구하기' },
       '가우스플러스 3-3 유형21',
@@ -213,7 +230,7 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
     expect(patOnly.row.pat_name).toBe('다빈치 2-1 실력올리기 · 약수 구하기');
   });
 
-  test('previewClinicCountFromAttempt reports multiply x1 = 1 item per distinct wrong pattern (pat_no)', () => {
+  test('monthly_exam_r12_pdf_merge_ordered_sources_section_labels_and_multiply_preview: previewClinicCountFromAttempt reports multiply x1 = 1 item per distinct wrong pattern (pat_no)', () => {
     const preview = previewClinicCountFromAttempt(
       '20990001',
       [
@@ -246,7 +263,7 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
     expect(previewX2.expectedSimilarItems).toBe(4);
   });
 
-  test('edu-ops pdf merge preserves exact source order across clinics + cached paper, stamps labels, and renders student + answer PDFs', async () => {
+  test('monthly_exam_r12_pdf_merge_ordered_sources_section_labels_and_multiply_preview: pdf merge keeps the caller order across clinics + cached paper, stamps labels, and renders student + answer PDFs', async () => {
     const dir = makeTempDir();
     const reprintDir = join(dir, 'reprint');
     const storeDir = join(dir, 'store');
@@ -399,7 +416,7 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
         outJson,
         '--dry-run',
       ],
-      { env: { EDU_OPS_COLLEGE_KEY: '88001', EDU_OPS_TEACHER_KEY: '99001' } },
+      { env: { EDU_OPS_COLLEGE_KEY: '88001', EDU_OPS_TEACHER_KEY: '99001' }, euid: WORKER_EUID },
     );
     expect(dryRes.exitCode).toBe(EXIT_OK);
     const dryData = JSON.parse(dryRes.stdout).data;
@@ -518,6 +535,7 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
       {
         env: { EDU_OPS_COLLEGE_KEY: '88001', EDU_OPS_TEACHER_KEY: '99001' },
         pdfDeps: { router: fakeRouter },
+        euid: WORKER_EUID,
       },
     );
     expect(renderRes.exitCode).toBe(EXIT_OK);
@@ -548,6 +566,8 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
         'att-wb-des',
         '--reprint-dir',
         reprintDir,
+        '--store-dir',
+        storeDir,
         '--output',
         studentOut2,
         '--answer-output',
@@ -556,6 +576,7 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
       {
         env: { EDU_OPS_COLLEGE_KEY: '88001', EDU_OPS_TEACHER_KEY: '99001' },
         pdfDeps: { router: fakeRouter },
+        euid: WORKER_EUID,
       },
     );
     expect(conflictRes.exitCode).toBe(EXIT_REFUSED);
@@ -574,7 +595,7 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
         '--store-dir',
         storeDir,
       ],
-      { env: {} },
+      { env: {}, euid: WORKER_EUID },
     );
     expect(previewRes.exitCode).toBe(EXIT_OK);
     const prevData = JSON.parse(previewRes.stdout).data;
@@ -584,7 +605,7 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
     expect(prevData.clinicCountPreviews[0].expectedSimilarItems).toBe(2);
   });
 
-  test('reprint loader refuses symlinks and group/other-readable files without mutating directory', () => {
+  test('monthly_exam_r12_pdf_merge_ordered_sources_section_labels_and_multiply_preview: the reprint loader refuses symlinks and group/other-readable files without changing the directory', () => {
     const dir = makeTempDir();
     const reprintDir = join(dir, 'reprint');
     const realFile = makeSyntheticReprint(reprintDir, {
@@ -616,7 +637,7 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
     ).toThrow();
   });
 
-  test('help topics document pdf merge and pdf paper native print options', async () => {
+  test('monthly_exam_r12_pdf_merge_ordered_sources_section_labels_and_multiply_preview: help topics document pdf merge and pdf paper native print options', async () => {
     const mergeHelp = await runCli(['pdf', 'merge', '--help']);
     expect(mergeHelp.exitCode).toBe(EXIT_OK);
     expect(mergeHelp.stdout).toContain('exam_part');
@@ -629,5 +650,219 @@ describe('merged clinic/paper printing, section labels (all books), and multiply
     expect(paperHelp.stdout).toContain('line|d2|d4|d6');
     expect(paperHelp.stdout).toContain('--add-part');
     expect(paperHelp.stdout).toContain('--create-answer');
+  });
+});
+
+const SYNTHETIC_PAPER_PAYLOAD = {
+  paperNo: '660001',
+  header: {
+    examset_type: '실력쌓기',
+    examset_title: '[(2022 개정) 초5] 실력쌓기',
+    sub_title: '[가우스] 6-5 마름모와 사다리꼴의 넓이',
+    theme_type: 'ganga/theme/7-test',
+    theme_color: '1',
+  },
+  examList: [
+    {
+      lecture_key: 220001,
+      pat_no: 6001,
+      pat_name: '마름모의 넓이',
+      sel_type: 'obj',
+      difficulty: 2,
+      stage_id: 'elem',
+      exam_size_list: '[{"exam_type":"obj","exam_height":350,"obj_height":150,"answer_height":40,"explain_height":220}]',
+    },
+  ],
+};
+
+describe('monthly_exam_r12_pdf_merge_root_opens_no_sqlite_and_reads_papers_in_worker_store', () => {
+  test('monthly_exam_r12_pdf_merge_root_opens_no_sqlite_and_reads_papers_in_worker_store: as root, --paper-no is read by the uid 10000 worker against its own store and no store is opened', async () => {
+    const dir = makeTempDir();
+    const reprintDir = join(dir, 'reprint');
+    const rootStoreDir = join(dir, 'root-store');
+    const rootSqlite = join(rootStoreDir, 'edu-ops-cache.sqlite');
+    makeSyntheticReprint(reprintDir, {
+      attemptId: 'att-root-1',
+      studentKey: '77001',
+      testingNo: '20880001',
+      examsetType: '강아워크북평가',
+      examsetTitle: '강아워크북평가 [유사 클리닉]',
+      subTitle: '[강아워크북평가] 3-2 [유형 11] 다항식 - 홍길동',
+      exams: [{ lecture_key: 110001, pat_name: '다항식', sel_type: 'obj', pat_no: 5001 }],
+    });
+    const workerCalls: Array<{ argv: readonly string[]; storeDir: string | undefined }> = [];
+    const isolatedWorker = (
+      argv: readonly string[],
+      _env: Record<string, string | undefined>,
+      options: { storeDir?: string } = {},
+    ) => {
+      workerCalls.push({ argv: [...argv], storeDir: options.storeDir });
+      return { exitCode: 0, stdout: JSON.stringify({ ok: true, data: SYNTHETIC_PAPER_PAYLOAD }), stderr: '' };
+    };
+    const rootOverrides = {
+      euid: 0,
+      env: { EDU_OPS_COLLEGE_KEY: '88001', EDU_OPS_TEACHER_KEY: '99001' },
+      // A store the root path would open if it opened any: it must stay absent.
+      storeDir: rootStoreDir,
+      isolatedWorker,
+    };
+
+    for (const mode of ['--cache-only', '--fresh', null] as const) {
+      workerCalls.length = 0;
+      const res = await runCli(
+        [
+          'pdf',
+          'merge',
+          '--clinic',
+          'att-root-1',
+          '--paper-no',
+          '660001',
+          '--reprint-dir',
+          reprintDir,
+          ...(mode ? [mode] : []),
+          '--dry-run',
+        ],
+        rootOverrides,
+      );
+      expect(res.exitCode).toBe(EXIT_OK);
+      const data = JSON.parse(res.stdout).data;
+      expect(data.preview.totalItems).toBe(2);
+      expect(workerCalls).toHaveLength(1);
+      expect(workerCalls[0]!.argv).toEqual([
+        'paper',
+        '660001',
+        '--print-case',
+        'student_paper',
+        '--json',
+        ...(mode ? [mode] : []),
+      ]);
+      // The worker reads its own store, never the root store dir of the caller.
+      expect(workerCalls[0]!.storeDir).toBe(DEFAULT_WORKER_STORE_DIR);
+      expect(workerCalls[0]!.storeDir).not.toBe(rootStoreDir);
+      expect(workerCalls[0]!.storeDir).not.toBe(DEFAULT_STORE_DIR);
+      expect(existsSync(rootSqlite)).toBe(false);
+      expect(existsSync(rootStoreDir)).toBe(false);
+    }
+
+    // A clinic-only merge as root needs no worker and no store at all.
+    workerCalls.length = 0;
+    const clinicOnly = await runCli(
+      ['pdf', 'merge', '--clinic', 'att-root-1', '--reprint-dir', reprintDir, '--dry-run'],
+      rootOverrides,
+    );
+    expect(clinicOnly.exitCode).toBe(EXIT_OK);
+    expect(workerCalls).toHaveLength(0);
+    expect(existsSync(rootStoreDir)).toBe(false);
+
+    // As root, a --store-dir other than the worker's refuses before any read; --preview-testing has no store to read.
+    const otherStore = await runCli(
+      ['pdf', 'merge', '--paper-no', '660001', '--store-dir', rootStoreDir, '--dry-run'],
+      rootOverrides,
+    );
+    expect(otherStore.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(otherStore.stdout).reasonCode).toBe('pdf_merge_store_dir_unsupported');
+    const preview = await runCli(['pdf', 'merge', '--preview-testing', '20880001'], rootOverrides);
+    expect(preview.exitCode).not.toBe(EXIT_OK);
+    expect(JSON.parse(preview.stdout).reasonCode).toBe('cache_unavailable');
+    expect(workerCalls).toHaveLength(0);
+    expect(existsSync(rootStoreDir)).toBe(false);
+  });
+});
+
+describe('monthly_exam_r12_pdf_merge_variant_both_all_or_nothing', () => {
+  test('monthly_exam_r12_pdf_merge_variant_both_all_or_nothing: a failed answer render removes the student PDF already written', async () => {
+    const dir = makeTempDir();
+    const reprintDir = join(dir, 'reprint');
+    const storeDir = join(dir, 'store');
+    makeSyntheticReprint(reprintDir, {
+      attemptId: 'att-both-1',
+      studentKey: '77001',
+      testingNo: '20880001',
+      examsetType: '강아워크북평가',
+      examsetTitle: '강아워크북평가 [유사 클리닉]',
+      subTitle: '[강아워크북평가] 3-2 [유형 11] 다항식 - 홍길동',
+      exams: [{ lecture_key: 110001, pat_name: '다항식', sel_type: 'obj', pat_no: 5001 }],
+    });
+    const calls: string[] = [];
+    const fakeRouter: PdfRouter = {
+      async status() {
+        throw new Error('unused');
+      },
+      async vmStart() {
+        throw new Error('unused');
+      },
+      async vmStop() {
+        throw new Error('unused');
+      },
+      async renderReport() {
+        throw new Error('unused');
+      },
+      async renderPaper(req: RouterPaperRequest): Promise<RouterRenderResult> {
+        calls.push(req.outputPath);
+        if (calls.length === 2) {
+          throw new PdfRouterError('pc_output_invalid', { executor: 'pc_local', pcCleanup: 'done' });
+        }
+        writeFileSync(req.outputPath, '%PDF-1.4\n%%EOF\n');
+        return {
+          status: 'rendered',
+          kind: 'paper',
+          executor: 'pc_local',
+          targetRequested: req.target ?? 'auto',
+          outputPath: req.outputPath,
+          sha256: 'c'.repeat(64),
+          bytes: 15,
+          pages: 1,
+          paperType: 'test',
+          producer: 'Haru Free PDF Library 2.0.8',
+          pcCleanup: 'done',
+          escapedCharacters: 0,
+          sshCallCount: 1,
+          startupMs: 0,
+          renderMs: 1,
+          gcpVmStarted: false,
+          lmsFlockSeconds: 0,
+        };
+      },
+    };
+    const studentOut = join(dir, 'both-student.pdf');
+    const answerOut = join(dir, 'both-answer.pdf');
+    const res = await runCli(
+      [
+        'pdf',
+        'merge',
+        '--clinic',
+        'att-both-1',
+        '--reprint-dir',
+        reprintDir,
+        '--store-dir',
+        storeDir,
+        '--variant',
+        'both',
+        '--output',
+        studentOut,
+        '--answer-output',
+        answerOut,
+        '--target',
+        'pc',
+      ],
+      {
+        env: { EDU_OPS_COLLEGE_KEY: '88001', EDU_OPS_TEACHER_KEY: '99001' },
+        pdfDeps: { router: fakeRouter },
+        euid: WORKER_EUID,
+      },
+    );
+    expect(res.exitCode).not.toBe(EXIT_OK);
+    expect(JSON.parse(res.stdout).ok).toBe(false);
+    expect(calls).toEqual([studentOut, answerOut]);
+    expect(existsSync(studentOut)).toBe(false);
+    expect(existsSync(answerOut)).toBe(false);
+  });
+});
+
+describe('monthly_exam_r12_pdf_merge_tests_never_open_the_host_store', () => {
+  // Runs last in this file: no pdf merge test above opened /var/lib/academy-read/edu-ops-cache.sqlite.
+  test('monthly_exam_r12_pdf_merge_tests_never_open_the_host_store: the host root store is unchanged by every merge test', () => {
+    expect(HOST_ROOT_STORE_SQLITE).toBe('/var/lib/academy-read/edu-ops-cache.sqlite');
+    expect(hostStoreStamp()).toBe(HOST_STORE_STAMP_AT_LOAD);
   });
 });

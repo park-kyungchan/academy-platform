@@ -392,44 +392,60 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
         assertValidNewOutputPath(target);
       }
       const committed: RouterRenderedPdf[] = [];
-      for (let idx = 0; idx < artifacts.length; idx++) {
-        const art = artifacts[idx]!;
-        const target = targets[idx]!;
-        if (art.pdfBytes !== undefined) {
-          const verified = writeVerifiedPdfAtomically(target, art.pdfBytes, {
-            expectedSha256: art.expectedSha256,
-            executor,
-          });
-          committed.push({
-            outputPath: target,
-            sha256: verified.sha256,
-            bytes: verified.bytes,
-            pages: art.pages,
-            paperType: art.paperType,
-            producer: verified.producer,
-          });
-          continue;
+      // All or nothing (R11): a refusal of a later PDF (checksum, producer, size, output_exists) unlinks the
+      // PDFs this call already linked, so no partial set is left at <output>.pdf, <output>-2.pdf, ...
+      const unlinkCommitted = (): void => {
+        for (const c of committed) {
+          try {
+            unlinkSync(c.outputPath);
+          } catch {
+            // already gone
+          }
         }
-        if (art.tempFilePath !== undefined) {
-          const verified = commitVerifiedTempPdfAtomically(art.tempFilePath, target, {
-            expectedSha256: art.expectedSha256,
+      };
+      try {
+        for (let idx = 0; idx < artifacts.length; idx++) {
+          const art = artifacts[idx]!;
+          const target = targets[idx]!;
+          if (art.pdfBytes !== undefined) {
+            const verified = writeVerifiedPdfAtomically(target, art.pdfBytes, {
+              expectedSha256: art.expectedSha256,
+              executor,
+            });
+            committed.push({
+              outputPath: target,
+              sha256: verified.sha256,
+              bytes: verified.bytes,
+              pages: art.pages,
+              paperType: art.paperType,
+              producer: verified.producer,
+            });
+            continue;
+          }
+          if (art.tempFilePath !== undefined) {
+            const verified = commitVerifiedTempPdfAtomically(art.tempFilePath, target, {
+              expectedSha256: art.expectedSha256,
+              executor,
+            });
+            committed.push({
+              outputPath: target,
+              sha256: verified.sha256,
+              bytes: verified.bytes,
+              pages: art.pages,
+              paperType: art.paperType,
+              producer: verified.producer,
+            });
+            continue;
+          }
+          throw new PdfRouterError('pc_output_invalid', {
             executor,
+            pcCleanup: transportResult.pcCleanup,
+            pcDiagnostic: { detailCode: 'pc_pdf_not_named' },
           });
-          committed.push({
-            outputPath: target,
-            sha256: verified.sha256,
-            bytes: verified.bytes,
-            pages: art.pages,
-            paperType: art.paperType,
-            producer: verified.producer,
-          });
-          continue;
         }
-        throw new PdfRouterError('pc_output_invalid', {
-          executor,
-          pcCleanup: transportResult.pcCleanup,
-          pcDiagnostic: { detailCode: 'pc_pdf_not_named' },
-        });
+      } catch (err) {
+        unlinkCommitted();
+        throw err;
       }
       return committed;
     });

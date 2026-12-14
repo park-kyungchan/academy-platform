@@ -935,7 +935,7 @@ describe('Standalone CLI (src/cli.ts) & provisioning script (scripts/gcp-windows
     expect(guide).toContain('tcp:22');
   });
 
-  test('multi-PDF paper transport streams and commits all PDFs (similar + answer) with pcCleanup done', async () => {
+  test('pdf_router_r11_multi_pdf_paper_atomic_commit: the transport streams and commits all PDFs (similar + answer) with pcCleanup done', async () => {
     const similarPdf = makeValidHaruPdf({ bodyTag: 'similar-body' });
     const answerPdf = makeValidHaruPdf({ bodyTag: 'answer-body' });
     const resultJson = JSON.stringify({
@@ -1013,7 +1013,7 @@ describe('Standalone CLI (src/cli.ts) & provisioning script (scripts/gcp-windows
     ).rejects.toThrow('output_exists');
   });
 
-  test('buildPaperPowerShellScript supports multi-PDF streaming, stop-before-descendants, and full cleanup', () => {
+  test('pdf_router_r11_multi_pdf_paper_atomic_commit: buildPaperPowerShellScript streams every PDF, stops before descendants and cleans up fully', () => {
     const script = buildPaperPowerShellScript(DEFAULT_EXE_DIR);
     expect(script).toContain('$q.Count -le 8');
     expect(script).toContain('foreach($nm in $okList)');
@@ -1022,7 +1022,7 @@ describe('Standalone CLI (src/cli.ts) & provisioning script (scripts/gcp-windows
     expect(script.indexOf('Stop-Process -Id $p.Id')).toBeLessThan(script.indexOf('Get-CimInstance Win32_Process'));
   });
 
-  test('CLI paper subcommand applies native print-option overrides and refuses invalid dispose/spacer', async () => {
+  test('pdf_router_r11_native_print_option_overrides: the CLI paper subcommand applies native print-option overrides and refuses invalid dispose/spacer', async () => {
     const capturedItems: Record<string, unknown>[] = [];
     const transport = new FakeSshTransport(['reachable']);
     const origRenderPaper = transport.renderPaper.bind(transport);
@@ -1097,5 +1097,57 @@ describe('Standalone CLI (src/cli.ts) & provisioning script (scripts/gcp-windows
     );
     expect(badDispose.exitCode).toBe(1);
     expect(badDispose.output.reasonCode).toBe('invalid_arguments');
+  });
+  test('pdf_router_r11_multi_pdf_paper_atomic_commit: a refusal of a later PDF unlinks the PDFs already linked and every temp file', async () => {
+    const goodPdf = makeValidHaruPdf({ bodyTag: 'similar-ok' });
+    const badPdf = makeValidHaruPdf({ bodyTag: 'answer-bad' });
+    for (const badCase of ['checksum', 'producer'] as const) {
+      const transport: PdfTransport = {
+        probe: async () => ({ status: 'reachable', latencyMs: 1 }),
+        renderReport: async () => {
+          throw new Error('unused');
+        },
+        renderPaper: async () => ({
+          pdfs: [
+            { pdfBytes: goodPdf, expectedSha256: sha256Hex(goodPdf), pages: 2, paperType: 'similar' },
+            badCase === 'checksum'
+              ? { pdfBytes: badPdf, expectedSha256: 'f'.repeat(64), pages: 1, paperType: 'answer' }
+              : {
+                  pdfBytes: Buffer.from('%PDF-1.4\n/Producer (Other Library)\n%%EOF\n'),
+                  expectedSha256: sha256Hex(Buffer.from('%PDF-1.4\n/Producer (Other Library)\n%%EOF\n')),
+                  pages: 1,
+                  paperType: 'answer',
+                },
+          ],
+          expectedSha256: sha256Hex(goodPdf),
+          pages: 2,
+          paperType: 'similar',
+          pcCleanup: 'done',
+          escapedCharacters: 0,
+          sshCallCount: 1,
+        }),
+      };
+      const router = createPdfRouter({ pc: PC_ENDPOINT }, { transport });
+      const out = join(tempDir, `atomic-${badCase}.pdf`);
+      let caught: unknown;
+      try {
+        await router.renderPaper({
+          item: { ...SAMPLE_PAPER_ITEM, paper_type: 'similar', create_answer: 1 },
+          fromExamList: false,
+          principal: { schoolKey: '88001', teacherKey: '99001' },
+          outputPath: out,
+          target: 'pc',
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(PdfRouterError);
+      expect((caught as PdfRouterError).reasonCode).toBe('pc_output_invalid');
+      expect((caught as PdfRouterError).pcCleanup).toBe('done');
+      expect(existsSync(out)).toBe(false);
+      expect(existsSync(join(tempDir, `atomic-${badCase}-2.pdf`))).toBe(false);
+    }
+    // No PDF and no .pc-executor temp file is left in the output directory.
+    expect(readdirSync(tempDir).filter((n) => n.endsWith('.pdf') || n.endsWith('.tmp'))).toEqual([]);
   });
 });

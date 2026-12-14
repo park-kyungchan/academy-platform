@@ -224,7 +224,7 @@ async function fetchSingleStudyResultPrint(
   const singleCond = JSON.stringify({
     testing_no: Number(testingNo),
     pri_no: Number(studentKey),
-    ...(studentName ? { student_name: studentName } : { student_name: '' }),
+    ...(studentName ? { student_name: studentName } : {}),
     score: { create: 1 },
     incorrect: { create: 0 },
     similar: { create: 0 },
