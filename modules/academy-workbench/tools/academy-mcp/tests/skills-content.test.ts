@@ -133,7 +133,7 @@ describe('content/SHA256SUMS and scripts/install-content.sh',()=>{
       mkdirSync(join(t,'academy-lesson-day'));writeFileSync(join(t,'academy-lesson-day/SKILL.md'),'stale\n');
       const r=run(a.sh,['--target',t]);
       expect({code:r.code,err:r.err}).toEqual({code:0,err:''});
-      expect(r.out).toContain('skills=4 retired=1');
+      expect(r.out).toContain('skills=5 retired=1');
       for(const f of allSkillFiles){
         const rel=f.slice(skillsDir.length+1);
         expect(readFileSync(join(t,rel),'utf8')).toBe(readFileSync(f,'utf8'));
@@ -141,10 +141,10 @@ describe('content/SHA256SUMS and scripts/install-content.sh',()=>{
       expect(readFileSync(join(t,'herdr/SKILL.md'),'utf8')).toBe('unmanaged\n');
       expect(existsSync(join(t,'academy-retired'))).toBe(false);
       expect(readdirSync(t).filter(n=>n.startsWith('.new-')||n.startsWith('.old-'))).toEqual([]);
-      expect(readFileSync(join(t,'.academy-content-paths'),'utf8').trim().split('\n')).toEqual(['academy-counseling','academy-dailyrecord-authoring','academy-lesson-day','academy-prestudy-review']);
+      expect(readFileSync(join(t,'.academy-content-paths'),'utf8').trim().split('\n')).toEqual(['academy-counseling','academy-dailyrecord-authoring','academy-item-selection','academy-lesson-day','academy-prestudy-review']);
       // A second install is the same content and changes nothing; no link is made without --sync-links.
       expect(run(a.sh,['--target',t]).code).toBe(0);
-      expect(readdirSync(t).sort()).toEqual(['.academy-content-paths','academy-counseling','academy-dailyrecord-authoring','academy-lesson-day','academy-prestudy-review','herdr']);
+      expect(readdirSync(t).sort()).toEqual(['.academy-content-paths','academy-counseling','academy-dailyrecord-authoring','academy-item-selection','academy-lesson-day','academy-prestudy-review','herdr']);
     }finally{rmSync(a.dir,{recursive:true,force:true});rmSync(t,{recursive:true,force:true});}
   });
   test('install_refuses_a_drifted_content_and_changes_nothing',()=>{

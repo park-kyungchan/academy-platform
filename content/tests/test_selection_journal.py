@@ -107,11 +107,46 @@ class Journal(unittest.TestCase):
         for n, (_, why) in enumerate(cases, 1):
             self.assertIn(f"refused line {n}: {why}", err)
 
-    def test_refuses_a_journal_others_can_read(self):
-        path = self.journal([issue()], mode=0o644)
-        code, _, err = self.run_tool("check", path)
+    def test_round1_findings(self):
+        names = self.root / "names.txt"
+        names.write_text("Kimtestname\n", encoding="utf-8")
+        ok = json.dumps(issue())
+        cases = [
+            (json.dumps(issue(detail="call +82 10-0000-0000")), "holds a phone number"),
+            (ok[:-1] + ', "detail": "Kimtestname"}', "a field appears twice"),
+            (json.dumps(issue(Kimtestname="sample")), "holds a listed name"),
+            (json.dumps(issue(kind=[])), "kind is not one of"),
+            (json.dumps(issue(lecture_key="900001\n")), "issue: field lecture_key is out of its form or bound"),
+            (json.dumps(issue(at="2026-02-30T25:00:00Z")), "at is missing"),
+        ]
+        path = self.journal([], raw="".join(line + "\n" for line, _ in cases))
+        code, _, err = self.run_tool("check", path, "--names", names)
         self.assertEqual(code, 1)
-        self.assertIn("file mode is 644, not 600", err)
+        for n, (_, why) in enumerate(cases, 1):
+            self.assertIn(f"refused line {n}: {why}", err)
+        self.assertNotIn("Kimtestname", err)
+        self.assertNotIn("Traceback", err)
+        self.journal([], day="20260101", raw=json.dumps(issue(kind=[])) + "\n")
+        self.journal([choice(slot=1, key=900002)], day="20260102")
+        code, out, err = self.run_tool("find", 900002, "--days", self.root / "days")
+        self.assertEqual(code, 0)
+        self.assertIn("20260102/selection-monthly-2026-01-g3.jsonl:1 current", out)
+
+    def test_result_around_a_withdrawal_is_stale(self):
+        path = self.journal([choice(slot=1), result(slot=1), {"kind": "choice", "at": "2026-01-21T09:00:00Z", "slot": 1,
+                                                               "request": REQ2, "withdrawn": True}, result(slot=1)])
+        code, out, _ = self.run_tool("check", path)
+        self.assertEqual(code, 0)
+        self.assertIn("slot 1: withdrawn (line 3)", out)
+        self.assertIn("stale result line 2", out)
+        self.assertIn("stale result line 4", out)
+
+    def test_refuses_a_journal_others_can_read(self):
+        for mode in (0o644, 0o700):
+            path = self.journal([issue()], mode=mode)
+            code, _, err = self.run_tool("check", path)
+            self.assertEqual(code, 1)
+            self.assertIn(f"file mode is {mode:o}, not 600", err)
 
     # Invariant 2: nothing is lost by a correction.
     def test_choose_choose_again_withdraw(self):

@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import sys
+from datetime import datetime
 from pathlib import Path
 
 TEXT_MAX = 400
@@ -28,10 +29,27 @@ SOURCE = re.compile(r"^(?:(?:text|lectures) [1-9][0-9]{0,11}|card (?:obj|sbj|des
                     r"|paper [1-9][0-9]{0,11}|corpus " + RANGE + r")$")
 THEORY = re.compile(r"^" + RANGE + r"$")
 URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|\bwww\.", re.I)
-PHONE = re.compile(r"(?<!\d)(?:01[016789]|0[2-6][0-9]?)[ .-]?\d{3,4}[ .-]?\d{4}(?!\d)")
+PHONE = re.compile(r"(?<!\d)(?:(?:\+|00)82[ .-]?\(?0?\)?[ .-]?(?:1[016789]|[2-6][0-9]?)|01[016789]|0[2-6][0-9]?)\)?[ .-]?\d{3,4}[ .-]?\d{4}(?!\d)")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[A-Za-z]{2,}")
 VARIANTS = {"obj", "sbj", "des", "any"}
 IMPACTS = {"exclude", "caveat", "with_passage", "none"}
+
+
+def utc_second(v):
+    if not (isinstance(v, str) and AT.fullmatch(v)):
+        return False
+    try:
+        datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
+
+
+def no_duplicates(pairs):
+    names = [k for k, _ in pairs]
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate field")
+    return dict(pairs)
 
 
 def text(v, limit=TEXT_MAX):
@@ -39,8 +57,8 @@ def text(v, limit=TEXT_MAX):
 
 
 def key(v):
-    return (isinstance(v, int) and not isinstance(v, bool) and v > 0 and KEY.match(str(v)) is not None) or (
-        isinstance(v, str) and KEY.match(v) is not None)
+    return (isinstance(v, int) and not isinstance(v, bool) and v > 0 and KEY.fullmatch(str(v)) is not None) or (
+        isinstance(v, str) and KEY.fullmatch(v) is not None)
 
 
 def count(v):
@@ -48,7 +66,7 @@ def count(v):
 
 
 def slot(v):
-    return (count(v) and v > 0) or (isinstance(v, str) and SLOT.match(v) is not None)
+    return (count(v) and v > 0) or (isinstance(v, str) and SLOT.fullmatch(v) is not None)
 
 
 def strings(v, lo, hi, ok):
@@ -60,25 +78,25 @@ def is_true(v):
 
 
 def source(v):
-    return isinstance(v, str) and SOURCE.match(v) is not None
+    return isinstance(v, str) and SOURCE.fullmatch(v) is not None
 
 
 def theory(v):
-    return v == ["no_corpus_support"] or strings(v, 1, 4, lambda x: isinstance(x, str) and THEORY.match(x) is not None)
+    return v == ["no_corpus_support"] or strings(v, 1, 4, lambda x: isinstance(x, str) and THEORY.fullmatch(x) is not None)
 
 
 # kind -> (required fields, optional fields); each field -> its test
 FIELDS = {
-    "issue": ({"lecture_key": key, "variant": lambda v: v in VARIANTS, "code": lambda v: isinstance(v, str) and CODE.match(v) is not None,
+    "issue": ({"lecture_key": key, "variant": lambda v: v in VARIANTS, "code": lambda v: isinstance(v, str) and CODE.fullmatch(v) is not None,
                "detail": text, "source": source, "impact": lambda v: v in IMPACTS}, {}),
     "unit": ({"lecture_key": key, "variant": lambda v: v in VARIANTS, "statement": text, "data": text, "logic": text,
               "action": text, "security": text, "item_sources": lambda v: strings(v, 1, 4, source), "theory_sources": theory}, {}),
-    "choice": ({"slot": slot, "request": lambda v: isinstance(v, str) and REQUEST.match(v) is not None},
+    "choice": ({"slot": slot, "request": lambda v: isinstance(v, str) and REQUEST.fullmatch(v) is not None},
                {"lecture_key": key, "variant": lambda v: v in VARIANTS or v == "unknown", "alternatives": lambda v: strings(v, 0, 10, key),
                 "reason": text, "reason_unavailable": is_true, "withdrawn": is_true}),
     "result": ({"slot": slot, "paper": key, "ordinal": lambda v: count(v) and v > 0, "correct": count, "total": lambda v: count(v) and v > 0,
                 "wrong_student_keys": lambda v: strings(v, 0, 200, key), "source": source,
-                "observed_at": lambda v: isinstance(v, str) and AT.match(v) is not None}, {}),
+                "observed_at": utc_second}, {}),
 }
 
 
@@ -110,15 +128,18 @@ def refusal(raw, names):
     if len(raw.encode()) > LINE_MAX:
         return f"longer than {LINE_MAX} bytes", None
     try:
-        obj = json.loads(raw)
-    except ValueError:
-        return "not one JSON object", None
+        obj = json.loads(raw, object_pairs_hook=no_duplicates)
+    except ValueError as e:
+        return ("a field appears twice" if str(e) == "duplicate field" else "not one JSON object"), None
     if not isinstance(obj, dict):
         return "not one JSON object", None
+    found = private_forms(obj, names)
+    if found:
+        return f"holds {found}", None
     kind = obj.get("kind")
-    if kind not in FIELDS:
+    if not isinstance(kind, str) or kind not in FIELDS:
         return "kind is not one of issue, unit, choice, result", None
-    if not (isinstance(obj.get("at"), str) and AT.match(obj["at"])):
+    if not utc_second(obj.get("at")):
         return "at is missing or not a UTC second (YYYY-MM-DDTHH:MM:SSZ)", None
     required, optional = FIELDS[kind]
     for name in sorted(set(obj) - set(required) - set(optional) - {"kind", "at"}):
@@ -137,9 +158,6 @@ def refusal(raw, names):
             return "choice: exactly one of reason and reason_unavailable", None
     if kind == "result" and obj["correct"] > obj["total"]:
         return "result: correct is more than total", None
-    found = private_forms(obj, names)
-    if found:
-        return f"holds {found}", None
     return None, obj
 
 
@@ -193,7 +211,7 @@ def cmd_check(path, names_path):
     except (OSError, UnicodeDecodeError) as e:
         print(f"journal unreadable: {getattr(e, 'strerror', None) or e}", file=sys.stderr)
         return 2
-    if stat.S_IMODE(mode) & 0o077:
+    if stat.S_IMODE(mode) != 0o600:
         refused.insert(0, (0, f"file mode is {stat.S_IMODE(mode):o}, not 600"))
     for n, why in refused:
         print(f"refused line {n}: {why}" if n else f"refused: {why}", file=sys.stderr)
@@ -253,7 +271,7 @@ USAGE = "usage: selection_journal.py check <journal> [--names <file>] | find <le
 def main(argv):
     if argv[:1] == ["check"] and (len(argv) == 2 or (len(argv) == 4 and argv[2] == "--names")):
         return cmd_check(argv[1], argv[3] if len(argv) == 4 else None)
-    if argv[:1] == ["find"] and len(argv) >= 4 and argv[-2] == "--days" and all(KEY.match(k) for k in argv[1:-2]):
+    if argv[:1] == ["find"] and len(argv) >= 4 and argv[-2] == "--days" and all(KEY.fullmatch(k) for k in argv[1:-2]):
         return cmd_find(list(dict.fromkeys(argv[1:-2])), argv[-1])
     print(USAGE, file=sys.stderr)
     return 2
