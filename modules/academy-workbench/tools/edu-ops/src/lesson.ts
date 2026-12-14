@@ -415,6 +415,8 @@ export interface LessonPlan {
   gates: {
     G1: { kind: 'clinic_save'; clinics: ClinicGateEntry[]; planSha256: string; expiresAt: string; approve: string };
     G2: { kind: 'print_list'; docs: PrintGateDoc[]; options: typeof DEFAULT_PRINT_OPTIONS; planSha256: string; note: string };
+    /** The DailyRecord gate after G2 (specs/edu-ops/dailyrecord-g3.md): its own draft and approval, never chained to G1 or G2. */
+    G3?: { kind: 'dailyrecord'; draft: string; note: string };
   };
   lmsCalls: number;
   unavailable?: string[];
@@ -434,6 +436,15 @@ export interface LessonPlanParts {
   lmsCalls: number;
   /** Reads the cache could not answer in an offline (--cache-only) plan. */
   unavailable?: string[];
+}
+
+/** Gate G3 of the plan: the DailyRecord draft command that follows G2. It is a pointer, not a change set: G3 is approved on its own draft. */
+export function g3Gate(studentKey: string, date: string): { kind: 'dailyrecord'; draft: string; note: string } {
+  return {
+    kind: 'dailyrecord',
+    draft: `edu-ops dailyrecord draft ${studentKey} --date ${date} --teacher-notes <notes file> --out <draft file>`,
+    note: 'After G2: collect the teacher\'s words into the notes file, draft (0 writes), show the diff, then dailyrecord apply --approve <its planSha256>; G4 (alimtalk plan) follows. No gate runs another gate\'s writes.',
+  };
 }
 
 /** Pure: builds the plan and its two gate hashes from what the reads found. */
@@ -493,6 +504,7 @@ export function buildLessonPlan(p: LessonPlanParts): LessonPlan {
         planSha256: g2Sha256(p.studentKey, p.date, docs, options),
         note: 'G2 names what lesson apply renders; the print approval binds the rendered bytes: edu-ops print plan --file <pdf>... then print apply --approve <its planSha256>.',
       },
+      G3: g3Gate(p.studentKey, p.date),
     },
     lmsCalls: p.lmsCalls,
     ...(p.unavailable && p.unavailable.length ? { unavailable: p.unavailable } : {}),
@@ -793,7 +805,7 @@ async function withClinicService<T>(rt: ReaderRuntime, opts: ClinicServiceOption
   );
 }
 
-const reprintSimilarCount = (reprintRoot: string | null, attemptId: string | null): number | null => {
+export const reprintSimilarCount = (reprintRoot: string | null, attemptId: string | null): number | null => {
   if (!reprintRoot || !attemptId) return null;
   try {
     const e = loadClinicReprintReadOnly(reprintRoot, attemptId);
@@ -1061,6 +1073,7 @@ export function lessonApplyAnswer(plan: LessonPlan, stage: LessonStage, outputs:
         ? `edu-ops print plan ${files.map((f) => `--file ${f}`).join(' ')}  (defaults: --sides two-sided-long-edge --color color)`
         : 'Nothing to print.',
     },
+    g3: { next: g3Gate(plan.student.studentKey, plan.date).draft, note: 'G3 (DailyRecord) is its own gate: draft, teacher approval, dailyrecord apply.' },
   });
 }
 

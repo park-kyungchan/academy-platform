@@ -84,6 +84,17 @@ import {
 } from './runner.ts';
 import { DEFAULT_WORKER_STORE_DIR, WORKER_FILES_DIR, delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
 import {
+  dailyRecordApprovalsDir,
+  loadDailyRecordDraft,
+  runDailyRecordApply,
+  runDailyRecordDraft,
+  runDailyRecordReconcile,
+  verifyDraftApproval,
+  type DraftReaders,
+  type JournalOpener,
+} from './dailyrecord-g3.ts';
+import { runDailyRecordCheck } from './dailyrecord-check.ts';
+import {
   applyLessonLms,
   approvedClinics,
   defaultLessonOutDir,
@@ -157,6 +168,13 @@ export interface CliRuntimeOverrides {
     clinicBackend?: ClinicPaperBackend;
     /** Where root's `lesson apply` expects the worker's stage file (default the worker files directory). */
     stageDir?: string;
+  };
+  /** Tests only: the reads, the LMS journal port and the clinic ledgers of `dailyrecord draft|apply|reconcile`. */
+  dailyrecord?: {
+    readers?: Partial<DraftReaders>;
+    journal?: JournalOpener;
+    ledgerPath?: string | null;
+    reprintRoot?: string | null;
   };
   /** Tests only: the IPP transport, clock, sleep, poppler runner and config files of `print`. */
   print?: {
@@ -423,10 +441,16 @@ Flags:
   --prestudy-key <k>     Specific pre-study record key
   --analysis-key <k>     Specific AI analysis key
   --teacher <teacherKey> Colleague/transfer read scope`,
-  dailyrecord: `Usage: edu-ops dailyrecord get <student> [flags]
+  dailyrecord: `Usage: edu-ops dailyrecord get|draft|check|apply|reconcile [flags]
 
-Subcommands:
+Subcommands (gate G3, specs/edu-ops/dailyrecord-g3.md):
   get <student>          Read DailyRecord (Tier 1 past / Tier 2 today; 0 writes)
+  draft <student>        0 writes: fresh for-write read, 직전 수업일 + LMS pairing, lines from server facts with canonical
+                         labels, teacher words from --teacher-notes verbatim, code suggestions, validators, diff, planSha256
+  check --file <f>       The validators on any text (plain text of one field, fields JSON or a draft); exit 2 with rule codes
+  apply --plan <f> --approve <sha>
+                         Single-use approval, drift refusal, legacy native save per field, readback; prints memory + G4
+  reconcile --plan <f>   Read-only: classify an uncertain save (persisted / not_persisted / conflict); never writes
 
 Flags:
   --student-key <key>    Explicit numeric student key
@@ -435,6 +459,25 @@ Flags:
   --dates <d1,d2,...>    Comma-separated dates
   --for-write            Bypass cache and read live authoritative state
   --teacher <teacherKey> Colleague/transfer read scope`,
+  'dailyrecord draft': `Usage: edu-ops dailyrecord draft <student> [--date d] [--teacher-notes <file>] [--out <file>]
+
+Gate G3 draft (0 writes). Notes file sections (teacher words, kept verbatim):
+  [progress] [homework] [lessonMemo]   lines added to the composed field ([<field>:replace] replaces it)
+  [codes]  attendance = Y              a code the teacher asks for; "suggested" takes the draft's suggestion
+  [given]  homework | progress | omit  where the day's clinic and DT/ZT papers are written (default homework)
+Refusal codes: teacher_notes_invalid, teacher_notes_unreadable, student_not_found, student_name_unavailable.`,
+  'dailyrecord check': `Usage: edu-ops dailyrecord check --file <f> [--field progress|homework|lessonMemo] [--notes <f>] [--original <f>]
+
+Runs the writing-rules validators (content/skills/academy-dailyrecord-authoring/references/writing-rules.md, "Validators").
+Exit 0 when no error; exit 2 (dailyrecord_rules_failed) with the rule codes in "checked". No LMS request.`,
+  'dailyrecord apply': `Usage: edu-ops dailyrecord apply --plan <draft file> --approve <planSha256>
+
+Refusal codes: user_approval_required, approval_plan_mismatch, approval_expired (15 minutes), dailyrecord_rules_failed,
+dailyrecord_no_change, approval_already_used, dailyrecord_drift. An uncertain save answers status unverified (exit 3):
+run dailyrecord reconcile, never apply again.`,
+  'dailyrecord reconcile': `Usage: edu-ops dailyrecord reconcile --plan <draft file>
+
+Read-only: classifies each planned field by a fresh read (persisted, not_persisted, conflict). 0 writes.`,
   'dailyrecord get': `Usage: edu-ops dailyrecord get <student> [flags]
 
 Read DailyRecord for one student (0 writes).
@@ -843,7 +886,11 @@ Interactive Monthly Exam Commands (fa testgubun: 1161=현행 월말평가, 1260=
   pdf vm-start | vm-stop                Explicitly start or stop Tier 2 GCP Seoul Windows VM (15m idle auto-stop)
 
 Lesson Run & Printing (gated):
-  lesson plan <student> [--out f]       Read-only S0-S3, S7 plan with gates G1 (clinics) and G2 (print list)
+  lesson plan <student> [--out f]       Read-only S0-S3, S7 plan with gates G1 (clinics) and G2 (print list); names G3
+  dailyrecord draft <student> --teacher-notes f --out f
+                                        G3 DailyRecord draft: diff, validators, planSha256 (0 writes)
+  dailyrecord apply --plan f --approve <sha>
+                                        G3 save (single-use, drift refusal, readback) -> memory command, G4 alimtalk plan
   lesson apply --plan f --gate G1 --approve <sha>
                                         Clinic saves (gated write path) + merged clinic PDF + DT/ZT originals per paper
   print plan --file <pdf>...            Rasterized print batch -> planSha256 (defaults two-sided-long-edge, color)
@@ -1423,15 +1470,135 @@ export async function runCli(
         return finish('prestudy', res.data, res.cache);
       }
 
-      // ---- dailyrecord get <student> ----
+      // ---- dailyrecord get|draft|check|apply|reconcile ----
       if (cmd === 'dailyrecord') {
         const sub = rest[0];
+        if (sub === 'check') {
+          const parsed = parseFlagsStrict(rest.slice(1), { booleans: new Set(), values: new Set(['file', 'field', 'notes', 'original']) });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'dailyrecord check');
+          const res = runDailyRecordCheck({
+            file: strFlag(parsed.flags, 'file'),
+            field: strFlag(parsed.flags, 'field'),
+            notes: strFlag(parsed.flags, 'notes'),
+            original: strFlag(parsed.flags, 'original'),
+          });
+          if (res.ok) return finish('dailyrecord check', res as unknown as Record<string, unknown>);
+          const payload = {
+            ok: false as const,
+            status: 'refused' as const,
+            schemaVersion: SCHEMA_VERSION,
+            exitCode: EXIT_REFUSED,
+            command: 'dailyrecord check',
+            causeClass: 'invalid_input' as const,
+            reasonCode: 'dailyrecord_rules_failed',
+            checked: [...new Set(res.violations.filter((x) => x.severity === 'error').map((x) => x.rule))],
+            nextAction: 'Rewrite the named lines by content/skills/academy-dailyrecord-authoring/references/writing-rules.md (each rule code names its rule) and check again.',
+            data: res,
+          };
+          return { exitCode: EXIT_REFUSED, stdout: JSON.stringify(payload, null, 2) + '\n', stderr: '' };
+        }
+        const drOpts = {
+          ...(overrides.dailyrecord?.readers ? { readers: overrides.dailyrecord.readers } : {}),
+          ...(overrides.dailyrecord?.journal ? { journal: overrides.dailyrecord.journal } : {}),
+          ...(overrides.dailyrecord && 'ledgerPath' in overrides.dailyrecord ? { ledgerPath: overrides.dailyrecord.ledgerPath } : {}),
+          ...(overrides.dailyrecord && 'reprintRoot' in overrides.dailyrecord ? { reprintRoot: overrides.dailyrecord.reprintRoot } : {}),
+        };
+        if (sub === 'draft') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['date', 'teacher-notes', 'out', 'student-key', 'student-name']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 1, 'dailyrecord draft');
+          const sel = parseStudentSelectorArg(parsed.positionals[0]);
+          if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+          if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+          if (!sel.studentKey && !sel.studentName) {
+            refuse('invalid_input', 'student_selector_required', ['dailyrecord draft'], 'Pass <student> key or name.');
+          }
+          const date = strFlag(parsed.flags, 'date');
+          if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) refuse('invalid_input', 'date_invalid', ['--date'], 'Use --date YYYY-MM-DD.');
+          const notesPath = strFlag(parsed.flags, 'teacher-notes');
+          let notesText: string | null = null;
+          if (notesPath) {
+            try {
+              notesText = readFileSync(notesPath, 'utf8');
+            } catch {
+              refuse('invalid_input', 'teacher_notes_unreadable', [notesPath], 'The notes file cannot be read (as root put it under /var/lib/academy-read/edu-ops/files/, owned by uid 10000).');
+            }
+          }
+          const out = strFlag(parsed.flags, 'out');
+          const draft = await runDailyRecordDraft(
+            buildRuntime(parsed.flags),
+            { ...sel, date, notesText },
+            { ...drOpts, lessonApprovalsDir: lessonApprovalsDir(preStoreDir) },
+          );
+          if (out) {
+            writeNewFile(out, JSON.stringify(draft, null, 2) + '\n');
+            return finish('dailyrecord draft', {
+              out,
+              date: draft.date,
+              studentKey: draft.student.studentKey,
+              previousLesson: draft.previousLesson,
+              pairing: draft.pairing,
+              diff: draft.diff,
+              needsTeacher: draft.needsTeacher,
+              refusals: draft.refusals,
+              unmapped: draft.unmapped,
+              suggestions: draft.suggestions,
+              validators: draft.validators,
+              planSha256: draft.planSha256,
+              expiresAt: draft.expiresAt,
+              next: draft.next,
+              lmsCalls: draft.lmsCalls,
+              ...(draft.unavailable ? { unavailable: draft.unavailable } : {}),
+            });
+          }
+          return finish('dailyrecord draft', draft as unknown as Record<string, unknown>);
+        }
+        if (sub === 'apply' || sub === 'reconcile') {
+          const parsed = parseFlagsStrict(rest.slice(1), { booleans: new Set(), values: new Set(sub === 'apply' ? ['plan', 'approve'] : ['plan']) });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, `dailyrecord ${sub}`);
+          const planPath = strFlag(parsed.flags, 'plan');
+          if (!planPath) refuse('invalid_input', 'dailyrecord_plan_required', ['--plan'], 'Pass --plan <draft file of edu-ops dailyrecord draft --out>.');
+          const plan = loadDailyRecordDraft(planPath);
+          if (sub === 'reconcile') {
+            const data = await runDailyRecordReconcile(buildRuntime(parsed.flags), plan, { ...drOpts, approvalsDir: dailyRecordApprovalsDir(preStoreDir) });
+            return finish('dailyrecord reconcile', data);
+          }
+          const approve = strFlag(parsed.flags, 'approve') ?? '';
+          // Every refusal of the plan and the approval comes before any LMS request.
+          verifyDraftApproval(plan, approve, (overrides.now ?? Date.now)());
+          const data = await runDailyRecordApply(buildRuntime(parsed.flags), plan, approve, {
+            ...drOpts,
+            approvalsDir: dailyRecordApprovalsDir(preStoreDir),
+            ...(overrides.now ? { now: overrides.now } : {}),
+          });
+          if (data.status === 'not_saved') {
+            const payload = {
+              ok: false as const,
+              status: 'refused' as const,
+              schemaVersion: SCHEMA_VERSION,
+              exitCode: EXIT_REFUSED,
+              command: 'dailyrecord apply',
+              causeClass: 'invalid_input' as const,
+              reasonCode: String(data.reasonCode ?? 'dailyrecord_not_saved'),
+              checked: ['dailyrecord apply'],
+              nextAction: String(data.nextAction ?? 'Nothing was written; draft again.'),
+              data,
+            };
+            return { exitCode: EXIT_REFUSED, stdout: JSON.stringify(payload, null, 2) + '\n', stderr: '' };
+          }
+          return finishWrite('dailyrecord apply', data, data.status === 'unverified' ? 'dailyrecord_save_unverified' : null);
+        }
         if (sub !== 'get') {
           refuse(
             'invalid_input',
             'unknown_subcommand',
             ['dailyrecord'],
-            'Wave 1 supports "edu-ops dailyrecord get <student>".',
+            'Use "edu-ops dailyrecord get|draft|check|apply|reconcile".',
           );
         }
         const parsed = parseFlagsStrict(rest.slice(1), {

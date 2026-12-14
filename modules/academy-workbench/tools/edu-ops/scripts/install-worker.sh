@@ -6,7 +6,7 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "install_worker_requires_root" >&2; exit 2; }
 tool=$(cd -P "$(dirname "$0")/.." && pwd)
 repo=$(git -C "$tool" rev-parse --show-toplevel)
-if [ -n "$(git -C "$repo" status --porcelain -- modules/academy-workbench/tools/edu-ops modules/academy-workbench/tools/academy-mcp/src apps/academy)" ]; then
+if [ -n "$(git -C "$repo" status --porcelain -- modules/academy-workbench/tools/edu-ops modules/academy-workbench/tools/academy-mcp/src modules/academy-workbench/tools/academy-mcp/data apps/academy)" ]; then
   echo "install_worker_dirty_tree" >&2; exit 2
 fi
 # installed = merged: only origin/main installs, unless a staging run says so explicitly.
@@ -44,6 +44,10 @@ partial="$base/releases/.$rev.partial"
 rm -rf "$partial"
 install -d -o root -g root -m 0755 "$partial"
 install -o root -g root -m 0644 "$work/edu-ops.mjs" "$partial/edu-ops.mjs"
+# `dailyrecord draft|check` name books and units from academy-mcp's pinned textbook structure; the bundle reads it from data/
+# beside itself (src/dailyrecord-structure.ts).
+install -d -o root -g root -m 0755 "$partial/data"
+install -o root -g root -m 0644 "$repo/modules/academy-workbench/tools/academy-mcp/data/textbook-structure.json" "$partial/data/textbook-structure.json"
 printf '{"sourceCommit":"%s","builtAt":"%s"}\n' "$(git -C "$repo" rev-parse HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$work/provenance.json"
 install -o root -g root -m 0644 "$work/provenance.json" "$partial/provenance.json"
 cp -a "$work/node_modules" "$partial/node_modules"

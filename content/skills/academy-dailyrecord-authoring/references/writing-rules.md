@@ -2,6 +2,8 @@
 
 The rules come from the newest records the teacher accepted, which win over older practice. Rule IDs match the alignment rule sheet of the parity task. Each example shows the old form, an arrow, and the form to write.
 
+This file is the human-readable source of the validators of `edu-ops dailyrecord check` and `edu-ops dailyrecord draft` (code: `modules/academy-workbench/tools/edu-ops/src/dailyrecord-rules.ts`; spec: `specs/edu-ops/dailyrecord-g3.md`). The table [Validators](#validators) at the end names the rule code of every rule a program decides; a change of a rule here changes its validator in the same pull request.
+
 ## Tone (T)
 
 - **T1. Polite parent register.** `합니다체` throughout. No casual speech, no note to the teacher, no system wording.
@@ -74,3 +76,43 @@ The rules come from the newest records the teacher accepted, which win over olde
 - **M11. Codes.** Keep printed-paper codes (`(#<code>)`), item numbers, item IDs and phone numbers exactly. Remove edition labels and informal qualifiers such as `어려운 시험지` (write `<unit title>(#<code>)` directly).
 - **M12. One unit, one line (written once).** In one field, the sections of one unit (the same 대단원, 중단원 and 소단원) go on one line: the book and the unit label once, then the sections joined by `·`. Sections with different statuses are grouped by status, the groups separated by `, `. This holds for `progress`, `homework` and `lessonMemo`, and is the first way to stay within F9: one unit line of M5 takes about 150 to 200 units.
   - `- 가우스 중1-1-1, 2-4-4 유리수의 곱셈 개념예제·기본문제 풀이 및 오답 완료` + `- 가우스 중1-1-1, 2-4-4 유리수의 곱셈 필수예제 풀이 및 오답 완료` + `- 가우스 중1-1-1, 2-4-4 유리수의 곱셈 유형다지기 풀이 완료` + `- 가우스 중1-1-1, 2-4-4 유리수의 곱셈 Daily Restudy 풀이 완료` → `- 가우스 중학교 1학년 1학기(시리즈 1), 대단원2.정수와 유리수 > 중단원04.유리수의 계산 > 소단원4.유리수의 곱셈 개념예제·기본문제·필수예제 풀이 및 오답 완료, 유형다지기·Daily Restudy 풀이 완료`
+
+## Validators
+
+`edu-ops dailyrecord check --file <text|fields JSON|draft> [--field f] [--notes f] [--original f]` runs these checks on any text and exits 2 with the codes of the errors; `edu-ops dailyrecord draft` runs them on its change set, and `edu-ops dailyrecord apply` refuses a plan with an error (`dailyrecord_rules_failed`). Errors refuse a save; warnings are shown to the teacher. Rules that need a judgement (T1, T6 beyond facts, T7, M1, M2, M4, M8, M9, F8) have no code: the teacher reads the diff.
+
+| Code | Rule | Severity | Finds |
+| --- | --- | --- | --- |
+| `length_over_400` | F9 | error | More than 400 units in one text field. |
+| `line_prefix_missing` | F1 | error | A nonempty line that does not start with `- `. |
+| `blank_line` | F1 | error | An empty line, also a final line feed. |
+| `carriage_return` | F1 | error | A CR character. |
+| `fence_or_table` | F1 | error | A fence or a table row. |
+| `indented_or_numbered_line` | F1 | error | An indented sub-line or a numbered list line. |
+| `literal_backslash_n` | F1, ERR-20261116-002 | error | The two characters backslash and `n` in place of a line feed. |
+| `banned_word` | T4 | error | A word of the banned list (`(시리즈 N)` of a `bookDisplay` is allowed, M5). |
+| `vocabulary_form` | M6 | error | A form on the right side of the vocabulary list. |
+| `count_unit` | M10 | error | `N문제` or `N정답`. |
+| `old_date_form` | F7 | error | `12월 3일` instead of `요일(YYYY-MM-DD)`. |
+| `deadline_line_form` | F4 | error | A deadline line with a weekday or an entry on it. |
+| `deadline_order` | F5 | error | A deadline repeated, or a deadline line with no entry after it. |
+| `old_unit_form` | M5 | error | The short book and unit code form (`가우스 중1-1-1, 2-4-4`). |
+| `book_alone_line` | F2 | error | A book name alone on a line. |
+| `slash_joiner` | F6 | error | `기본/발전` instead of `기본·발전`. |
+| `asterisk` | M5 | error | `*` instead of `×`. |
+| `heading_line` | T5 | error | A heading or label line. |
+| `progress_mixed_forms` | T2 | error | Item lines and `~했습니다.` lines in one progress field. |
+| `unit_repeated` | M12 | error | One unit on two lines of one field. |
+| `code_value_invalid` | SKILL.md section 1 | error | A code value outside its scale. |
+| `code_change_without_teacher_word` | SKILL.md section 1 | error | A code field change no teacher word asks for. |
+| `teacher_text_missing` | T6 | error | A line of the teacher notes that the field does not hold verbatim. |
+| `fact_dropped` | SKILL.md section 3, T6 | error | A date, number with its unit, `#code`, `HH:MM` time or phone number of the source missing from the new text. |
+| `fact_added` | SKILL.md section 3, T6 | error | An alignment that adds such a fact. |
+| `empty_field_changed` | SKILL.md section 3.6 | warning | An alignment that fills an empty field or empties a filled one. |
+| `list_number_period` | M5 | warning | A bare list number with its period. |
+| `book_name_form` | M3 | warning | A book name not in canonical form. |
+| `progress_line_end` | T2 | warning | A progress line that ends with neither a status nor a score. |
+| `homework_line_end` | T2 | warning | A homework line that ends with neither a task nor a deadline. |
+| `memo_sentence_end` | T3 | warning | A memo line that does not end in `니다.`. |
+| `quoted_text` | T5 | warning | Quotation marks around the record text. |
+| `repeated_word` | T5 | warning | A word repeated next to itself. |
