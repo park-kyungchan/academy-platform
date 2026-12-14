@@ -15,6 +15,7 @@ Read this reference before you name, print or file an LMS paper (`시험지`, `�
 | --- | --- | --- |
 | Book-linked paper | Pre-registered per textbook in one paperNo block; titles `[필수예제]/[유형다지기]/[실력쌓기] [가우스] <section>` and `[대단원총괄평가] [가우스] N단원 … 대단원 총괄` (e.g. 20 items x 5 points) | The student's answers to the test printed IN THE BOOK, entered into the LMS. A DailyRecord line such as "교재 평가 20문항 중 14문항 정답" and a server score of 70 on the same date are the same test. |
 | Server DT/ZT unit set | Titles `[(2022 개정) 초N] DT/ZT` with `sub_title` the unit (`2-4 …`), several papers with consecutive codes and decreasing item counts (e.g. 16, 8, 4, 2); a code in the run can be missing (not found); the next unit's set follows. Section DTs are `[DT/ZT] [발전] 2-4-6 …`. | Papers the academy prints from the server; not in the book. |
+| Server unit-test print | Titles `[(2022 개정) 초N] 단원평가 - 기본/발전/실력/대단원 총괄` with `sub_title` the sections or the unit (`1-6 … 대단원 총괄`, 20 items), consecutive in one block per unit | Papers the academy prints from the server; not in the book. |
 | Teacher-made print | Titles the teacher wrote, e.g. `[단원평가] 2 … 대단원 총괄(2)` | Whatever the teacher made it for. |
 
 **The teacher's words map to kinds, never to a title search.** "학원 서버 대단원 총괄평가 N단원" (the academy-server unit total) is the **server DT/ZT unit set** of that unit, never the book-linked `[대단원총괄평가]` paper, even though only the latter has "대단원 총괄" in its title.
