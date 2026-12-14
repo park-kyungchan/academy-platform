@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -14,7 +14,7 @@ import {
   countPaperTypesForTestingDetail,
 } from '../src/attempt-items.ts';
 import { AcademyReadCache } from '../src/cache.ts';
-import { runCli, type CliRuntimeOverrides } from '../src/cli.ts';
+import { assessmentItemDetail, runCli, type CliRuntimeOverrides } from '../src/cli.ts';
 import { EXIT_OK, EXIT_REFUSED } from '../src/types.ts';
 
 // Strictly synthetic/invented values; zero real student PII, zero credentials, zero network.
@@ -160,6 +160,8 @@ const ATTEMPTS: AttemptFixture[] = [
 function createSyntheticAuditLms(options?: {
   multiStudentTestingNo?: string;
   forceBatchMismatch?: boolean;
+  /** An attempt whose item detail the LMS answers empty (an ungraded or emptied attempt). */
+  emptyDetailTestingNo?: string;
 }) {
   const calls: Array<{ path: string; op: string; params: Record<string, string> }> = [];
   const syntheticCookie = ['JSESSIONID', 'syn-session-cookie'].join('=') + '; Path=/';
@@ -213,7 +215,7 @@ function createSyntheticAuditLms(options?: {
       if (op === 'actTestingResultDetail') {
         const tno = form.get('testing_no') ?? '';
         const a = ATTEMPTS.find((x) => x.testing_no === tno);
-        if (!a) return Response.json({ result: 'OK', test_info_list: [] });
+        if (!a || options?.emptyDetailTestingNo === tno) return Response.json({ result: 'OK', test_info_list: [] });
         // Server slices ordinals 1..N at multiple_count (verified live on interleaved paper!)
         const splitAt = Number(form.get('multiple_count') ?? '0');
         const all = a.results.map((r, i) => ({ score: a.earnedScores[i]!, answer_result_exp: r }));
@@ -274,7 +276,7 @@ function createSyntheticAuditLms(options?: {
         const cond = JSON.parse(form.get('condition') ?? '{}') as { testing_no?: number; pri_no?: number };
         const a = ATTEMPTS.find((x) => Number(x.testing_no) === cond.testing_no);
         const p = a ? PAPERS[a.p_no] : undefined;
-        if (!a || !p) return Response.json({ result: 'OK', print_list: [] });
+        if (!a || !p || options?.emptyDetailTestingNo === a.testing_no) return Response.json({ result: 'OK', print_list: [] });
         return Response.json({
           result: 'OK',
           print_list: [
@@ -306,7 +308,7 @@ function createSyntheticAuditLms(options?: {
           .map((tno) => {
             const a = ATTEMPTS.find((x) => Number(x.testing_no) === tno);
             const p = a ? PAPERS[a.p_no] : undefined;
-            if (!a || !p) return null;
+            if (!a || !p || options?.emptyDetailTestingNo === a.testing_no) return null;
             return {
               pri_no: u0?.pri_no ?? 77001,
               examset_title: a.examset_title,
@@ -785,6 +787,37 @@ describe('edu_ops_r3b_r6a_item_level_attempt_results_and_audit_tables', () => {
     expect(table.stdout).toContain('itemDetail:');
     expect(table.stdout).toContain('not_read');
     expect(table.stdout).toContain('--testing-no');
+  });
+
+  test('edu_ops_r3c_item_detail_not_read_is_named: --testing-no on an attempt the LMS answers without items gives no hint; testingNos is capped at 20; --out never follows a symlink', async () => {
+    const storeDir = makeStore();
+    const { transport } = createSyntheticAuditLms({ emptyDetailTestingNo: '71002' });
+    const o: CliRuntimeOverrides = { storeDir, principal: PRINCIPAL, credential, transport, now: () => Date.parse('2026-10-16T03:00:00Z') };
+    const r = await runCli(['assessments', '77001', '--testing-no', '71002', '--since', '2026-10-01', '--end-date', '2026-10-16', '--fresh', '--store-dir', storeDir], o);
+    expect(r.exitCode).toBe(EXIT_OK);
+    const j = JSON.parse(r.stdout);
+    const row = (j.data.results as Array<Record<string, unknown>>).find((x) => x.testing_no === '71002');
+    expect(row).toBeDefined();
+    expect(Array.isArray(row!.items)).toBe(false);
+    expect(j.data.itemDetail).toBeUndefined();
+
+    // The hint lists at most 20 testing numbers and still counts every row.
+    const many = Array.from({ length: 25 }, (_, i) => ({ testing_no: String(90000 + i), correct_count: null }));
+    const detail = assessmentItemDetail([...many, { testing_no: '99999', items: [] }])!;
+    expect(detail).toMatchObject({ status: 'not_read', rowsWithItems: 1, rowsWithoutItems: 25 });
+    expect(detail.testingNos).toEqual(many.slice(0, 20).map((x) => x.testing_no));
+    expect(assessmentItemDetail([{ testing_no: '1', items: [] }])).toBeNull();
+
+    // textbook-results --out: a symlink at the path is refused and its target is left as it was; a missing directory is refused.
+    const target = join(storeDir, 'target.txt');
+    writeFileSync(target, 'keep');
+    const link = join(storeDir, 'link.json');
+    symlinkSync(target, link);
+    const viaLink = await runCli(['textbook-results', '77001', '--out', link, '--store-dir', storeDir], o);
+    expect(JSON.parse(viaLink.stdout).reasonCode).toBe('output_exists');
+    expect(readFileSync(target, 'utf8')).toBe('keep');
+    const noDir = await runCli(['textbook-results', '77001', '--out', join(storeDir, 'missing', 'x.json'), '--store-dir', storeDir], o);
+    expect(JSON.parse(noDir.stdout).reasonCode).toBe('output_path_invalid');
   });
 
   test('edu_ops_r6a_item_label_audit_tables_additive: retroactive Tier 0 enrichment (pat_no, max_score, has_item_text), no row duplication, and legacy poison-row protection', () => {

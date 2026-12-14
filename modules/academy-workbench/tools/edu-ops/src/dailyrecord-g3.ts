@@ -323,6 +323,15 @@ export function resolveChapterBook(books: readonly StructureBook[], brand: strin
   return titled.length === 1 ? titled[0]! : null;
 }
 
+/**
+ * A chapter assessment title names its chapter as "N단원 <title>" or as "N <title> 대단원 총괄" (both forms are on the LMS,
+ * e.g. "[대단원총괄평가] [가우스] 6단원 다각형의 둘레와 넓이" and "[대단원총괄평가] [가우스] 2 정수와 유리수 대단원 총괄").
+ */
+export function parseGrandUnitTitle(title: string): { brand: string; chapter: string; rest: string } | null {
+  const m = /^\[[^\]]+\]\s*\[([^\]]+)\]\s*(\d+)(?:단원)?(?:\s+(.*))?$/.exec(title.trim());
+  return m ? { brand: m[1]!.trim(), chapter: m[2]!, rest: (m[3] ?? '').trim() } : null;
+}
+
 const restOfTitle = (title: string): string => title.replace(/^\[[^\]]+\]\s*(\[[^\]]+\]\s*)?(\d+-\d+(-\d+)?|\d+단원)?\s*/, '').trim();
 
 /**
@@ -372,13 +381,13 @@ export function composeFromFacts(f: DraftFacts): Composition {
       continue;
     }
     if (p.family === 'grand_unit') {
-      const m = /^\[[^\]]+\]\s*\[([^\]]+)\]\s*(\d+)단원\s*(.*)$/.exec(a.title);
-      const book = m ? resolveChapterBook(f.books, m[1]!.trim(), m[2]!, m[3]!) : null;
+      const m = parseGrandUnitTitle(a.title);
+      const book = m ? resolveChapterBook(f.books, m.brand, m.chapter, m.rest) : null;
       if (!m || !book) {
         unmapped.push({ testingNo: a.testingNo, title: a.title, family: p.family, reason: 'chapter_book_unresolved' });
         continue;
       }
-      const g = groupFor('g|' + book.book + '|' + m[2], Number(a.testingNo), 'grand_unit', display(book) + ', ' + m[2] + '단원 대단원총괄평가(교재 내)');
+      const g = groupFor('g|' + book.book + '|' + m.chapter, Number(a.testingNo), 'grand_unit', display(book) + ', ' + m.chapter + '단원 대단원총괄평가(교재 내)');
       g.tail = a.score !== null ? ' ' + scoreText(a.score) : ' 완료';
       g.sources.push('attempt:' + a.testingNo);
       continue;
@@ -409,8 +418,8 @@ export function composeFromFacts(f: DraftFacts): Composition {
       if (a && p?.family === 'book_section' && p.book && p.unit !== null && p.section !== null) book = resolveSectionLabel(f.books, p.book, p.unit + '-' + p.section, restOfTitle(a.title))?.book.book ?? null;
       else if (a && p?.family === 'dt_zt' && p.sem !== null && p.unit !== null && p.section !== null) book = resolveDailyTestLabel(f.books, p.sem, p.unit, p.section, restOfTitle(a.title))?.book.book ?? null;
       else if (a && p?.family === 'grand_unit') {
-        const m = /^\[[^\]]+\]\s*\[([^\]]+)\]\s*(\d+)단원\s*(.*)$/.exec(a.title);
-        book = m ? resolveChapterBook(f.books, m[1]!.trim(), m[2]!, m[3]!)?.book ?? null : null;
+        const m = parseGrandUnitTitle(a.title);
+        book = m ? resolveChapterBook(f.books, m.brand, m.chapter, m.rest)?.book ?? null : null;
       }
       if (book && !books.includes(book)) books.push(book);
       if (!book) needsTeacher.push({ code: 'clinic_book_unresolved', detail: 'the book of a clinic source attempt could not be named from the student books', sources: ['clinic:' + c.testingNo] });

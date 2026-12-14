@@ -10,6 +10,7 @@ import {
   buildDailyRecordDraft,
   comparePairing,
   composeFromFacts,
+  parseGrandUnitTitle,
   legacyOpenAttempts,
   isTeacherScore,
   prestudyCheckedOn,
@@ -223,6 +224,26 @@ describe('edu_ops_dailyrecord_g3_r1_draft_composes_from_server_facts', () => {
     const withGiven = [...comp.progress.map((l) => l.text), ...comp.given.map((l) => givenLineFor(l, 'progress'))].join('\n');
     expect(validateTextField('progress', withGiven).map((x) => x.rule)).toEqual(['length_over_400', 'unit_repeated']);
     expect(validateTextField('homework', comp.given.map((l) => givenLineFor(l, 'homework')).join('\n'))).toEqual([]);
+  });
+
+  test('edu_ops_dailyrecord_g3_r1_draft_composes_from_server_facts: a chapter assessment title in either LMS form ("6단원 <title>" or "6 <title> 대단원 총괄") composes the same line', () => {
+    const books = COURSES.map((c) => resolveStructureBook(c.course_name)!);
+    for (const title of ['[대단원총괄평가] [가우스] 6단원 다각형의 둘레와 넓이', '[대단원총괄평가] [가우스] 6 다각형의 둘레와 넓이 대단원 총괄']) {
+      expect(parseGrandUnitTitle(title)).toMatchObject({ brand: '가우스', chapter: '6' });
+      const comp = composeFromFacts({
+        date: DATE,
+        books,
+        unresolvedCourses: [],
+        attempts: [{ testingNo: '81020', title, takenDate: DATE, score: 40, itemCount: 25, wrongOrdinals: [3, 4] }],
+        clinics: [],
+        givenDt: [],
+        prestudyChecked: [],
+      });
+      expect(comp.unmapped).toEqual([]);
+      expect(comp.progress.map((l) => l.text)).toEqual(['- ' + G512 + ', 6단원 대단원총괄평가(교재 내) 40점']);
+    }
+    // A chapter number no student book has stays unmapped.
+    expect(composeFromFacts({ date: DATE, books, unresolvedCourses: [], attempts: [{ testingNo: '81021', title: '[대단원총괄평가] [가우스] 9 없는 단원 대단원 총괄', takenDate: DATE, score: 40, itemCount: 25, wrongOrdinals: [] }], clinics: [], givenDt: [], prestudyChecked: [] }).unmapped[0]!.reason).toBe('chapter_book_unresolved');
   });
 
   test('edu_ops_dailyrecord_g3_r1_draft_composes_from_server_facts: draft reads for-write, keeps teacher words verbatim, suggests codes, 0 writes, 0600 plan', async () => {
