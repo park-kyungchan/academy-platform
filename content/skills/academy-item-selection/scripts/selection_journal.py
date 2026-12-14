@@ -29,7 +29,7 @@ SOURCE = re.compile(r"^(?:(?:text|lectures) [1-9][0-9]{0,11}|card (?:obj|sbj|des
                     r"|paper [1-9][0-9]{0,11}|corpus " + RANGE + r")$")
 THEORY = re.compile(r"^" + RANGE + r"$")
 URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|\bwww\.", re.I)
-PHONE = re.compile(r"(?<!\d)(?:(?:\+|00)82[ .-]?\(?0?\)?[ .-]?(?:1[016789]|[2-6][0-9]?)|01[016789]|0[2-6][0-9]?)\)?[ .-]?\d{3,4}[ .-]?\d{4}(?!\d)")
+PHONE = re.compile(r"(?<!\d)(?:(?:\+|00)82[ .-]?\(?0?\)?[ .-]?\d{1,3}|\(?0\d{1,3})\)?[ .-]?\d{3,4}[ .-]?\d{4}(?!\d)")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[A-Za-z]{2,}")
 VARIANTS = {"obj", "sbj", "des", "any"}
 IMPACTS = {"exclude", "caveat", "with_passage", "none"}
@@ -50,6 +50,17 @@ def no_duplicates(pairs):
     if len(names) != len(set(names)):
         raise ValueError("duplicate field")
     return dict(pairs)
+
+
+def safe(ok, v):
+    try:
+        return bool(ok(v))
+    except Exception:
+        return False
+
+
+def one_of(v, allowed):
+    return isinstance(v, str) and v in allowed
 
 
 def text(v, limit=TEXT_MAX):
@@ -87,12 +98,12 @@ def theory(v):
 
 # kind -> (required fields, optional fields); each field -> its test
 FIELDS = {
-    "issue": ({"lecture_key": key, "variant": lambda v: v in VARIANTS, "code": lambda v: isinstance(v, str) and CODE.fullmatch(v) is not None,
-               "detail": text, "source": source, "impact": lambda v: v in IMPACTS}, {}),
-    "unit": ({"lecture_key": key, "variant": lambda v: v in VARIANTS, "statement": text, "data": text, "logic": text,
+    "issue": ({"lecture_key": key, "variant": lambda v: one_of(v, VARIANTS), "code": lambda v: isinstance(v, str) and CODE.fullmatch(v) is not None,
+               "detail": text, "source": source, "impact": lambda v: one_of(v, IMPACTS)}, {}),
+    "unit": ({"lecture_key": key, "variant": lambda v: one_of(v, VARIANTS), "statement": text, "data": text, "logic": text,
               "action": text, "security": text, "item_sources": lambda v: strings(v, 1, 4, source), "theory_sources": theory}, {}),
     "choice": ({"slot": slot, "request": lambda v: isinstance(v, str) and REQUEST.fullmatch(v) is not None},
-               {"lecture_key": key, "variant": lambda v: v in VARIANTS or v == "unknown", "alternatives": lambda v: strings(v, 0, 10, key),
+               {"lecture_key": key, "variant": lambda v: one_of(v, VARIANTS | {"unknown"}), "alternatives": lambda v: strings(v, 0, 10, key),
                 "reason": text, "reason_unavailable": is_true, "withdrawn": is_true}),
     "result": ({"slot": slot, "paper": key, "ordinal": lambda v: count(v) and v > 0, "correct": count, "total": lambda v: count(v) and v > 0,
                 "wrong_student_keys": lambda v: strings(v, 0, 200, key), "source": source,
@@ -124,7 +135,17 @@ def private_forms(v, names):
 
 
 def refusal(raw, names):
-    """Why the line is refused, or None with the parsed object."""
+    """Why the line is refused, or None with the parsed object; never raises."""
+    try:
+        return checked(raw, names)
+    except Exception:  # a guard, not a parser of record: any surprise refuses the line instead of stopping the run
+        return "unreadable line", None
+
+
+ITEM_FIELDS = ("lecture_key", "variant", "alternatives", "reason", "reason_unavailable")
+
+
+def checked(raw, names):
     if len(raw.encode()) > LINE_MAX:
         return f"longer than {LINE_MAX} bytes", None
     try:
@@ -133,6 +154,10 @@ def refusal(raw, names):
         return ("a field appears twice" if str(e) == "duplicate field" else "not one JSON object"), None
     if not isinstance(obj, dict):
         return "not one JSON object", None
+    try:
+        json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return "holds a character that is not UTF-8 (a lone surrogate)", None
     found = private_forms(obj, names)
     if found:
         return f"holds {found}", None
@@ -148,10 +173,14 @@ def refusal(raw, names):
         if name not in obj:
             if name in required:
                 return f"{kind}: missing field {name}", None
-        elif not ok(obj[name]):
+        elif not safe(ok, obj[name]):
             return f"{kind}: field {name} is out of its form or bound", None
+    if kind == "choice" and obj.get("withdrawn"):
+        for name in ITEM_FIELDS:
+            if name in obj:
+                return f"choice: a withdrawal holds no {name}", None
     if kind == "choice" and not obj.get("withdrawn"):
-        for name in ("lecture_key", "variant", "alternatives"):
+        for name in ITEM_FIELDS[:3]:
             if name not in obj:
                 return f"choice: missing field {name}", None
         if ("reason" in obj) == ("reason_unavailable" in obj):

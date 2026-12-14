@@ -114,6 +114,7 @@ class Journal(unittest.TestCase):
         cases = [
             (json.dumps(issue(detail="call +82 10-0000-0000")), "holds a phone number"),
             (ok[:-1] + ', "detail": "Kimtestname"}', "a field appears twice"),
+            (ok.replace('"detail": ', '"detail": "Kimtestname", "detail": ', 1), "a field appears twice"),
             (json.dumps(issue(Kimtestname="sample")), "holds a listed name"),
             (json.dumps(issue(kind=[])), "kind is not one of"),
             (json.dumps(issue(lecture_key="900001\n")), "issue: field lecture_key is out of its form or bound"),
@@ -132,6 +133,33 @@ class Journal(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("20260102/selection-monthly-2026-01-g3.jsonl:1 current", out)
 
+    def test_round2_findings(self):
+        ok = json.dumps(issue())
+        cases = [
+            (json.dumps(issue(detail="call 070-0000-0000")), "holds a phone number"),
+            (json.dumps(issue(detail="call 02-000-0000")), "holds a phone number"),
+            (json.dumps(issue(detail="call 0505-000-0000")), "holds a phone number"),
+            (json.dumps(issue(variant=[])), "issue: field variant is out of its form or bound"),
+            (json.dumps(issue(impact={})), "issue: field impact is out of its form or bound"),
+            (json.dumps(choice(variant=[])), "choice: field variant is out of its form or bound"),
+            (ok.replace('"the figure', '"\\ud800 the figure'), "holds a character that is not UTF-8"),
+            (json.dumps({"kind": "choice", "at": "2026-01-05T11:00:00Z", "slot": 1, "request": REQ2, "withdrawn": True,
+                         "lecture_key": 900002}), "choice: a withdrawal holds no lecture_key"),
+        ]
+        path = self.journal([], raw="".join(line + "\n" for line, _ in cases))
+        code, _, err = self.run_tool("check", path)
+        self.assertEqual(code, 1)
+        self.assertNotIn("Traceback", err)
+        for n, (_, why) in enumerate(cases, 1):
+            self.assertIn(f"refused line {n}: {why}", err)
+        self.journal([], day="20260101", raw="".join(line + "\n" for line, _ in cases))
+        self.journal([choice(slot=1, key=900003)], day="20260102")
+        code, out, err = self.run_tool("find", 900003, 900002, "--days", self.root / "days")
+        self.assertEqual(code, 0)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("20260102/selection-monthly-2026-01-g3.jsonl:1 current", out)
+        self.assertIn("900002: none", out)
+
     def test_result_around_a_withdrawal_is_stale(self):
         path = self.journal([choice(slot=1), result(slot=1), {"kind": "choice", "at": "2026-01-21T09:00:00Z", "slot": 1,
                                                                "request": REQ2, "withdrawn": True}, result(slot=1)])
@@ -140,6 +168,10 @@ class Journal(unittest.TestCase):
         self.assertIn("slot 1: withdrawn (line 3)", out)
         self.assertIn("stale result line 2", out)
         self.assertIn("stale result line 4", out)
+        _, found, _ = self.run_tool("find", 900001, "--days", self.root / "days")
+        self.assertIn(":1 superseded ", found)
+        self.assertIn(":2 stale ", found)
+        self.assertNotIn(":4 ", found)
 
     def test_refuses_a_journal_others_can_read(self):
         for mode in (0o644, 0o700):
