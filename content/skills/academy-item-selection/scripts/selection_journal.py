@@ -20,7 +20,7 @@ from pathlib import Path
 
 TEXT_MAX = 400
 LINE_MAX = 4096
-AT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+AT = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 KEY = re.compile(r"^[1-9][0-9]{0,11}$")
 SLOT = re.compile(r"^[A-Za-z0-9_-]{1,20}$")
 CODE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
@@ -29,7 +29,10 @@ RANGE = r"[A-Za-z0-9._/-]+:[0-9]+-[0-9]+"
 SOURCE = re.compile(r"^(?:(?:text|lectures) [1-9][0-9]{0,11}|card (?:obj|sbj|des) [1-9][0-9]{0,11}"
                     r"|paper [1-9][0-9]{0,11}|corpus " + RANGE + r")$")
 THEORY = re.compile(r"^" + RANGE + r"$")
-URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|\bwww\.", re.I)
+URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|(?<![A-Za-z0-9])www\.", re.I)
+# Contact forms are searched only in the free-text fields: every other field has a closed form of its own
+# (keys, typed sources, ranges, request keys), and a pattern there refused real request keys (review r4 of PR 302).
+FREE_TEXT = {"detail", "statement", "data", "logic", "action", "security", "reason"}
 SEP = r"[ .\-\u2010-\u2015\u2212]?"
 PHONE = re.compile(r"(?<!\d)(?:\+\d{1,3}" + SEP + r"\(?\d{1,4}\)?(?:" + SEP + r"\d{2,4}){2,3}"
                    r"|\(?0\d{1,3}\)?" + SEP + r"\d{3,4}" + SEP + r"\d{4})(?!\d)")
@@ -114,27 +117,32 @@ FIELDS = {
 }
 
 
-def private_forms(v, names):
-    """The first private form found in any string of v: 'a URL', 'a phone number', 'an e-mail address', 'a listed name'."""
+def private_forms(v, names, free=False):
+    """The first private form found: a listed name or a URL in any string (field names included);
+    an e-mail address or a phone number in a string of a free-text field."""
     if isinstance(v, dict):
-        v = list(v.keys()) + list(v.values())
+        for k, x in v.items():
+            found = private_forms(k, names) or private_forms(x, names, free=k in FREE_TEXT)
+            if found:
+                return found
+        return None
     if isinstance(v, list):
         for x in v:
-            found = private_forms(x, names)
+            found = private_forms(x, names, free)
             if found:
                 return found
         return None
     if not isinstance(v, str):
         return None
     v = unicodedata.normalize("NFKC", v)
-    if URL.search(v):
-        return "a URL"
-    if EMAIL.search(v):
-        return "an e-mail address"
-    if PHONE.search(v):
-        return "a phone number"
     if any(n in v for n in names):
         return "a listed name"
+    if URL.search(v):
+        return "a URL"
+    if free and EMAIL.search(v):
+        return "an e-mail address"
+    if free and PHONE.search(v):
+        return "a phone number"
     return None
 
 

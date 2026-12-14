@@ -188,6 +188,29 @@ class Journal(unittest.TestCase):
         clean = self.journal([issue(detail="lecture 900001, paper 7000001, range 12-34, 2026-01-05")], day="20260109")
         self.assertEqual(self.run_tool("check", clean)[0], 0)
 
+    def test_round4_findings(self):
+        import random
+        cases = [
+            (json.dumps(issue(detail="\ucc38\uace0www.example.com/card")), "holds a URL"),
+            (json.dumps(issue(detail="see www.example.com")), "holds a URL"),
+            (json.dumps(issue(at="\u0662\u0660\u0662\u0666-01-05T10:00:00Z")), "at is missing"),
+        ]
+        path = self.journal([], raw="".join(line + "\n" for line, _ in cases))
+        code, _, err = self.run_tool("check", path)
+        self.assertEqual(code, 1)
+        for n, (_, why) in enumerate(cases, 1):
+            self.assertIn(f"refused line {n}: {why}", err)
+        rng = random.Random(302)
+        keys = ["act-rq-a4a774c164a7a0690432450b26b8dc1d", "act-rq-0123456789abcdef0123456789abcdef"]
+        keys += ["act-rq-" + "".join(rng.choice("0123456789abcdef") for _ in range(32)) for _ in range(2000)]
+        lines = [choice(slot=1, key=900001 + i % 2, request=k) for i, k in enumerate(keys)]
+        path = self.journal(lines, day="20260107")
+        code, out, err = self.run_tool("check", path)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"choice {len(keys)} result 0; superseded choices {len(keys) - 1}", out)
+        _, found, _ = self.run_tool("find", 900002, "--days", self.root / "days")
+        self.assertIn(f":{len(keys)} current ", found)
+
     def test_result_around_a_withdrawal_is_stale(self):
         path = self.journal([choice(slot=1), result(slot=1), {"kind": "choice", "at": "2026-01-21T09:00:00Z", "slot": 1,
                                                                "request": REQ2, "withdrawn": True}, result(slot=1)])

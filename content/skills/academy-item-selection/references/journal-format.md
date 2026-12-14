@@ -48,7 +48,9 @@ oldest first (`<path>:<line> [current|superseded|stale] <line>`), or `<key>: non
 
 Exact (a miss is a defect): a name of the names file anywhere in a line, field names included, compared after NFKC
 normalisation of both sides; a URL (`<scheme>://` or `www.`) in any field.
-Best effort over these named contact forms only (each has a test in `content/tests/test_selection_journal.py`):
+Best effort over these named contact forms only, searched in the free-text fields (`detail`, `statement`, `data`, `logic`,
+`action`, `security`, `reason`; every other field has a closed form of its own), each with a test in
+`content/tests/test_selection_journal.py`:
 - Korean numbers with a leading 0: `010-xxxx-xxxx`, `070-xxxx-xxxx`, `02-xxx-xxxx`, `0505-xxx-xxxx` (x a digit), written with a
   space, `.`, `-` or a dash-like character (en dash, em dash, minus) between the groups, or with none;
 - numbers with a leading `+82` (and other `+<country>` numbers): `+82 10-xxxx-xxxx`;
