@@ -776,6 +776,15 @@ describe('edu_ops_r3b_r6a_item_level_attempt_results_and_audit_tables', () => {
     expect(tr.bytes).toBe(Buffer.byteLength(readFileSync(tbFile, 'utf8')));
     expect(tr.sections).toBe(JSON.parse(readFileSync(tbFile, 'utf8')).data.sections.length);
     expect(statSync(tbFile).mode & 0o777).toBe(0o600);
+    const tbAgain = await runCli(['textbook-results', '77001', '--out', tbFile, '--store-dir', storeDir], o);
+    expect(JSON.parse(tbAgain.stdout).reasonCode).toBe('output_exists');
+
+    // --format table keeps the hint below the rows table.
+    const table = await runCli(['assessments', '77001', '--since', '2026-10-01', '--end-date', '2026-10-16', '--format', 'table', '--store-dir', makeStore()], o);
+    expect(table.exitCode).toBe(EXIT_OK);
+    expect(table.stdout).toContain('itemDetail:');
+    expect(table.stdout).toContain('not_read');
+    expect(table.stdout).toContain('--testing-no');
   });
 
   test('edu_ops_r6a_item_label_audit_tables_additive: retroactive Tier 0 enrichment (pat_no, max_score, has_item_text), no row duplication, and legacy poison-row protection', () => {

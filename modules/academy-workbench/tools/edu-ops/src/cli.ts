@@ -388,7 +388,7 @@ Subcommands:
   results <student>      Textbook wrong-note and O/X section results (alias for textbook-results)
 
 Flags:
-  --book <label> | --book-no <n> | --course-key <key> | --unit <code> | --section-kind <k> | --items | --teacher <k>`,
+  --book <label> | --book-no <n> | --course-key <key> | --unit <code> | --section-kind <k> | --items | --out <file> | --teacher <k>`,
   assessments: `Usage: edu-ops assessments [<student>] [flags]
 
 Assessment history (DA/FA/NA/DailyTest/NewDiag) and item-level O/X attempt results (0 writes).
@@ -404,9 +404,13 @@ Flags:
   --unit <code>          Filter by unit code
   --items                Batch-hydrate item-level O/X and item labels (lectureKey, patNo, score) for all rows
   --out <file>           Write the whole answer to a new 0600 file (as root under /var/lib/academy-read/edu-ops/files/);
-                         stdout then carries a short receipt (out, bytes, totalCount)
+                         stdout then carries a short receipt (out, bytes, totalCount, itemDetail)
   --teacher <teacherKey> Colleague/transfer read scope
-  --answers              Include per-item answer sheet`,
+  --answers              Include per-item answer sheet
+
+A plain read (no --testing-no, no --items) that leaves rows without items answers data.itemDetail
+(status not_read, testingNos, nextAction): their correct_count/wrong_ordinals are null because the items
+were not read, not because the LMS lacks them.`,
   paper: `Usage: edu-ops paper [show] [<paperNo|code>] [flags]
 
 Paper exam rows, score weights, and optional item-level attempt detail (0 writes).
@@ -1409,7 +1413,8 @@ export async function runCli(
           includeAnswers: boolFlag(parsed.flags, 'answers'),
           includeItems: boolFlag(parsed.flags, 'items'),
         });
-        const itemDetail = assessmentItemDetail(res.data.results);
+        // With --testing-no the attempt's items were asked for; a row still without items is answered by attemptDetail, not a hint to ask again.
+        const itemDetail = strFlag(parsed.flags, 'testing-no') ? null : assessmentItemDetail(res.data.results);
         const data = itemDetail ? { ...res.data, itemDetail } : res.data;
         const assessOut = strFlag(parsed.flags, 'out');
         if (assessOut) {

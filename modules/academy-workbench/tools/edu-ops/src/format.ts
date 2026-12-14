@@ -76,6 +76,12 @@ export function formatCliOutput(result: CliResult, format: OutputFormat): string
       );
       lines.push(`\n${key}:\n`, renderMarkdownTable(keyRows));
     }
+    // A note on rows the read left incomplete (assessments itemDetail, spec R3c) is part of the answer too.
+    const itemDetail = (result.data as Record<string, unknown>).itemDetail;
+    if (itemDetail !== null && typeof itemDetail === 'object' && !Array.isArray(itemDetail)) {
+      const detailRows = Object.entries(itemDetail as Record<string, unknown>).map(([field, value]) => ({ field, value: cellString(value) }));
+      lines.push('\nitemDetail:\n', renderMarkdownTable(detailRows));
+    }
   } else {
     const kvRows = Object.entries(result.data).map(([key, value]) => ({
       field: key,
