@@ -7,6 +7,7 @@ import {
   isTextField,
   parseTeacherNotes,
   summarize,
+  unknownFieldViolation,
   validateRecord,
   type DailyRecordField,
   type TextField,
@@ -35,12 +36,15 @@ const readText = (path: string, what: string): string => {
   try {
     return readFileSync(path, 'utf8');
   } catch {
-    return refuse('invalid_input', 'check_file_unreadable', [what, path], 'The file cannot be read.');
+    // The path is input: only the flag is named (specs/edu-ops/cli-and-cache.md R12).
+    return refuse('invalid_input', 'check_file_unreadable', [what], 'The file cannot be read.');
   }
 };
 const stripFinalLf = (s: string): string => (s.endsWith('\n') ? s.slice(0, -1) : s);
 
-function fieldsOf(raw: string, field: TextField): { kind: 'fields' | 'text' | 'draft'; fields: Partial<Record<DailyRecordField, string>>; draft?: DailyRecordDraft } {
+const isField = (f: unknown): f is DailyRecordField => typeof f === 'string' && (DAILYRECORD_FIELDS as readonly string[]).includes(f);
+
+function fieldsOf(raw: string, field: TextField): { kind: 'fields' | 'text' | 'draft'; fields: Partial<Record<DailyRecordField, string>>; draft?: DailyRecordDraft; unknownFields: number } {
   const trimmed = raw.trimStart();
   if (trimmed.startsWith('{')) {
     let obj: Record<string, unknown>;
@@ -49,13 +53,21 @@ function fieldsOf(raw: string, field: TextField): { kind: 'fields' | 'text' | 'd
     } catch {
       return refuse('invalid_input', 'check_file_invalid', ['--file'], 'A file that starts with "{" must be JSON: a draft plan or an object of fields.');
     }
-    if (obj.schema === DRAFT_SCHEMA) return { kind: 'draft', fields: {}, draft: obj as unknown as DailyRecordDraft };
+    if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) return refuse('invalid_input', 'check_file_invalid', ['--file'], 'The JSON must be an object.');
+    if (obj.schema === DRAFT_SCHEMA) {
+      const d = obj as unknown as DailyRecordDraft;
+      if (!Array.isArray(d.changes) || !d.before || typeof d.before !== 'object') return refuse('invalid_input', 'check_file_invalid', ['--file'], 'The draft has no change set or no before-state.');
+      // Only changes of the six fields are checked; any other field name is counted, never echoed.
+      const known = d.changes.filter((c) => c && isField(c.field) && typeof c.after === 'string');
+      return { kind: 'draft', fields: {}, draft: { ...d, changes: known }, unknownFields: d.changes.length - known.length };
+    }
     const fields: Partial<Record<DailyRecordField, string>> = {};
     for (const f of DAILYRECORD_FIELDS) if (typeof obj[f] === 'string') fields[f] = obj[f] as string;
-    if (!Object.keys(fields).length) refuse('invalid_input', 'check_file_invalid', ['--file'], 'The JSON names none of the six fields.');
-    return { kind: 'fields', fields };
+    const unknownFields = Object.keys(obj).filter((k) => !isField(k)).length;
+    if (!Object.keys(fields).length && !unknownFields) refuse('invalid_input', 'check_file_invalid', ['--file'], 'The JSON names none of the six fields.');
+    return { kind: 'fields', fields, unknownFields };
   }
-  return { kind: 'text', fields: { [field]: stripFinalLf(raw) } };
+  return { kind: 'text', fields: { [field]: stripFinalLf(raw) }, unknownFields: 0 };
 }
 
 export function runDailyRecordCheck(input: CheckInput): CheckAnswer {
@@ -79,11 +91,13 @@ export function runDailyRecordCheck(input: CheckInput): CheckAnswer {
     const extra = original
       ? validateRecord({ fields: Object.fromEntries(TEXT_FIELDS.map((f) => [f, d.changes.find((c) => c.field === f)?.after ?? d.before[f] ?? ''])), original }).violations.filter((x) => x.rule === 'fact_dropped' || x.rule === 'fact_added' || x.rule === 'empty_field_changed')
       : [];
-    report = summarize([...base.violations, ...extra]);
+    report = summarize([...base.violations, ...extra, ...Array.from({ length: parsed.unknownFields }, unknownFieldViolation)]);
     names = d.changes.map((c) => c.field);
   } else {
-    report = validateRecord({ fields: parsed.fields, notes, original });
+    const r = validateRecord({ fields: parsed.fields, notes, original });
+    report = summarize([...r.violations, ...Array.from({ length: parsed.unknownFields }, unknownFieldViolation)]);
     names = Object.keys(parsed.fields);
   }
-  return { ...report, input: { kind: parsed.kind, fields: names }, rulesChecked: DAILYRECORD_RULES.length };
+  // Every member of the answer is from a fixed vocabulary: rule codes, rule IDs, the six field names, counts and offsets.
+  return { ...report, input: { kind: parsed.kind, fields: names.filter(isField) }, rulesChecked: DAILYRECORD_RULES.length };
 }

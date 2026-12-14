@@ -50,6 +50,7 @@ export const DAILYRECORD_RULES: readonly RuleDef[] = [
   { code: 'unit_repeated', ruleId: 'M12', severity: 'error', what: 'one unit written on two lines of one field' },
   { code: 'book_display_unknown', ruleId: 'M5', severity: 'error', what: 'a spelled-out book name (bookDisplay form) that no book of the textbook structure has' },
   { code: 'unit_label_unknown', ruleId: 'M5', severity: 'error', what: 'a unit label (대단원N. ...) that is not a recordLabel or groupText of the book the line names' },
+  { code: 'field_unknown', ruleId: 'SKILL.md 1', severity: 'error', what: 'a field name that is not one of the six DailyRecord fields (the name itself is never echoed)' },
   { code: 'code_value_invalid', ruleId: 'SKILL.md 1', severity: 'error', what: 'a code field value outside its scale' },
   { code: 'code_change_without_teacher_word', ruleId: 'SKILL.md 1', severity: 'error', what: 'a code field change that no teacher word (notes [codes]) asks for' },
   { code: 'teacher_text_missing', ruleId: 'T6', severity: 'error', what: 'a teacher line of the notes file that the field does not hold verbatim' },
@@ -161,16 +162,24 @@ function loadUnitIndex(): { labels: string[]; byDisplay: Map<string, string[]> |
 function unitLabels(): string[] {
   return loadUnitIndex().labels;
 }
-const DISPLAY_HEAD = new RegExp('^((?:' + BRANDS + ')\\s+(?:초등학교|중학교|고등학교)\\s*\\d학년\\s*\\d학기\\(시리즈 \\d\\)), (.*)$');
-/** M5: a line that names a book in its spelled-out form names a book of the structure, and a unit label of that very book. */
+// A spelled-out book name of the catalog form, with or without "(시리즈 N)": used only to tell an unknown book name from other text.
+const DISPLAY_LIKE = new RegExp('^((?:' + BRANDS + ')\\s+(?:초등학교|중학교|고등학교)\\s*\\d학년(?:\\s*\\d학기)?(?:\\(시리즈 \\d\\))?), ');
+/**
+ * M5: a line that starts with a book name of the catalog (every bookDisplay text of the textbook structure, longest first, with or
+ * without "(시리즈 N)") names a unit label of that very book; a line that starts with a book name of that form which the catalog does
+ * not have is book_display_unknown.
+ */
 function unitLabelViolation(raw: string, field: string, n: number): RuleViolation | null {
   const idx = loadUnitIndex().byDisplay;
   if (!idx) return null;
-  const m = DISPLAY_HEAD.exec(raw.replace(/^- /, ''));
-  if (!m) return null;
-  const labels = idx.get(m[1]!);
-  if (!labels) return v('book_display_unknown', field, n, m[1]!);
-  const rest = m[2]!;
+  const body = raw.replace(/^- /, '');
+  const display = [...idx.keys()].sort((a, b) => b.length - a.length).find((d) => body.startsWith(d + ', '));
+  if (!display) {
+    const like = DISPLAY_LIKE.exec(body);
+    return like ? v('book_display_unknown', field, n, like[1]!) : null;
+  }
+  const labels = idx.get(display)!;
+  const rest = body.slice(display.length + 2);
   if (!/^대단원\d/.test(rest)) return null;
   if (labels.some((l) => rest === l || rest.startsWith(l + ' ') || rest.startsWith(l + ','))) return null;
   return v('unit_label_unknown', field, n, rest.split(' ')[0]!);
@@ -421,6 +430,9 @@ export interface RecordCheckInput {
   /** The original text of an alignment: its facts must all stay and nothing may be added. */
   original?: Partial<Record<TextField, string>> | null;
 }
+
+/** A violation for a field name outside the six; the name is not kept. */
+export const unknownFieldViolation = (): RuleViolation => v('field_unknown', 'unknown');
 
 export function summarize(violations: RuleViolation[]): ValidationReport {
   const errors = violations.filter((x) => x.severity === 'error').length;

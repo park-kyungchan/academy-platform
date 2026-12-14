@@ -105,6 +105,7 @@ This file is the human-readable source of the validators of `edu-ops dailyrecord
 | `unit_repeated` | M12 | error | One unit on two lines of one field. |
 | `book_display_unknown` | M5 | error | A spelled-out book name that no book of the textbook structure has. |
 | `unit_label_unknown` | M5 | error | A unit label that is not a `recordLabel` or `groupText` of the book the line names. |
+| `field_unknown` | SKILL.md section 1 | error | A field name that is not one of the six fields (the name is never echoed). |
 | `code_value_invalid` | SKILL.md section 1 | error | A code value outside its scale. |
 | `code_change_without_teacher_word` | SKILL.md section 1 | error | A code field change no teacher word asks for. |
 | `teacher_text_missing` | T6 | error | A line of the teacher notes that the field does not hold verbatim. |

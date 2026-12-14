@@ -9,6 +9,7 @@ import {academyDateInputSchema,requestIdentityShape,resolveAcademyDate,withReque
 import {toolResultBytes} from './tool-result.ts';
 import {canonicalJson} from './dailyrecord-save-admission.ts';
 import {flexibleContextSchema,intakeContextIssues,intakeFlatShape,liftIntakeContext,factWarnings,requestFromInstruction,resolveProposal,resolveWriteContext,saveInstructionSchema,type ResolvedProposal} from './dailyrecord-write-input.ts';
+import {g3AttemptOpen} from './g3-attempt-ledger.ts';
 import {attributionSchema,attributionSummary,consumedWithoutEffect,declaredActorSchema,executionKey,fieldExecutionState,needsReconciliation,studentExecutions,observeAttribution,requestBoundApproval,settledEffect,textDigest,unresolvedOnField,userRequestSchema,workflowLockKey,workflowRequestKey,canonicalSame,type DailyRecordActionApproval,type DailyRecordAttribution,type DailyRecordWorkflow} from './dailyrecord-workflow.ts';
 
 const hash=z.string().regex(/^[a-f0-9]{64}$/),instant=z.iso.datetime({offset:true});
@@ -554,6 +555,9 @@ export class DailyRecordService {
         // Under the lock: another process may have dispatched meanwhile, under this or another request.
         const unresolved=prior.patch.map(p=>({field:p.field,count:unresolvedOnField(store,scope,p.field,p.effectRecordKey).length})).filter(u=>u.count);
         if(unresolved.length)return hold('uncertain_dispatch_reconcile_required',{fields:unresolved.map(u=>({field:u.field,unresolvedExecutions:u.count}))});
+        // An open attempt of edu-ops G3 on the same physical record field holds this save too (g3-attempt-ledger.ts).
+        const g3Open=prior.patch.filter(p=>g3AttemptOpen(scope.studentId,p.field,p.effectRecordKey));
+        if(g3Open.length)return hold('uncertain_dispatch_reconcile_required',{fields:g3Open.map(p=>({field:p.field,unresolvedExecutions:1,source:'edu-ops-g3'}))});
         const states=prior.patch.map(p=>fieldExecutionState(store,key(p)));
         if(states.some(consumedWithoutEffect))return hold('transition_already_attempted_new_request_required',{fields:prior.patch.map(p=>report(p))});
         if(prior.patch.length&&states.every(settledEffect))return {...base,status:'saved' as const,reasonCode:'duplicate_execution_already_settled',academyWrites:0,

@@ -450,3 +450,24 @@ test('attribution records the parent executable only, never its arguments',async
   const a=observeAttribution({observedBy:'upstream',client:null,bridgeSha256:null,declared:null});
   expect(a.process.parentCommand===null||!a.process.parentCommand.includes(' ')).toBe(true);
 });
+
+test('an open edu-ops G3 attempt on the same physical record field holds the legacy save with zero writes',async()=>{
+  const f=fixture();
+  const prior=process.env.EDU_OPS_DAILYRECORD_LEDGER_ROOT;
+  try{
+    const root=resolve(f.base,'g3-ledger');mkdirSync(resolve(root,'attempts'),{recursive:true});
+    process.env.EDU_OPS_DAILYRECORD_LEDGER_ROOT=root;
+    // Synthetic G3 attempt: student 77001, progress of record 13 (the fixture's current record), not settled.
+    const file=resolve(root,'attempts','77001-progress-13.json');
+    writeFileSync(file,JSON.stringify({schema:'edu-ops.dailyrecord-attempt/2',studentKey:'77001',field:'progress',effectRecordKey:'13',status:'open'}));
+    const r=await reviewed(f.process().service,'codex',{progress:'- 지정 문제 풀이 진행.'});
+    expect(await f.process().service.save(r.save('claude'))).toMatchObject({status:'held',reasonCode:'uncertain_dispatch_reconcile_required',academyWrites:0,fields:[{field:'progress',source:'edu-ops-g3'}]});
+    expect(f.writes()).toBe(0);
+    // Settled by G3: the legacy save goes on.
+    writeFileSync(file,JSON.stringify({schema:'edu-ops.dailyrecord-attempt/2',studentKey:'77001',field:'progress',effectRecordKey:'13',status:'settled'}));
+    expect(await f.process().service.save(r.save('claude'))).toMatchObject({status:'saved',academyWrites:1});
+  }finally{
+    if(prior===undefined)delete process.env.EDU_OPS_DAILYRECORD_LEDGER_ROOT;else process.env.EDU_OPS_DAILYRECORD_LEDGER_ROOT=prior;
+    f.cleanup();
+  }
+},20000);

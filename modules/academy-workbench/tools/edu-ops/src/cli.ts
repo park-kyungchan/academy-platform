@@ -85,6 +85,7 @@ import {
 import { DEFAULT_WORKER_STORE_DIR, WORKER_FILES_DIR, delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
 import {
   DAILYRECORD_LEDGER_ROOT,
+  LEGACY_WORKFLOW_STORE,
   loadDailyRecordDraft,
   runDailyRecordApply,
   runDailyRecordDraft,
@@ -177,6 +178,8 @@ export interface CliRuntimeOverrides {
     reprintRoot?: string | null;
     /** The G3 approval and attempt ledger root (default DAILYRECORD_LEDGER_ROOT). */
     ledgerRoot?: string;
+    /** The legacy MCP workflow store read for open dispatches (default LEGACY_WORKFLOW_STORE; null: not read). */
+    legacyStore?: string | null;
   };
   /** Tests only: the IPP transport, clock, sleep, poppler runner and config files of `print`. */
   print?: {
@@ -480,7 +483,9 @@ dailyrecord_no_change, approval_already_used, dailyrecord_attempt_unsettled, dai
 run dailyrecord reconcile, never apply again.`,
   'dailyrecord reconcile': `Usage: edu-ops dailyrecord reconcile --plan <draft file>
 
-Read-only: classifies each planned field by a fresh read (persisted, not_persisted, conflict). 0 writes.`,
+Read-only: classifies each planned field by a fresh read (persisted, not_persisted, conflict, unsettled). 0 LMS writes.
+An unsettled field (record changed, or the old value after an uncertain transport) stays open; on the teacher's explicit word:
+  edu-ops dailyrecord reconcile --plan <f> --resolve <field> --teacher-confirmed persisted|not_persisted --approve <resolutionSha256>`,
   'dailyrecord get': `Usage: edu-ops dailyrecord get <student> [flags]
 
 Read DailyRecord for one student (0 writes).
@@ -1528,7 +1533,7 @@ export async function runCli(
             try {
               notesText = readFileSync(notesPath, 'utf8');
             } catch {
-              refuse('invalid_input', 'teacher_notes_unreadable', [notesPath], 'The notes file cannot be read (as root put it under /var/lib/academy-read/edu-ops/files/, owned by uid 10000).');
+              refuse('invalid_input', 'teacher_notes_unreadable', ['--teacher-notes'], 'The notes file cannot be read (as root put it under /var/lib/academy-read/edu-ops/files/, owned by uid 10000).');
             }
           }
           const out = strFlag(parsed.flags, 'out');
@@ -1563,14 +1568,23 @@ export async function runCli(
         // The G3 approval and attempt ledger is canonical (the worker store), never chosen by --store-dir.
         const drLedgerRoot = overrides.dailyrecord?.ledgerRoot ?? DAILYRECORD_LEDGER_ROOT;
         if (sub === 'apply' || sub === 'reconcile') {
-          const parsed = parseFlagsStrict(rest.slice(1), { booleans: new Set(), values: new Set(sub === 'apply' ? ['plan', 'approve'] : ['plan']) });
+          const parsed = parseFlagsStrict(rest.slice(1), { booleans: new Set(), values: new Set(sub === 'apply' ? ['plan', 'approve'] : ['plan', 'resolve', 'teacher-confirmed', 'approve']) });
           format = resolveOutputFormat(parsed.flags);
           assertMaxPositionals(parsed.positionals, 0, `dailyrecord ${sub}`);
           const planPath = strFlag(parsed.flags, 'plan');
           if (!planPath) refuse('invalid_input', 'dailyrecord_plan_required', ['--plan'], 'Pass --plan <draft file of edu-ops dailyrecord draft --out>.');
           const plan = loadDailyRecordDraft(planPath);
           if (sub === 'reconcile') {
-            const data = await runDailyRecordReconcile(buildRuntime(parsed.flags), plan, { ...drOpts, ledgerRoot: drLedgerRoot, ...(overrides.now ? { now: overrides.now } : {}) });
+            const resolveField = strFlag(parsed.flags, 'resolve');
+            const resolve = resolveField !== undefined
+              ? { field: resolveField, outcome: strFlag(parsed.flags, 'teacher-confirmed') ?? '', approve: strFlag(parsed.flags, 'approve') ?? '' }
+              : undefined;
+            if (!resolve && (strFlag(parsed.flags, 'teacher-confirmed') !== undefined || strFlag(parsed.flags, 'approve') !== undefined)) {
+              refuse('invalid_input', 'resolution_field_required', ['--resolve'], 'A teacher resolution names its field: --resolve <field> --teacher-confirmed persisted|not_persisted --approve <resolutionSha256>.');
+            }
+            // A teacher resolution sends no LMS request, so it builds no LMS runtime.
+            const rtR = resolve ? (null as unknown as ReturnType<typeof buildRuntime>) : buildRuntime(parsed.flags);
+            const data = await runDailyRecordReconcile(rtR, plan, { ...drOpts, ledgerRoot: drLedgerRoot, ...(resolve ? { resolve } : {}), ...(overrides.now ? { now: overrides.now } : {}) });
             return finish('dailyrecord reconcile', data);
           }
           const approve = strFlag(parsed.flags, 'approve') ?? '';
@@ -1579,6 +1593,7 @@ export async function runCli(
           const data = await runDailyRecordApply(buildRuntime(parsed.flags), plan, approve, {
             ...drOpts,
             ledgerRoot: drLedgerRoot,
+            legacyStore: overrides.dailyrecord && 'legacyStore' in overrides.dailyrecord ? overrides.dailyrecord.legacyStore : LEGACY_WORKFLOW_STORE,
             ...(overrides.now ? { now: overrides.now } : {}),
           });
           if (data.status === 'not_saved') {

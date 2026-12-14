@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSyn
 import { join } from 'node:path';
 import { AcademyHttpClient, runInRequestMode, type SourceTransport } from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
 import { journalHttpActionDigest, type JournalHttpAction } from '../../../../../apps/academy/dc-gang-a/src/lms/lessonJournalHttp.ts';
-import { NativeDailyRecordBackend } from '../../academy-mcp/src/native-dailyrecord-backend.ts';
+import { NativeDailyRecordBackend, nativeOwnerArtifactsRoot } from '../../academy-mcp/src/native-dailyrecord-backend.ts';
 import {
   CODE_FIELDS,
   DAILYRECORD_FIELDS,
@@ -41,6 +41,7 @@ import {
   type StudentSelector,
 } from './readers.ts';
 import { DEFAULT_WORKER_STORE_DIR } from './delegate.ts';
+import { DailyRecordWorkflowStore, unresolvedOnField } from '../../academy-mcp/src/dailyrecord-workflow.ts';
 import { EduOpsError, KEY_DIGITS, refuse } from './types.ts';
 
 /**
@@ -726,6 +727,16 @@ export function readLessonStages(dir: string | null, studentKey: string, date: s
 }
 
 const PRESTUDY_DATE_FIELDS = ['checkDatetime', 'check_datetime', 'scoreDatetime', 'score_datetime', 'evalDatetime', 'eval_datetime', 'updateDatetime', 'update_datetime'];
+/**
+ * A real teacher score: a number (as number or digits, 0 included; a waiting row is already excluded) or a grade (A+ .. F, 상/중/하).
+ * Placeholders are not scores: '', '-', '미입력', '미채점', '없음', 'null', 'N/A' and any other text.
+ */
+export function isTeacherScore(v: unknown): boolean {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0;
+  if (typeof v !== 'string') return false;
+  const s = v.trim();
+  return /^\d{1,3}(\.\d+)?(점)?$/.test(s) || /^[A-DF][+-]?$/.test(s) || /^(상|중|하)$/.test(s);
+}
 const PRESTUDY_SCORE_FIELDS = ['score', 'teacherScore', 'teacher_score', 'evalScore', 'eval_score', 'checkScore', 'check_score', 'point'];
 /**
  * Prestudy uploads the teacher checked on the date: rows of the completed list (GetCtPreStudyListInfo) only, whose status is not
@@ -737,7 +748,7 @@ export function prestudyCheckedOn(rows: readonly Record<string, unknown>[], date
   for (const r of rows) {
     const status = str(r.status ?? r.state ?? r.checkStatus ?? r.check_status);
     if (/wait|대기|미검사|미확인/i.test(status)) continue;
-    if (!PRESTUDY_SCORE_FIELDS.some((k) => str(r[k]).trim() !== '')) continue;
+    if (!PRESTUDY_SCORE_FIELDS.some((k) => isTeacherScore(r[k]))) continue;
     const when = PRESTUDY_DATE_FIELDS.map((k) => str(r[k])).find((x) => x);
     if (!when || !(when.startsWith(date) || when.startsWith(short))) continue;
     const unit = str(r.sunitName ?? r.sunit_name).trim();
@@ -920,15 +931,21 @@ export function verifyDraftApproval(plan: DailyRecordDraft, approve: string, now
 
 /**
  * The G3 ledger lives in one canonical directory of the worker store, whatever --store-dir says: <worker store>/edu-ops-dailyrecord
- * with approvals/<planSha256>.json (single use) and attempts/<studentKey>-<date>-<field>.json (one per record field). An open attempt
- * is a save whose effect is not settled; every apply of any plan for the same student, date and field refuses while it is open
- * (authoring policy, "Compatibility and effect boundaries": an uncertain effect is never replayed under a new directory or attempt).
+ * with approvals/<planSha256>.json (single use) and attempts/<studentKey>-<field>-<effectRecordKey>.json. An attempt is keyed by the
+ * physical record field it writes, not by the lesson date it was reached through (as the legacy MCP's unresolvedOnField,
+ * academy-mcp src/dailyrecord-workflow.ts): previousHomeworkAssessment by its effect record (the LMS's previous record), every other
+ * field by the row's record. An open attempt is a save whose effect is not settled; every apply that would write the same record
+ * field refuses while it is open, and so does an open dispatch of the legacy MCP workflow store (read only). The legacy save reads
+ * these G3 attempts too (academy-mcp src/g3-attempt-ledger.ts), so neither path passes the other's open attempt.
  */
 export const DAILYRECORD_LEDGER_ROOT = join(DEFAULT_WORKER_STORE_DIR, 'edu-ops-dailyrecord');
-export const DAILYRECORD_ATTEMPT_SCHEMA = 'edu-ops.dailyrecord-attempt/1' as const;
+/** The legacy MCP DailyRecord workflow store (dailyrecord-server.ts nativeDefaultStore). */
+export const LEGACY_WORKFLOW_STORE = nativeOwnerArtifactsRoot + 'dailyrecord-workflow';
+export const DAILYRECORD_ATTEMPT_SCHEMA = 'edu-ops.dailyrecord-attempt/2' as const;
+export const DAILYRECORD_RESOLUTION_SCHEMA = 'edu-ops.dailyrecord-resolution/1' as const;
 const approvalsDirOf = (root: string) => join(root, 'approvals');
 const attemptsDirOf = (root: string) => join(root, 'attempts');
-const attemptPath = (root: string, studentKey: string, date: string, field: string) => join(attemptsDirOf(root), studentKey + '-' + date + '-' + field + '.json');
+export const attemptPath = (root: string, studentKey: string, field: string, effectRecordKey: string) => join(attemptsDirOf(root), studentKey + '-' + field + '-' + effectRecordKey + '.json');
 
 interface DailyRecordApprovalRecord {
   schema: typeof DAILYRECORD_APPROVAL_SCHEMA;
@@ -940,15 +957,22 @@ interface DailyRecordApprovalRecord {
   answer?: Record<string, unknown>;
   reconcile?: Record<string, unknown>;
 }
-interface DailyRecordAttempt {
+export interface DailyRecordAttempt {
   schema: typeof DAILYRECORD_ATTEMPT_SCHEMA;
   studentKey: string;
-  date: string;
   field: DailyRecordField;
-  planSha256: string;
   effectRecordKey: string;
+  /** The lesson date the plan was drafted for and the date of the effect record (the LMS's previous date for the homework grade). */
+  lessonDate: string;
+  effectDate: string;
+  planSha256: string;
+  before: string;
+  after: string;
+  /** The write's transport as far as known: returned, uncertain, or not yet dispatched (open before the first request). */
+  transport: 'returned' | 'uncertain' | 'pending';
   status: 'open' | 'settled';
   outcome?: string;
+  basis?: 'readback_new_value' | 'readback_after_returned_transport' | 'teacher_resolution';
   openedAt: string;
   settledAt?: string;
 }
@@ -964,14 +988,28 @@ function readJson<T>(path: string): T | null {
     return null;
   }
 }
-/** The fields with an open (unsettled) attempt for this student and date, under any plan. An unreadable attempt file counts as open. */
-export function openAttempts(root: string, studentKey: string, date: string, fields: readonly string[]): string[] {
-  return fields.filter((f) => {
-    const p = attemptPath(root, studentKey, date, f);
+const effectOf = (plan: DailyRecordDraft, c: DraftChange) => ({
+  effectRecordKey: c.effectRecordKey,
+  effectDate: c.field === 'previousHomeworkAssessment' ? plan.pairing?.lms?.lessonDate ?? plan.date : plan.date,
+});
+/** Open G3 attempts on these record fields (any lesson date, any plan). An unreadable attempt file counts as open. */
+export function openAttempts(root: string, studentKey: string, targets: readonly { field: string; effectRecordKey: string }[]): string[] {
+  return targets.filter((t) => {
+    const p = attemptPath(root, studentKey, t.field, t.effectRecordKey);
     if (!existsSync(p)) return false;
     const a = readJson<DailyRecordAttempt>(p);
     return !a || a.status !== 'settled';
-  });
+  }).map((t) => t.field);
+}
+/**
+ * Open dispatches of the legacy MCP workflow store on these record fields (unresolvedOnField: any request, any lesson date). Read only:
+ * a store whose ledger directory does not exist has no execution, and nothing is created for it.
+ */
+export function legacyOpenAttempts(storeRoot: string | null, teacherKey: string, studentKey: string, date: string, targets: readonly { field: string; effectRecordKey: string }[]): string[] {
+  if (!storeRoot || !existsSync(join(storeRoot, 'ledger'))) return [];
+  const store = new DailyRecordWorkflowStore(storeRoot);
+  const scope = { sourceNamespace: 'academy.lms.dayrecord', teacherId: teacherKey, studentId: studentKey, lessonDate: date };
+  return targets.filter((t) => unresolvedOnField(store, scope, t.field as never, t.effectRecordKey).length > 0).map((t) => t.field);
 }
 
 // ---- apply ----------------------------------------------------------------------------------------------------------
@@ -980,18 +1018,22 @@ export interface ApplyOptions {
   journal?: JournalOpener;
   /** The canonical G3 ledger root (DAILYRECORD_LEDGER_ROOT); tests pass their own. */
   ledgerRoot: string;
+  /** The legacy MCP workflow store read for open dispatches (LEGACY_WORKFLOW_STORE); null: not read (tests). */
+  legacyStore?: string | null;
   now?: () => number;
 }
 export interface FieldOutcome {
   field: DailyRecordField;
   status: JournalFieldResult['status'] | 'approval_expired' | 'approval_rejected';
   transport: string;
-  readback: 'match' | 'mismatch' | 'unread';
+  readback: 'match' | 'mismatch' | 'record_mismatch' | 'unread';
 }
 
 const memoryCommand = (plan: DailyRecordDraft, observedAt: string): string =>
   'EDU_ACADEMY_SESSION="$CLAUDE_CODE_SESSION_ID" edu-academy-memory observed <slug> dailyrecord ' + plan.date + ' --at ' + observedAt.slice(0, 19) + 'Z --summary "<what the saved record says>" --tool edu-ops --record ' + plan.target.recordKey;
 const alimtalkCommand = (plan: DailyRecordDraft): string => 'edu-ops alimtalk plan --date ' + plan.date + ' --student ' + plan.student.studentKey + ' --out <plan file>';
+/** The record a field of this observation is written to: the row's record, or the LMS's previous record for the homework grade. */
+const effectIn = (obs: JournalObservation, field: string): string | null => (field === 'previousHomeworkAssessment' ? obs.previous?.recordKey ?? null : obs.target.recordKey);
 
 export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDraft, approve: string, opts: ApplyOptions): Promise<Record<string, unknown>> {
   const journal = opts.journal ?? openLmsJournal;
@@ -1003,7 +1045,7 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
     mkdirSync(approvalsDirOf(root), { recursive: true, mode: 0o700 });
     mkdirSync(attemptsDirOf(root), { recursive: true, mode: 0o700 });
   } catch {
-    return refuse('permission_block', 'dailyrecord_ledger_unavailable', [root], 'The canonical G3 ledger cannot be written; run apply through edu-ops (the uid 10000 worker). Nothing was written.');
+    return refuse('permission_block', 'dailyrecord_ledger_unavailable', ['ledger'], 'The canonical G3 ledger cannot be written; run apply through edu-ops (the uid 10000 worker). Nothing was written.');
   }
   const claimPath = join(approvalsDirOf(root), plan.planSha256 + '.json');
   const record: DailyRecordApprovalRecord = { schema: DAILYRECORD_APPROVAL_SCHEMA, planSha256: plan.planSha256, studentKey, date: plan.date, consumedAt: nowIso, status: 'started' };
@@ -1024,21 +1066,23 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
       /* already gone */
     }
   };
-  // Any plan: an open attempt of the same student, date and field refuses before any LMS request.
-  const blocked = openAttempts(root, studentKey, plan.date, plan.changes.map((c) => c.field));
+  // Any plan, any lesson date: an open attempt on the same record field, in G3's ledger or the legacy MCP store, refuses before any LMS request.
+  const targets = plan.changes.map((c) => ({ field: c.field, effectRecordKey: c.effectRecordKey }));
+  const blocked = [...new Set([...openAttempts(root, studentKey, targets), ...legacyOpenAttempts(opts.legacyStore ?? null, rt.principal.teacherKey, studentKey, plan.date, targets)])];
   if (blocked.length) {
     release();
-    return refuse('invalid_input', 'dailyrecord_attempt_unsettled', blocked, 'An earlier save of these fields is not settled; run edu-ops dailyrecord reconcile --plan <that plan file> (read-only) first. Nothing was written.');
+    return refuse('invalid_input', 'dailyrecord_attempt_unsettled', blocked, 'An earlier save of these record fields is not settled; settle it first (edu-ops dailyrecord reconcile, or the legacy reconcile for a legacy dispatch). Nothing was written.');
   }
-  const attempt = (c: DraftChange, status: 'open' | 'settled', outcome?: string): DailyRecordAttempt => ({
-    schema: DAILYRECORD_ATTEMPT_SCHEMA, studentKey, date: plan.date, field: c.field, planSha256: plan.planSha256, effectRecordKey: c.effectRecordKey, status,
-    ...(outcome ? { outcome } : {}), openedAt: nowIso, ...(status === 'settled' ? { settledAt: new Date(clock()).toISOString() } : {}),
+  const attemptFile = (c: DraftChange) => attemptPath(root, studentKey, c.field, c.effectRecordKey);
+  const attempt = (c: DraftChange, over: Partial<DailyRecordAttempt>): DailyRecordAttempt => ({
+    schema: DAILYRECORD_ATTEMPT_SCHEMA, studentKey, field: c.field, ...effectOf(plan, c), lessonDate: plan.date, planSha256: plan.planSha256, before: c.before, after: c.after,
+    transport: 'pending', status: 'open', openedAt: nowIso, ...over,
   });
-  // Durable before the first LMS request: every planned field is an open attempt until its outcome is known.
-  for (const c of plan.changes) writeRecord(attemptPath(root, studentKey, plan.date, c.field), attempt(c, 'open'));
-  const dropAttempt = (field: string) => {
+  // Durable before the first LMS request: every planned record field is an open attempt until its outcome is known.
+  for (const c of plan.changes) writeRecord(attemptFile(c), attempt(c, {}));
+  const dropAttempt = (c: DraftChange) => {
     try {
-      unlinkSync(attemptPath(root, studentKey, plan.date, field));
+      unlinkSync(attemptFile(c));
     } catch {
       /* gone */
     }
@@ -1089,7 +1133,10 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
       return { kind: 'done', results, readback };
     });
   } catch (error) {
-    for (const c of plan.changes) if (!consumed.has(c.field)) dropAttempt(c.field);
+    for (const c of plan.changes) {
+      if (!consumed.has(c.field)) dropAttempt(c);
+      else writeRecord(attemptFile(c), attempt(c, { transport: 'uncertain' }));
+    }
     if (!consumed.size) {
       release();
       throw error;
@@ -1099,29 +1146,34 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
     return answer;
   }
   if (inner.value.kind === 'drift') {
-    for (const c of plan.changes) dropAttempt(c.field);
+    for (const c of plan.changes) dropAttempt(c);
     release();
     return refuse('invalid_input', 'dailyrecord_drift', inner.value.fields, 'The record changed since the draft; draft again (fresh read) and ask the teacher again. Nothing was written.');
   }
   const { results, readback } = inner.value;
+  // The final readback must name the record the plan wrote (and, for the homework grade, the same effect record): another record with
+  // the same text is no proof of this save.
+  const sameRecord = (field: string): boolean => Boolean(readback && readback.target.recordKey === plan.target.recordKey && effectIn(readback, field) === plan.changes.find((c) => c.field === field)?.effectRecordKey);
   const outcomes: FieldOutcome[] = results.map((r) => {
     const c = plan.changes.find((x) => x.field === r.field)!;
-    const now = readback?.fields[r.field];
     // A field whose approval was refused was never written (the backend reports the refusal as unresolved; it is not).
     const status = rejected.get(r.field) ?? r.status;
-    return { field: r.field, status, transport: rejected.has(r.field) ? 'not_invoked' : r.transport ?? 'not_invoked', readback: readback ? (now === c.after ? 'match' : 'mismatch') : 'unread' };
+    const rb: FieldOutcome['readback'] = !readback ? 'unread' : !sameRecord(r.field) ? 'record_mismatch' : readback.fields[r.field] === c.after ? 'match' : 'mismatch';
+    return { field: r.field, status, transport: rejected.has(r.field) ? 'not_invoked' : r.transport ?? 'not_invoked', readback: rb };
   });
-  const dispatched = (f: string) => consumed.has(f);
   for (const o of outcomes) {
     const c = plan.changes.find((x) => x.field === o.field)!;
-    if (!dispatched(o.field)) dropAttempt(o.field);
-    else if ((o.status === 'persisted' || o.status === 'noop') && o.readback === 'match') writeRecord(attemptPath(root, studentKey, plan.date, o.field), attempt(c, 'settled', 'persisted'));
-    else if (o.status === 'not_persisted' && o.transport === 'returned' && readback && readback.fields[o.field] === c.before) writeRecord(attemptPath(root, studentKey, plan.date, o.field), attempt(c, 'settled', 'not_persisted'));
-    // anything else stays open: the effect is unknown until reconcile reads it.
+    const transport = o.transport === 'returned' ? 'returned' : 'uncertain';
+    if (!consumed.has(o.field)) dropAttempt(c);
+    else if ((o.status === 'persisted' || o.status === 'noop') && o.readback === 'match') writeRecord(attemptFile(c), attempt(c, { transport, status: 'settled', outcome: 'persisted', basis: 'readback_new_value', settledAt: new Date(clock()).toISOString() }));
+    else if (o.status === 'not_persisted' && transport === 'returned' && o.readback === 'mismatch' && readback!.fields[o.field] === c.before) writeRecord(attemptFile(c), attempt(c, { transport, status: 'settled', outcome: 'not_persisted', basis: 'readback_after_returned_transport', settledAt: new Date(clock()).toISOString() }));
+    else writeRecord(attemptFile(c), attempt(c, { transport }));
+    // anything else stays open: the effect is unknown until reconcile reads it or the teacher resolves it.
   }
   const untouched = readback ? DAILYRECORD_FIELDS.filter((f) => !plan.changes.some((c) => c.field === f)).filter((f) => readback.fields[f] !== plan.before[f]) : [];
   const writes = consumed.size;
   const expired = [...rejected.values()].includes('approval_expired');
+  const recordMismatch = outcomes.some((o) => o.readback === 'record_mismatch');
   const allSaved = results.length === plan.changes.length && outcomes.every((o) => (o.status === 'persisted' || o.status === 'noop') && o.readback === 'match') && untouched.length === 0;
   const beforeDrift = results.some((r) => r.status === 'before_drift');
   const status = allSaved ? 'saved' : writes === 0 ? 'not_saved' : 'unverified';
@@ -1134,7 +1186,7 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
     recordKey: plan.target.recordKey,
     fields: outcomes,
     ...(untouched.length ? { unchangedFieldsChanged: untouched } : {}),
-    readback: readback ? { observedAt: readback.observedAt, allFieldsMatch: allSaved } : { observedAt: null, allFieldsMatch: false },
+    readback: readback ? { observedAt: readback.observedAt, allFieldsMatch: allSaved, sameRecord: !recordMismatch } : { observedAt: null, allFieldsMatch: false, sameRecord: false },
     lmsWrites: writes,
     lmsCalls: inner.lmsCalls,
     approval: { planSha256: plan.planSha256, consumedAt: nowIso, replay: false },
@@ -1143,7 +1195,7 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
       ? { memory: memoryCommand(plan, readback!.observedAt), next: { gate: 'G4', command: alimtalkCommand(plan), note: 'G4 is its own approval: edu-ops alimtalk plan, then alimtalk send --approve <its planSha256>. Nothing is sent by this command.' } }
       : status === 'not_saved'
         ? { reasonCode: expired ? 'approval_expired' : beforeDrift ? 'dailyrecord_drift' : 'dailyrecord_not_saved', nextAction: 'Nothing was written; draft again and ask the teacher again.' }
-        : { reasonCode: expired ? 'approval_expired_during_save' : 'dailyrecord_save_unverified', nextAction: 'Run edu-ops dailyrecord reconcile --plan <file> (read-only). Never apply this plan again.' }),
+        : { reasonCode: recordMismatch ? 'dailyrecord_readback_record_mismatch' : expired ? 'approval_expired_during_save' : 'dailyrecord_save_unverified', nextAction: 'Run edu-ops dailyrecord reconcile --plan <file> (read-only). Never apply this plan again.' }),
   };
   settle(status === 'saved' ? 'saved' : status === 'not_saved' ? 'not_saved' : 'unverified', answer);
   return answer;
@@ -1151,53 +1203,118 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
 
 // ---- reconcile ---------------------------------------------------------------------------------------------------------
 
+export type ReconcileOutcome = 'persisted' | 'not_persisted' | 'conflict' | 'unsettled' | 'settled_before';
+export interface ReconcileField {
+  field: DailyRecordField;
+  outcome: ReconcileOutcome;
+  reason?: string;
+  /** For an unsettled field: the sha the teacher approves with dailyrecord reconcile --resolve <field> --teacher-confirmed <outcome>. */
+  resolutionSha256?: string;
+}
+export interface ReconcileOptions {
+  journal?: JournalOpener;
+  ledgerRoot: string;
+  now?: () => number;
+  /** The teacher's explicit resolution of one unsettled field (no LMS request). */
+  resolve?: { field: string; outcome: string; approve: string };
+}
+export const resolutionSha256 = (planSha256: string, field: string, effectRecordKey: string, observedAt: string, reason: string): string =>
+  sha256Hex(stableJson({ schema: DAILYRECORD_RESOLUTION_SCHEMA, planSha256, field, effectRecordKey, observedAt, reason }));
+
 /**
- * Read-only: classifies each planned change by a fresh read and settles its attempt. A field is persisted only on the record the
- * plan saved: when the row now names another record (recordDrift), or the LMS now pairs previousHomeworkAssessment with another
- * record than the plan's effectRecordKey, the field stays unsettled (its attempt stays open). Never writes to the LMS.
+ * Read-only reconcile of a plan's attempts (never an LMS write, never an automatic settlement of an unknown effect):
+ * - the row of the lesson date is read; when it names another record, or the LMS now pairs the homework grade with another record,
+ *   the attempt's own effect date is read too, and a field is classified only on a row whose record (or previous record) is the
+ *   attempt's effectRecordKey;
+ * - the new value settles it (persisted); the old value settles it (not_persisted) only after a returned transport; after an uncertain
+ *   transport the old value proves nothing, as in the legacy reconcile (academy-mcp src/dailyrecord.ts), and the field stays open;
+ * - a field that stays open carries a resolutionSha256; the teacher's word settles it only through
+ *   "dailyrecord reconcile --plan f --resolve <field> --teacher-confirmed persisted|not_persisted --approve <that sha>".
  */
-export async function runDailyRecordReconcile(rt: ReaderRuntime, plan: DailyRecordDraft, opts: { journal?: JournalOpener; ledgerRoot: string; now?: () => number }): Promise<Record<string, unknown>> {
+export async function runDailyRecordReconcile(rt: ReaderRuntime, plan: DailyRecordDraft, opts: ReconcileOptions): Promise<Record<string, unknown>> {
   const journal = opts.journal ?? openLmsJournal;
   const clock = opts.now ?? Date.now;
   const studentKey = plan.student.studentKey;
+  const approvalPath = join(approvalsDirOf(opts.ledgerRoot), plan.planSha256 + '.json');
+  const attemptOf = (c: DraftChange) => readJson<DailyRecordAttempt>(attemptPath(opts.ledgerRoot, studentKey, c.field, c.effectRecordKey));
+
+  if (opts.resolve) {
+    // The teacher's explicit resolution: no LMS request; the sha must be one the last reconcile printed for this unsettled field.
+    const { field, outcome, approve } = opts.resolve;
+    if (outcome !== 'persisted' && outcome !== 'not_persisted') refuse('invalid_input', 'resolution_outcome_invalid', ['--teacher-confirmed'], 'Use --teacher-confirmed persisted|not_persisted.');
+    const c = plan.changes.find((x) => x.field === field);
+    if (!c) return refuse('invalid_input', 'resolution_field_not_planned', ['--resolve'], 'The field is not a change of this plan.');
+    const last = readJson<DailyRecordApprovalRecord>(approvalPath)?.reconcile as { fields?: ReconcileField[] } | undefined;
+    const want = last?.fields?.find((f) => f.field === field)?.resolutionSha256;
+    if (!want || !/^[a-f0-9]{64}$/.test(approve) || approve !== want) return refuse('invalid_input', 'resolution_approval_mismatch', ['--approve'], 'Run dailyrecord reconcile --plan <file> first and pass the resolutionSha256 it printed for this field, as the teacher approved it.');
+    const p = attemptPath(opts.ledgerRoot, studentKey, c.field, c.effectRecordKey);
+    const a = readJson<DailyRecordAttempt>(p);
+    if (!a || a.status === 'settled' || a.planSha256 !== plan.planSha256) return refuse('invalid_input', 'resolution_attempt_not_open', ['attempts'], 'This plan has no open attempt on that field.');
+    writeRecord(p, { ...a, status: 'settled', outcome: 'teacher_confirmed_' + outcome, basis: 'teacher_resolution', settledAt: new Date(clock()).toISOString(), resolutionSha256: approve });
+    return { status: 'resolved', planSha256: plan.planSha256, field, outcome: 'teacher_confirmed_' + outcome, basis: 'teacher_resolution', lmsWrites: 0, lmsCalls: 0 };
+  }
+
   const res = await journal(rt, 'read', async (s) => {
     const who = await s.resolveStudent({ studentKey });
     if (!who.studentName) return refuse('no_data', 'student_name_unavailable', ['getStudentList'], 'The roster does not name this student.');
-    return s.read(studentKey, who.studentName, plan.date);
+    const lesson = await s.read(studentKey, who.studentName, plan.date);
+    const others = new Map<string, JournalObservation | null>();
+    for (const c of plan.changes) {
+      const { effectDate } = effectOf(plan, c);
+      if (effectIn(lesson, c.field) === c.effectRecordKey || effectDate === plan.date || others.has(effectDate)) continue;
+      try {
+        others.set(effectDate, await s.read(studentKey, who.studentName, effectDate));
+      } catch {
+        others.set(effectDate, null);
+      }
+    }
+    return { lesson, others };
   });
-  const obs = res.value;
-  const recordDrift = obs.target.recordKey !== plan.target.recordKey;
-  const fields = plan.changes.map((c) => {
-    if (recordDrift) return { field: c.field, outcome: 'unsettled', reason: 'record_drift' };
-    const effect = c.field === 'previousHomeworkAssessment' ? obs.previous?.recordKey ?? null : obs.target.recordKey;
-    if (effect !== c.effectRecordKey) return { field: c.field, outcome: 'unsettled', reason: 'effect_record_changed' };
-    const now = obs.fields[c.field];
-    return { field: c.field, outcome: now === c.after ? 'persisted' : now === c.before ? 'not_persisted' : 'conflict' };
+  const { lesson, others } = res.value;
+  const recordDrift = lesson.target.recordKey !== plan.target.recordKey;
+  const fields: ReconcileField[] = plan.changes.map((c) => {
+    const a = attemptOf(c);
+    if (a && a.status === 'settled' && a.planSha256 === plan.planSha256) return { field: c.field, outcome: 'settled_before', reason: a.outcome ?? 'settled' };
+    const unsettled = (reason: string): ReconcileField => ({ field: c.field, outcome: 'unsettled', reason, resolutionSha256: resolutionSha256(plan.planSha256, c.field, c.effectRecordKey, lesson.observedAt, reason) });
+    // The row that shows this record field: the lesson's, or the one of the attempt's own effect date.
+    const candidates = [lesson, others.get(effectOf(plan, c).effectDate) ?? null].filter((o): o is JournalObservation => Boolean(o));
+    const where = candidates.find((o) => effectIn(o, c.field) === c.effectRecordKey && (c.field === 'previousHomeworkAssessment' || o.target.recordKey === c.effectRecordKey));
+    if (!where) return unsettled(recordDrift ? 'record_drift' : 'effect_record_changed');
+    const now = where.fields[c.field];
+    if (now === c.after) return { field: c.field, outcome: 'persisted' };
+    // After an uncertain transport an unchanged (or other) value proves nothing: the request may still land.
+    // No open attempt of this plan: the field was never dispatched by it (its attempt was dropped before any write).
+    const own = a && a.planSha256 === plan.planSha256 ? a : null;
+    if (!own) return { field: c.field, outcome: now === c.before ? 'not_persisted' : 'conflict', reason: 'not_dispatched' };
+    if (own.transport !== 'returned') return unsettled('uncertain_transport_value_not_new');
+    return { field: c.field, outcome: now === c.before ? 'not_persisted' : 'conflict' };
   });
   for (const f of fields) {
-    if (f.outcome === 'unsettled') continue;
-    const p = attemptPath(opts.ledgerRoot, studentKey, plan.date, f.field);
+    if (f.outcome === 'unsettled' || f.outcome === 'settled_before') continue;
+    const c = plan.changes.find((x) => x.field === f.field)!;
+    const p = attemptPath(opts.ledgerRoot, studentKey, c.field, c.effectRecordKey);
     const a = readJson<DailyRecordAttempt>(p);
-    if (a && a.planSha256 === plan.planSha256 && a.status !== 'settled') writeRecord(p, { ...a, status: 'settled', outcome: f.outcome, settledAt: new Date(clock()).toISOString() });
+    if (a && a.planSha256 === plan.planSha256 && a.status !== 'settled') {
+      writeRecord(p, { ...a, status: 'settled', outcome: f.outcome, basis: f.outcome === 'persisted' ? 'readback_new_value' : 'readback_after_returned_transport', settledAt: new Date(clock()).toISOString() });
+    }
   }
-  const allPersisted = !recordDrift && fields.every((f) => f.outcome === 'persisted');
+  const allPersisted = !recordDrift && fields.every((f) => f.outcome === 'persisted' || (f.outcome === 'settled_before' && f.reason === 'persisted'));
   const answer = {
     status: 'reconciled',
     planSha256: plan.planSha256,
-    observedAt: obs.observedAt,
+    observedAt: lesson.observedAt,
     recordDrift,
     fields,
     lmsWrites: 0,
     lmsCalls: res.lmsCalls,
     nextAction: allPersisted
-      ? 'Every field is saved: write the memory (' + memoryCommand(plan, obs.observedAt) + ') and go on to G4: ' + alimtalkCommand(plan)
+      ? 'Every field is saved: write the memory (' + memoryCommand(plan, lesson.observedAt) + ') and go on to G4: ' + alimtalkCommand(plan)
       : fields.some((f) => f.outcome === 'unsettled')
-        ? 'The record or the effect record changed since the save: those fields stay unsettled and block new saves of them; ask the teacher before any further step.'
+        ? 'Unsettled fields stay open and block new saves of their record field. Ask the teacher; on the teacher\'s explicit word run: edu-ops dailyrecord reconcile --plan <file> --resolve <field> --teacher-confirmed persisted|not_persisted --approve <its resolutionSha256>. Never settle it without that word.'
         : 'Tell the teacher which fields are not saved or conflict; a new save needs a new draft and a new approval.',
   };
-  const path = join(approvalsDirOf(opts.ledgerRoot), plan.planSha256 + '.json');
-  const prior = readJson<DailyRecordApprovalRecord>(path);
-  if (prior) writeRecord(path, { ...prior, status: 'reconciled', reconcile: answer });
+  const prior = readJson<DailyRecordApprovalRecord>(approvalPath);
+  if (prior) writeRecord(approvalPath, { ...prior, status: 'reconciled', reconcile: answer });
   return answer;
 }
 
