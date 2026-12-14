@@ -31,6 +31,65 @@ export const PC_PDF_PRODUCER = 'Haru Free PDF Library';
 export const MAX_PDF_BYTES = 64 * 1024 * 1024; // 64 MiB (67,108,864 B)
 export const MAX_CP949_PAYLOAD_BYTES = 4 * 1024 * 1024; // 4 MiB
 export const STREAM_CHUNK_BYTES = 49_152; // 48 KiB (multiple of 3 for base64 alignment)
+export const MAX_PAPER_PDFS_PER_ITEM = 8;
+
+/** Native `ETestMaker.exe` `exam_dispose_type` values verified from PE `.text` (0x4133df..0x413452, 0x41a808). */
+export const EXAM_DISPOSE_TYPES = ['line', 'd2', 'd4', 'd6'] as const;
+export type ExamDisposeType = (typeof EXAM_DISPOSE_TYPES)[number];
+
+/** Output path for the `subIndex`-th PDF (0-based) of a multi-PDF paper render (`base.pdf`, `base-2.pdf`, ...). */
+export function subOutputPath(basePath: string, subIndex: number): string {
+  return subIndex === 0 ? basePath : basePath.replace(/\.pdf$/, `-${subIndex + 1}.pdf`);
+}
+
+export interface PrintOptionOverrides {
+  examDisposeType?: ExamDisposeType;
+  examSpacer?: number;
+  addAnswer?: 0 | 1;
+  addExplain?: 0 | 1;
+  addPat?: 0 | 1;
+  addCode?: 0 | 1;
+  addDifficulty?: 0 | 1;
+  addPart?: 0 | 1;
+  createAnswer?: 0 | 1;
+}
+
+/** Validates and applies native `ETestMaker.exe` print-option overrides onto a print item copy. */
+export function applyPrintOptionOverrides(
+  item: Record<string, unknown>,
+  overrides: PrintOptionOverrides,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...item };
+  if (overrides.examDisposeType !== undefined) {
+    if (!(EXAM_DISPOSE_TYPES as readonly string[]).includes(overrides.examDisposeType)) {
+      throw new PdfRouterError('invalid_arguments');
+    }
+    out.exam_dispose_type = overrides.examDisposeType;
+  }
+  if (overrides.examSpacer !== undefined) {
+    if (!Number.isInteger(overrides.examSpacer) || overrides.examSpacer < 0 || overrides.examSpacer > 20) {
+      throw new PdfRouterError('invalid_arguments');
+    }
+    out.exam_spacer = overrides.examSpacer;
+  }
+  const binaryFields: ReadonlyArray<[keyof PrintOptionOverrides, string]> = [
+    ['addAnswer', 'add_answer'],
+    ['addExplain', 'add_explain'],
+    ['addPat', 'add_pat'],
+    ['addCode', 'add_code'],
+    ['addDifficulty', 'add_difficulty'],
+    ['addPart', 'add_part'],
+    ['createAnswer', 'create_answer'],
+  ];
+  for (const [key, wire] of binaryFields) {
+    const val = overrides[key];
+    if (val !== undefined) {
+      if (val !== 0 && val !== 1) throw new PdfRouterError('invalid_arguments');
+      out[wire] = val;
+    }
+  }
+  return out;
+}
 
 export const PC_TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/;
 export const PC_EXE_DIR_RE = /^[A-Za-z]:\\[A-Za-z0-9 ()._\\-]+$/;

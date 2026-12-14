@@ -934,4 +934,220 @@ describe('Standalone CLI (src/cli.ts) & provisioning script (scripts/gcp-windows
     expect(guide).toContain('"grants"');
     expect(guide).toContain('tcp:22');
   });
+
+  test('pdf_router_r11_multi_pdf_paper_atomic_commit: the transport streams and commits all PDFs (similar + answer) with pcCleanup done', async () => {
+    const similarPdf = makeValidHaruPdf({ bodyTag: 'similar-body' });
+    const answerPdf = makeValidHaruPdf({ bodyTag: 'answer-body' });
+    const resultJson = JSON.stringify({
+      result: 'ok',
+      pdf_list: [
+        { pdf_type: 'similar', pdf_file: '20400101000000001.pdf', page_cnt: 2 },
+        { pdf_type: 'answer', pdf_file: '20400101000000002.pdf', page_cnt: 1 },
+      ],
+    });
+    const fakeSsh = join(tempDir, 'fake-ssh-multi.sh');
+    writeFileSync(
+      fakeSsh,
+      [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'if echo "$*" | grep -q "VABSAEUARQ" || [ -t 0 ]; then :; fi',
+        'cat > /dev/null',
+        'echo "__ACADEMY_READY__"',
+        `echo "__ACADEMY_RESULT_CHUNK__:${Buffer.from(resultJson).toString('base64')}"`,
+        'echo "__ACADEMY_RESULT__:ok"',
+        `echo "__ACADEMY_CHUNK__:${similarPdf.toString('base64')}"`,
+        `echo "__ACADEMY_END__:${sha256Hex(similarPdf)}"`,
+        `echo "__ACADEMY_CHUNK__:${answerPdf.toString('base64')}"`,
+        `echo "__ACADEMY_END__:${sha256Hex(answerPdf)}"`,
+        'echo "__ACADEMY_CLEANUP__:done"',
+      ].join('\n') + '\n',
+    );
+    chmodSync(fakeSsh, 0o755);
+
+    const transport = createSshPdfTransport({ sshPath: fakeSsh });
+    const probeOkTransport: PdfTransport = {
+      probe: async () => ({ status: 'reachable', latencyMs: 1 }),
+      renderReport: transport.renderReport,
+      renderPaper: transport.renderPaper,
+    };
+    const router = createPdfRouter({ pc: PC_ENDPOINT }, { transport: probeOkTransport });
+
+    const out1 = join(tempDir, 'clinic-multi.pdf');
+    const out2 = join(tempDir, 'clinic-multi-2.pdf');
+    const res = await router.renderPaper({
+      item: { ...SAMPLE_PAPER_ITEM, paper_type: 'similar', create_answer: 1 },
+      fromExamList: false,
+      principal: { schoolKey: '88001', teacherKey: '99001' },
+      outputPath: out1,
+      target: 'pc',
+    });
+
+    expect(res.status).toBe('rendered');
+    expect(res.pcCleanup).toBe('done');
+    expect(res.outputPath).toBe(out1);
+    expect(res.paperType).toBe('similar');
+    expect(res.pages).toBe(2);
+    expect(res.pdfs).toHaveLength(2);
+    expect(res.pdfs![0]!.outputPath).toBe(out1);
+    expect(res.pdfs![0]!.paperType).toBe('similar');
+    expect(res.pdfs![0]!.sha256).toBe(sha256Hex(similarPdf));
+    expect(res.pdfs![1]!.outputPath).toBe(out2);
+    expect(res.pdfs![1]!.paperType).toBe('answer');
+    expect(res.pdfs![1]!.pages).toBe(1);
+    expect(res.pdfs![1]!.sha256).toBe(sha256Hex(answerPdf));
+    expect(readFileSync(out1).equals(similarPdf)).toBe(true);
+    expect(readFileSync(out2).equals(answerPdf)).toBe(true);
+
+    // Pre-check refuses output_exists if <out>-2.pdf already exists when create_answer=1 (0 renders).
+    const outConflict = join(tempDir, 'conflict.pdf');
+    writeFileSync(join(tempDir, 'conflict-2.pdf'), 'existing');
+    await expect(
+      router.renderPaper({
+        item: { ...SAMPLE_PAPER_ITEM, paper_type: 'similar', create_answer: 1 },
+        fromExamList: false,
+        principal: { schoolKey: '88001', teacherKey: '99001' },
+        outputPath: outConflict,
+        target: 'pc',
+      }),
+    ).rejects.toThrow('output_exists');
+  });
+
+  test('pdf_router_r11_multi_pdf_paper_atomic_commit: buildPaperPowerShellScript streams every PDF, stops before descendants and cleans up fully', () => {
+    const script = buildPaperPowerShellScript(DEFAULT_EXE_DIR);
+    expect(script).toContain('$q.Count -le 8');
+    expect(script).toContain('foreach($nm in $okList)');
+    expect(script).toContain('foreach($nm in $q)');
+    expect(script).toContain('$_.CreationDate');
+    expect(script.indexOf('Stop-Process -Id $p.Id')).toBeLessThan(script.indexOf('Get-CimInstance Win32_Process'));
+  });
+
+  test('pdf_router_r11_native_print_option_overrides: the CLI paper subcommand applies native print-option overrides and refuses invalid dispose/spacer', async () => {
+    const capturedItems: Record<string, unknown>[] = [];
+    const transport = new FakeSshTransport(['reachable']);
+    const origRenderPaper = transport.renderPaper.bind(transport);
+    transport.renderPaper = async (ep, req) => {
+      capturedItems.push(req.item);
+      return origRenderPaper(ep, req);
+    };
+    const router = createPdfRouter(BASE_CONFIG, { transport, gcpVm: new FakeGcpVm('TERMINATED') });
+
+    const outPath = join(tempDir, 'override-paper.pdf');
+    const res = await runCli(
+      [
+        'paper',
+        '--output',
+        outPath,
+        '--school-key',
+        '88001',
+        '--teacher-key',
+        '99001',
+        '--dispose',
+        'd6',
+        '--spacer',
+        '3',
+        '--add-answer',
+        '1',
+        '--add-explain',
+        '1',
+        '--add-pat',
+        '1',
+        '--add-code',
+        '0',
+        '--add-difficulty',
+        '1',
+        '--add-part',
+        '1',
+        '--create-answer',
+        '0',
+      ],
+      {
+        router,
+        readStdin: () => JSON.stringify({ item: SAMPLE_PAPER_ITEM }),
+      },
+    );
+    expect(res.exitCode).toBe(0);
+    expect(capturedItems).toHaveLength(1);
+    expect(capturedItems[0]!.exam_dispose_type).toBe('d6');
+    expect(capturedItems[0]!.exam_spacer).toBe(3);
+    expect(capturedItems[0]!.add_answer).toBe(1);
+    expect(capturedItems[0]!.add_explain).toBe(1);
+    expect(capturedItems[0]!.add_pat).toBe(1);
+    expect(capturedItems[0]!.add_code).toBe(0);
+    expect(capturedItems[0]!.add_difficulty).toBe(1);
+    expect(capturedItems[0]!.add_part).toBe(1);
+    expect(capturedItems[0]!.create_answer).toBe(0);
+
+    const badDispose = await runCli(
+      [
+        'paper',
+        '--output',
+        join(tempDir, 'bad-dispose.pdf'),
+        '--school-key',
+        '88001',
+        '--teacher-key',
+        '99001',
+        '--dispose',
+        'd8',
+      ],
+      {
+        router,
+        readStdin: () => JSON.stringify({ item: SAMPLE_PAPER_ITEM }),
+      },
+    );
+    expect(badDispose.exitCode).toBe(1);
+    expect(badDispose.output.reasonCode).toBe('invalid_arguments');
+  });
+  test('pdf_router_r11_multi_pdf_paper_atomic_commit: a refusal of a later PDF unlinks the PDFs already linked and every temp file', async () => {
+    const goodPdf = makeValidHaruPdf({ bodyTag: 'similar-ok' });
+    const badPdf = makeValidHaruPdf({ bodyTag: 'answer-bad' });
+    for (const badCase of ['checksum', 'producer'] as const) {
+      const transport: PdfTransport = {
+        probe: async () => ({ status: 'reachable', latencyMs: 1 }),
+        renderReport: async () => {
+          throw new Error('unused');
+        },
+        renderPaper: async () => ({
+          pdfs: [
+            { pdfBytes: goodPdf, expectedSha256: sha256Hex(goodPdf), pages: 2, paperType: 'similar' },
+            badCase === 'checksum'
+              ? { pdfBytes: badPdf, expectedSha256: 'f'.repeat(64), pages: 1, paperType: 'answer' }
+              : {
+                  pdfBytes: Buffer.from('%PDF-1.4\n/Producer (Other Library)\n%%EOF\n'),
+                  expectedSha256: sha256Hex(Buffer.from('%PDF-1.4\n/Producer (Other Library)\n%%EOF\n')),
+                  pages: 1,
+                  paperType: 'answer',
+                },
+          ],
+          expectedSha256: sha256Hex(goodPdf),
+          pages: 2,
+          paperType: 'similar',
+          pcCleanup: 'done',
+          escapedCharacters: 0,
+          sshCallCount: 1,
+        }),
+      };
+      const router = createPdfRouter({ pc: PC_ENDPOINT }, { transport });
+      const out = join(tempDir, `atomic-${badCase}.pdf`);
+      let caught: unknown;
+      try {
+        await router.renderPaper({
+          item: { ...SAMPLE_PAPER_ITEM, paper_type: 'similar', create_answer: 1 },
+          fromExamList: false,
+          principal: { schoolKey: '88001', teacherKey: '99001' },
+          outputPath: out,
+          target: 'pc',
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(PdfRouterError);
+      expect((caught as PdfRouterError).reasonCode).toBe('pc_output_invalid');
+      expect((caught as PdfRouterError).pcCleanup).toBe('done');
+      expect(existsSync(out)).toBe(false);
+      expect(existsSync(join(tempDir, `atomic-${badCase}-2.pdf`))).toBe(false);
+    }
+    // No PDF and no .pc-executor temp file is left in the output directory.
+    expect(readdirSync(tempDir).filter((n) => n.endsWith('.pdf') || n.endsWith('.tmp'))).toEqual([]);
+  });
 });
