@@ -160,6 +160,34 @@ class Journal(unittest.TestCase):
         self.assertIn("20260102/selection-monthly-2026-01-g3.jsonl:1 current", out)
         self.assertIn("900002: none", out)
 
+    def test_round3_findings(self):
+        import unicodedata
+        names = self.root / "names.txt"
+        names.write_text("\uac00\uc0c1\uc5f0\uc2b5\n", encoding="utf-8")
+        cases = [
+            (json.dumps(issue(detail="call +1 202-555-0100")), "holds a phone number"),
+            (json.dumps(issue(detail="call 010\u20130000\u20130000")), "holds a phone number"),
+            (json.dumps(issue(detail="mail synthetic@example.\ud55c\uad6d")), "holds an e-mail address"),
+            (json.dumps(issue(detail=unicodedata.normalize("NFD", "\uac00\uc0c1\uc5f0\uc2b5"))), "holds a listed name"),
+        ]
+        body = "".join(line + "\n" for line, _ in cases).encode() + b"\xff\n" + (json.dumps(choice(key=900001)) + "\n").encode()
+        path = self.journal([], raw="")
+        path.write_bytes(body)
+        code, _, err = self.run_tool("check", path, "--names", names)
+        self.assertEqual(code, 1)
+        for n, (_, why) in enumerate(cases, 1):
+            self.assertIn(f"refused line {n}: {why}", err)
+        self.assertIn("refused line 5: not UTF-8", err)
+        _, out, _ = self.run_tool("find", 900001, "--days", self.root / "days")
+        self.assertIn(":6 current ", out)
+        bad = self.root / "bad-names.txt"
+        bad.write_bytes(b"\xff\n")
+        code, _, err = self.run_tool("check", path, "--names", bad)
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        clean = self.journal([issue(detail="lecture 900001, paper 7000001, range 12-34, 2026-01-05")], day="20260109")
+        self.assertEqual(self.run_tool("check", clean)[0], 0)
+
     def test_result_around_a_withdrawal_is_stale(self):
         path = self.journal([choice(slot=1), result(slot=1), {"kind": "choice", "at": "2026-01-21T09:00:00Z", "slot": 1,
                                                                "request": REQ2, "withdrawn": True}, result(slot=1)])

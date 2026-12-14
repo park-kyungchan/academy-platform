@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import sys
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -29,8 +30,10 @@ SOURCE = re.compile(r"^(?:(?:text|lectures) [1-9][0-9]{0,11}|card (?:obj|sbj|des
                     r"|paper [1-9][0-9]{0,11}|corpus " + RANGE + r")$")
 THEORY = re.compile(r"^" + RANGE + r"$")
 URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|\bwww\.", re.I)
-PHONE = re.compile(r"(?<!\d)(?:(?:\+|00)82[ .-]?\(?0?\)?[ .-]?\d{1,3}|\(?0\d{1,3})\)?[ .-]?\d{3,4}[ .-]?\d{4}(?!\d)")
-EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[A-Za-z]{2,}")
+SEP = r"[ .\-\u2010-\u2015\u2212]?"
+PHONE = re.compile(r"(?<!\d)(?:\+\d{1,3}" + SEP + r"\(?\d{1,4}\)?(?:" + SEP + r"\d{2,4}){2,3}"
+                   r"|\(?0\d{1,3}\)?" + SEP + r"\d{3,4}" + SEP + r"\d{4})(?!\d)")
+EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@.\d]{2,}")
 VARIANTS = {"obj", "sbj", "des", "any"}
 IMPACTS = {"exclude", "caveat", "with_passage", "none"}
 
@@ -123,6 +126,7 @@ def private_forms(v, names):
         return None
     if not isinstance(v, str):
         return None
+    v = unicodedata.normalize("NFKC", v)
     if URL.search(v):
         return "a URL"
     if EMAIL.search(v):
@@ -193,9 +197,13 @@ def checked(raw, names):
 def read_journal(path, names=()):
     """(objects with line numbers, refusals); raises OSError when unreadable."""
     lines, refused = [], []
-    with open(path, encoding="utf-8") as fh:
-        for n, raw in enumerate(fh, 1):
-            raw = raw.rstrip("\n")
+    with open(path, "rb") as fh:
+        for n, data in enumerate(fh, 1):
+            try:
+                raw = data.decode("utf-8").rstrip("\n")
+            except UnicodeDecodeError:
+                refused.append((n, "not UTF-8"))
+                continue
             if not raw.strip():
                 refused.append((n, "empty line"))
                 continue
@@ -229,10 +237,10 @@ def cmd_check(path, names_path):
     names = []
     if names_path:
         try:
-            names = [w.strip() for w in Path(names_path).read_text(encoding="utf-8").splitlines()
+            names = [unicodedata.normalize("NFKC", w.strip()) for w in Path(names_path).read_text(encoding="utf-8").splitlines()
                      if w.strip() and not w.lstrip().startswith("#")]
-        except OSError as e:
-            print(f"names file unreadable: {e.strerror}", file=sys.stderr)
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"names file unreadable: {getattr(e, 'strerror', None) or 'not UTF-8'}", file=sys.stderr)
             return 2
     try:
         mode = os.stat(path).st_mode
