@@ -27,6 +27,8 @@ Run only when the teacher asks to create a paper for one student, in two phases:
 - Returns the exact `change`, `postedParameters` (parameters it would post), and a `reviewToken` valid for 15 minutes.
 - A clinic review of a source attempt without a wrong item (a 100-point attempt) is refused with `clinic_no_wrong_items` before a token exists: check `clinicEligible` first (`wrongCount > 0`).
 
+Item count: `multiply` x1 makes one similar item per wrong-item pattern, not per wrong item; confirm the count from the reprint cache after save. Merging several clinics into one paper with a 2- or 4-per-page layout and section labels: [field-lessons.md](field-lessons.md).
+
 ### Phase 2: `academy_clinic_paper_save`
 Show both `change` and `postedParameters` to the teacher. Only after the teacher approves, call `academy_clinic_paper_save` with `reviewToken`, `userApproved: true`, and the reviewed `change` unchanged. Add `printPdf: true` when the teacher also wants the papers printed.
 

@@ -15,6 +15,8 @@ User = teacher; work dir = `/root/workspace/work/edu-lessons/`. **Primary (v4 CL
 - **Papers by code and kind:** a printed code is a paperNo (`#8E9SB` = `8E9SB` = 6692617); before naming, printing or filing a paper read [references/paper-kinds.md](references/paper-kinds.md) (book-linked vs server DT/ZT set vs teacher print; "학원 서버 대단원 총괄평가" = the server DT/ZT set).
 - **2-Tier `.exe` PDF (never Linux HTML approximation):** `edu-ops pdf status [--check-gcp]`, `edu-ops pdf report|paper --target <auto|pc|gcp>` (local PC primary, GCP Seoul Windows VM fallback; `--target pc` offline -> `pc_unreachable`, offer `--target auto|gcp`; `edu-ops pdf vm-start|vm-stop` + 15m idle auto-stop cost guardrail). Only upload final `.pdf` to Google Drive (never raw JSON/PII cache or operational DB reads).
 
+**Field lessons first:** before preparing students, counting or making clinic items, merging or printing papers, read [references/field-lessons.md](references/field-lessons.md) (measured mistakes and their cheaper paths).
+
 ## 1. Find the day
 
 1. Read `/root/workspace/work/edu-lessons/STATE.md` -> active `days/YYYYMMDD/STATE.md` before any call (roster, `1부`/`2부`, statements, reminders, holds, next action). The hub's `Previous day file` is navigation only, never a student's previous lesson (sec. 2 `Previous lesson`).
