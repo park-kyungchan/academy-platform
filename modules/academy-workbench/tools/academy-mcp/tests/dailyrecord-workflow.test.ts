@@ -4,11 +4,11 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {DailyRecordService} from '../src/dailyrecord.ts';
-import {DailyRecordWorkflowStore,dailyRecordWorkflowConfiguration} from '../src/dailyrecord-workflow.ts';
+import {DailyRecordWorkflowStore,createDailyRecordWorkflow,dailyRecordWorkflowConfiguration} from '../src/dailyrecord-workflow.ts';
 import {NativeDailyRecordBackend} from '../src/native-dailyrecord-backend.ts';
 import type {DailyRecordField} from '../src/dailyrecord-context.ts';
 import {backend,clock,context,proposal,safeguard} from './dailyrecord-fixture.ts';
-import {initialFields,nativeScope,proposals,userRequest,workflowContext,workflowService} from './dailyrecord-workflow-fixture.ts';
+import {initialFields,nativeScope,nativeWorkflowService,proposals,userRequest,workflowContext,workflowService} from './dailyrecord-workflow-fixture.ts';
 
 function fixture(){
   const base=mkdtempSync(resolve(tmpdir(),'dailyrecord-workflow-'));
@@ -451,23 +451,43 @@ test('attribution records the parent executable only, never its arguments',async
   expect(a.process.parentCommand===null||!a.process.parentCommand.includes(' ')).toBe(true);
 });
 
-test('an open edu-ops G3 attempt on the same physical record field holds the legacy save with zero writes',async()=>{
+/** A fixture whose workflow consults a G3 ledger in its own temp dir (the native launch injects the host path; nothing else reads one). */
+function g3Fixture(read?:(path:string)=>string){
   const f=fixture();
-  const prior=process.env.EDU_OPS_DAILYRECORD_LEDGER_ROOT;
+  const root=resolve(f.base,'g3-ledger');mkdirSync(resolve(root,'attempts'),{recursive:true});
+  const workflow=createDailyRecordWorkflow({storeDir:resolve(f.base,'owner-store'),g3Ledger:{root,...(read?{read}:{})}});
+  return {...f,root,process:(now:()=>number=Date.now)=>nativeWorkflowService(f.base,workflow,undefined,now)};
+}
+const g3Attempt=(root:string,status:string)=>writeFileSync(resolve(root,'attempts','77001-progress-13.json'),
+  JSON.stringify({schema:'edu-ops.dailyrecord-attempt/2',studentKey:'77001',field:'progress',effectRecordKey:'13',status}));
+
+test('an open edu-ops G3 attempt on the same physical record field holds the legacy save with zero writes',async()=>{
+  const f=g3Fixture();
   try{
-    const root=resolve(f.base,'g3-ledger');mkdirSync(resolve(root,'attempts'),{recursive:true});
-    process.env.EDU_OPS_DAILYRECORD_LEDGER_ROOT=root;
     // Synthetic G3 attempt: student 77001, progress of record 13 (the fixture's current record), not settled.
-    const file=resolve(root,'attempts','77001-progress-13.json');
-    writeFileSync(file,JSON.stringify({schema:'edu-ops.dailyrecord-attempt/2',studentKey:'77001',field:'progress',effectRecordKey:'13',status:'open'}));
+    g3Attempt(f.root,'open');
     const r=await reviewed(f.process().service,'codex',{progress:'- 지정 문제 풀이 진행.'});
     expect(await f.process().service.save(r.save('claude'))).toMatchObject({status:'held',reasonCode:'uncertain_dispatch_reconcile_required',academyWrites:0,fields:[{field:'progress',source:'edu-ops-g3'}]});
     expect(f.writes()).toBe(0);
     // Settled by G3: the legacy save goes on.
-    writeFileSync(file,JSON.stringify({schema:'edu-ops.dailyrecord-attempt/2',studentKey:'77001',field:'progress',effectRecordKey:'13',status:'settled'}));
+    g3Attempt(f.root,'settled');
     expect(await f.process().service.save(r.save('claude'))).toMatchObject({status:'saved',academyWrites:1});
-  }finally{
-    if(prior===undefined)delete process.env.EDU_OPS_DAILYRECORD_LEDGER_ROOT;else process.env.EDU_OPS_DAILYRECORD_LEDGER_ROOT=prior;
-    f.cleanup();
-  }
+  }finally{f.cleanup();}
+},20000);
+
+test('a G3 ledger that cannot be read (EACCES) holds g3_ledger_unreadable, never an open attempt, and a workflow without the ledger never reads one',async()=>{
+  const reads:string[]=[];
+  const f=g3Fixture((path)=>{reads.push(path);throw Object.assign(new Error('permission denied'),{code:'EACCES'});});
+  try{
+    const r=await reviewed(f.process().service,'codex',{progress:'- 지정 문제 풀이 진행.'});
+    expect(await f.process().service.save(r.save('claude'))).toMatchObject({status:'held',reasonCode:'g3_ledger_unreadable',causeClass:'permission_block',academyWrites:0,fields:[{field:'progress',source:'edu-ops-g3'}]});
+    expect(reads.length).toBe(1);
+    expect(f.writes()).toBe(0);
+  }finally{f.cleanup();}
+  // The plain fixture's workflow has no G3 ledger: the save neither reads a ledger nor holds on one.
+  const plain=fixture();
+  try{
+    const r=await reviewed(plain.process().service,'codex',{progress:'- 지정 문제 풀이 진행.'});
+    expect(await plain.process().service.save(r.save('claude'))).toMatchObject({status:'saved',academyWrites:1});
+  }finally{plain.cleanup();}
 },20000);

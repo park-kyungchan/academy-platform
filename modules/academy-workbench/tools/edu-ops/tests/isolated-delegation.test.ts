@@ -110,6 +110,11 @@ describe('edu_ops_r2_root_delegates_lms_reads_to_uid_10000_worker', () => {
     expect(env!.DC_ACADEMY_HTTP_PASSWORD).toBeUndefined();
     expect(delegateToIsolatedWorker(['brief', '77001', '--cache-only'], {}, base).exitCode).toBe(0);
     expect(() => delegateToIsolatedWorker(['brief', '77001'], {}, base)).toThrow('lms_credentials_unavailable');
+    // A teacher resolution of dailyrecord reconcile sends no LMS request: no credential pair; a reading reconcile needs one.
+    env = null;
+    expect(delegateToIsolatedWorker(['dailyrecord', 'reconcile', '--plan', '/var/tmp/synthetic-draft.json', '--resolve', 'progress', '--teacher-confirmed', 'persisted', '--approve', 'a'.repeat(64)], {}, base).exitCode).toBe(0);
+    expect(env!.DC_ACADEMY_HTTP_PASSWORD).toBeUndefined();
+    expect(() => delegateToIsolatedWorker(['dailyrecord', 'reconcile', '--plan', '/var/tmp/synthetic-draft.json'], {}, base)).toThrow('lms_credentials_unavailable');
   });
 
   test('root never logs in to the LMS in-process (fail closed)', async () => {

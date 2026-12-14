@@ -367,7 +367,9 @@ export function delegateToIsolatedWorker(
   // Diagnostics and offline cache reads never need the LMS: they get no credential pair at all.
   const cacheOnly = argv.includes('--cache-only');
   const itemText = isItemTextCommand(argv);
-  const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || cacheOnly || itemText;
+  // A teacher resolution of dailyrecord reconcile sends no LMS request (specs/edu-ops/dailyrecord-g3.md R3): no credential goes to the worker.
+  const drResolve = argv[0] === 'dailyrecord' && argv[1] === 'reconcile' && argv.some((a) => a === '--resolve' || a.startsWith('--resolve='));
+  const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || cacheOnly || itemText || drResolve;
   const baseForwarded: Record<string, string> = { TMPDIR: WORKER_TMPDIR };
   for (const key of FORWARDED_ENV) {
     const value = env[key]?.trim();

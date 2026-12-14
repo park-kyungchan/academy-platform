@@ -10,6 +10,7 @@ import {
   buildDailyRecordDraft,
   comparePairing,
   composeFromFacts,
+  legacyOpenAttempts,
   isTeacherScore,
   prestudyCheckedOn,
   resolveSectionLabel,
@@ -654,7 +655,7 @@ describe('edu_ops_dailyrecord_g3_review_r2_repairs', () => {
     expect(JSON.parse(again.stdout).data).toMatchObject({ status: 'saved' });
   });
 
-  test('edu_ops_dailyrecord_g3_r3_apply_single_use_save_readback: reconcile reads the effect record by its own date when the pairing moved; a teacher resolution settles what no read can', async () => {
+  test('edu_ops_dailyrecord_g3_r3_apply_single_use_save_readback: when the pairing moved reconcile reads only the lesson row and leaves the field unsettled; a teacher resolution settles what no read can', async () => {
     const base = tmp();
     const s = source({ failReadbackAfterWrite: true });
     const { path, plan } = await draftFile(base, s, [], CODES_ONLY);
@@ -664,8 +665,8 @@ describe('edu_ops_dailyrecord_g3_review_r2_repairs', () => {
     const reads: string[] = [];
     s.onRead = () => reads.push('read');
     const rec = JSON.parse((await runCli(['dailyrecord', 'reconcile', '--plan', path], overrides(base, s, []))).stdout).data;
-    // The lesson row and the effect date's row were both read; neither names record 12 as the homework grade's record.
-    expect(reads.length).toBeGreaterThanOrEqual(2);
+    // One row is read (the lesson's); it no longer pairs the homework grade with record 12, and no other row could show it.
+    expect(reads.length).toBe(1);
     expect(rec.fields[0]).toMatchObject({ outcome: 'unsettled', reason: 'effect_record_changed' });
     expect(rec.nextAction).toContain('--teacher-confirmed');
     const ok = JSON.parse((await runCli(['dailyrecord', 'reconcile', '--plan', path, '--resolve', 'previousHomeworkAssessment', '--teacher-confirmed', 'persisted', '--approve', rec.fields[0].resolutionSha256], overrides(base, s, []))).stdout).data;
@@ -726,6 +727,64 @@ describe('edu_ops_dailyrecord_g3_review_r2_repairs', () => {
     expect(JSON.parse(r2.stdout).checked).toEqual(['field_unknown']);
     const missing = await runCli(['dailyrecord', 'check', '--file', join(base, MARK + '.txt')]);
     expect(missing.stdout).not.toContain('SYNTHETIC_MARK');
+  });
+});
+
+describe('edu_ops_dailyrecord_g3_review_r3_repairs', () => {
+  test('edu_ops_dailyrecord_g3_r3_apply_single_use_save_readback: the legacy store is read without creating anything, and an unreadable store refuses legacy_ledger_unreadable', () => {
+    const base = tmp();
+    const t = [{ field: 'progress', effectRecordKey: '13' }];
+    expect(legacyOpenAttempts(join(base, 'absent'), PRINCIPAL.teacherKey, SK, DATE, t)).toEqual([]);
+    expect(existsSync(join(base, 'absent'))).toBe(false);
+    const empty = join(base, 'empty-store');
+    mkdirSync(empty);
+    expect(legacyOpenAttempts(empty, PRINCIPAL.teacherKey, SK, DATE, t)).toEqual([]);
+    expect(readdirSync(empty)).toEqual([]);
+    // A legacy store with an unresolved dispatch: found, and still nothing is created in it.
+    const legacy = join(base, 'legacy');
+    const store = new DailyRecordWorkflowStore(legacy);
+    const scope = { sourceNamespace: 'academy.lms.dayrecord', teacherId: PRINCIPAL.teacherKey, studentId: SK, lessonDate: '2031-03-03' };
+    const key = executionKey('synthetic-request', scope as never, 'progress', '13', '', '- 다른 문안');
+    store.addToLedger(ledgerGroup(scope as never), key);
+    store.publishOnce('execution', key, { requestRef: 'synthetic-request', scope, field: 'progress', attribution: {}, reviewDigest: 'r', attemptId: 'a', effectRecordKey: '13', beforeSha256: 'b', afterSha256: 'c', actionDigest: 'd', recordedAt: '2031-03-03T00:00:00Z' });
+    rmSync(join(legacy, 'locks'), { recursive: true });
+    const listing = () => readdirSync(legacy).sort().join(',');
+    const was = listing();
+    expect(legacyOpenAttempts(legacy, PRINCIPAL.teacherKey, SK, DATE, t)).toEqual(['progress']);
+    expect(listing()).toBe(was);
+    // A store that cannot be read (here: its root is a file, ENOTDIR; EACCES takes the same path) fails closed with its own code.
+    const notDir = join(base, 'not-a-dir');
+    writeFileSync(notDir, 'x');
+    let code = '';
+    try {
+      legacyOpenAttempts(notDir, PRINCIPAL.teacherKey, SK, DATE, t);
+    } catch (error) {
+      code = (error as { reasonCode?: string }).reasonCode ?? '';
+    }
+    expect(code).toBe('legacy_ledger_unreadable');
+    // A malformed ledger entry is not "no dispatch" either.
+    const bad = join(base, 'bad');
+    const badStore = new DailyRecordWorkflowStore(bad);
+    badStore.addToLedger(ledgerGroup(scope as never), key);
+    const entryDir = join(bad, 'ledger', readdirSync(join(bad, 'ledger'))[0]!);
+    writeFileSync(join(entryDir, readdirSync(entryDir)[0]!), '{not json');
+    expect(() => legacyOpenAttempts(bad, PRINCIPAL.teacherKey, SK, DATE, t)).toThrow('legacy_ledger_unreadable');
+  });
+
+  test('edu_ops_dailyrecord_g3_r3_apply_single_use_save_readback: apply refuses legacy_ledger_unreadable before any LMS request', async () => {
+    const base = tmp();
+    const s = source();
+    const { path, plan } = await draftFile(base, s, ONE_SECTION);
+    const notDir = join(base, 'legacy-file');
+    writeFileSync(notDir, 'x');
+    const o = overrides(base, s, ONE_SECTION);
+    o.dailyrecord!.legacyStore = notDir;
+    const logins = s.logins;
+    const res = await runCli(['dailyrecord', 'apply', '--plan', path, '--approve', plan.planSha256], o);
+    expect(res.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(res.stdout)).toMatchObject({ reasonCode: 'legacy_ledger_unreadable', causeClass: 'permission_block' });
+    expect(s.logins).toBe(logins);
+    expect(s.writes).toEqual([]);
   });
 });
 

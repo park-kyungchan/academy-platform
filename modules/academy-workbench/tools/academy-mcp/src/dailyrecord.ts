@@ -9,7 +9,7 @@ import {academyDateInputSchema,requestIdentityShape,resolveAcademyDate,withReque
 import {toolResultBytes} from './tool-result.ts';
 import {canonicalJson} from './dailyrecord-save-admission.ts';
 import {flexibleContextSchema,intakeContextIssues,intakeFlatShape,liftIntakeContext,factWarnings,requestFromInstruction,resolveProposal,resolveWriteContext,saveInstructionSchema,type ResolvedProposal} from './dailyrecord-write-input.ts';
-import {g3AttemptOpen} from './g3-attempt-ledger.ts';
+import {g3AttemptState} from './g3-attempt-ledger.ts';
 import {attributionSchema,attributionSummary,consumedWithoutEffect,declaredActorSchema,executionKey,fieldExecutionState,needsReconciliation,studentExecutions,observeAttribution,requestBoundApproval,settledEffect,textDigest,unresolvedOnField,userRequestSchema,workflowLockKey,workflowRequestKey,canonicalSame,type DailyRecordActionApproval,type DailyRecordAttribution,type DailyRecordWorkflow} from './dailyrecord-workflow.ts';
 
 const hash=z.string().regex(/^[a-f0-9]{64}$/),instant=z.iso.datetime({offset:true});
@@ -555,9 +555,17 @@ export class DailyRecordService {
         // Under the lock: another process may have dispatched meanwhile, under this or another request.
         const unresolved=prior.patch.map(p=>({field:p.field,count:unresolvedOnField(store,scope,p.field,p.effectRecordKey).length})).filter(u=>u.count);
         if(unresolved.length)return hold('uncertain_dispatch_reconcile_required',{fields:unresolved.map(u=>({field:u.field,unresolvedExecutions:u.count}))});
-        // An open attempt of edu-ops G3 on the same physical record field holds this save too (g3-attempt-ledger.ts).
-        const g3Open=prior.patch.filter(p=>g3AttemptOpen(scope.studentId,p.field,p.effectRecordKey));
-        if(g3Open.length)return hold('uncertain_dispatch_reconcile_required',{fields:g3Open.map(p=>({field:p.field,unresolvedExecutions:1,source:'edu-ops-g3'}))});
+        // An open attempt of edu-ops G3 on the same physical record field holds this save too (g3-attempt-ledger.ts), when the launch
+        // injected the ledger. A ledger that cannot be read holds with its own code; it is never taken for an open attempt.
+        const g3=this.workflow?.g3Ledger;
+        if(g3){
+          const states=prior.patch.map(p=>({field:p.field,state:g3AttemptState(g3,scope.studentId,p.field,p.effectRecordKey)}));
+          const unreadable=states.filter(s=>s.state==='unreadable');
+          if(unreadable.length)return hold('g3_ledger_unreadable',{causeClass:'permission_block',nextAction:'The edu-ops G3 attempt ledger cannot be read by this runtime; run the save as uid 10000 (the native endpoint) or restore read access to the ledger. Nothing was written.',
+            fields:unreadable.map(s=>({field:s.field,source:'edu-ops-g3'}))});
+          const g3Open=states.filter(s=>s.state==='open');
+          if(g3Open.length)return hold('uncertain_dispatch_reconcile_required',{fields:g3Open.map(s=>({field:s.field,unresolvedExecutions:1,source:'edu-ops-g3'}))});
+        }
         const states=prior.patch.map(p=>fieldExecutionState(store,key(p)));
         if(states.some(consumedWithoutEffect))return hold('transition_already_attempted_new_request_required',{fields:prior.patch.map(p=>report(p))});
         if(prior.patch.length&&states.every(settledEffect))return {...base,status:'saved' as const,reasonCode:'duplicate_execution_already_settled',academyWrites:0,

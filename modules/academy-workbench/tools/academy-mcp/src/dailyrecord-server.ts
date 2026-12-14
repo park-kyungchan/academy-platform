@@ -19,6 +19,7 @@ import {join} from 'node:path';
 import {strictToolRegistration} from './strict-input.ts';
 import {nativeDailyRecordConfiguration,nativeOwnerArtifactsRoot,runInSessionMode,sessionModeOfTool} from './native-dailyrecord-backend.ts';
 import {createDailyRecordWorkflow,dailyRecordWorkflowConfiguration} from './dailyrecord-workflow.ts';
+import {G3_LEDGER_ROOT_DEFAULT} from './g3-attempt-ledger.ts';
 
 const runtimeIdentity=await runtimeIdentityConfiguration(process.argv.slice(2));
 // --gated-write-ledger <absPath> (or ACADEMY_GATED_WRITE_LEDGER_PATH): the private attempt ledger of the gated writes; with neither, the gated saves refuse ledger_unavailable.
@@ -40,7 +41,8 @@ const nativeLaunch=config.remainingArgs.includes('--dailyrecord-native');
 const ownerRoot=nativeLaunch?{requiredRoot:nativeOwnerArtifactsRoot,nativeDefaultStore:nativeOwnerArtifactsRoot+'dailyrecord-workflow'}:{};
 const workflowArgs=dailyRecordWorkflowConfiguration(config.remainingArgs,ownerRoot);
 const native=await nativeDailyRecordConfiguration(workflowArgs.remainingArgs,config.saveAdmission,config.saveStoreDir,config.saveRequestPath,null);
-const workflow=workflowArgs.storeDir?createDailyRecordWorkflow({storeDir:workflowArgs.storeDir,...(nativeLaunch?{requiredRoot:nativeOwnerArtifactsRoot}:{})}):null;
+// Only the native launch (uid 10000) consults the edu-ops G3 attempt ledger (g3-attempt-ledger.ts); no other launch reads a host path.
+const workflow=workflowArgs.storeDir?createDailyRecordWorkflow({storeDir:workflowArgs.storeDir,...(nativeLaunch?{requiredRoot:nativeOwnerArtifactsRoot,g3Ledger:{root:G3_LEDGER_ROOT_DEFAULT}}:{})}):null;
 const server=new McpServer({name:'academy-dailyrecord-review',version:'0.1.0'});
 // DR-R5: a `*_save` tool runs in write mode (fresh login, no cached session, no retry); every other tool may reuse the owner session.
 const registerTool=server.registerTool.bind(server) as (name:string,config:unknown,handler:(...a:any[])=>unknown)=>unknown;

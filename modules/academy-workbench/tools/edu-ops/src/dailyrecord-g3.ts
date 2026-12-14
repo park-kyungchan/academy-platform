@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { AcademyHttpClient, runInRequestMode, type SourceTransport } from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
 import { journalHttpActionDigest, type JournalHttpAction } from '../../../../../apps/academy/dc-gang-a/src/lms/lessonJournalHttp.ts';
@@ -41,7 +41,7 @@ import {
   type StudentSelector,
 } from './readers.ts';
 import { DEFAULT_WORKER_STORE_DIR } from './delegate.ts';
-import { DailyRecordWorkflowStore, unresolvedOnField } from '../../academy-mcp/src/dailyrecord-workflow.ts';
+import { unresolvedOnField, type DailyRecordWorkflowStore } from '../../academy-mcp/src/dailyrecord-workflow.ts';
 import { EduOpsError, KEY_DIGITS, refuse } from './types.ts';
 
 /**
@@ -1002,14 +1002,52 @@ export function openAttempts(root: string, studentKey: string, targets: readonly
   }).map((t) => t.field);
 }
 /**
- * Open dispatches of the legacy MCP workflow store on these record fields (unresolvedOnField: any request, any lesson date). Read only:
- * a store whose ledger directory does not exist has no execution, and nothing is created for it.
+ * Open dispatches of the legacy MCP workflow store on these record fields, through its own unresolvedOnField (any request, any lesson
+ * date), over a read-only view of the store's files: nothing is created (the store's constructor would make its directories). A store
+ * root that does not exist has no execution; any other error (EACCES, a malformed record, a root that is not a directory) refuses
+ * legacy_ledger_unreadable, never passes as "no open dispatch".
  */
 export function legacyOpenAttempts(storeRoot: string | null, teacherKey: string, studentKey: string, date: string, targets: readonly { field: string; effectRecordKey: string }[]): string[] {
-  if (!storeRoot || !existsSync(join(storeRoot, 'ledger'))) return [];
-  const store = new DailyRecordWorkflowStore(storeRoot);
+  if (!storeRoot) return [];
+  const code = (e: unknown) => (e as NodeJS.ErrnoException).code;
+  try {
+    statSync(storeRoot);
+  } catch (error) {
+    if (code(error) === 'ENOENT') return [];
+    return refuse('permission_block', 'legacy_ledger_unreadable', ['legacy_store'], 'The legacy DailyRecord workflow store cannot be read; run apply through edu-ops (the uid 10000 worker). Nothing was written.');
+  }
+  const sha = (t: string) => createHash('sha256').update(t, 'utf8').digest('hex');
+  const view = {
+    ledger(group: string): string[] {
+      const dir = join(storeRoot, 'ledger', sha(group));
+      let names: string[];
+      try {
+        names = readdirSync(dir).filter((n) => n.endsWith('.json') && !n.startsWith('.'));
+      } catch (error) {
+        if (code(error) === 'ENOENT') return [];
+        throw error;
+      }
+      return names.map((n) => JSON.parse(readFileSync(join(dir, n), 'utf8')) as { group: string; key: string }).filter((e) => e.group === group).map((e) => e.key).sort();
+    },
+    get(kind: string, id: string): unknown {
+      let text: string;
+      try {
+        text = readFileSync(join(storeRoot, kind, sha(kind + '\n' + id) + '.json'), 'utf8');
+      } catch (error) {
+        if (code(error) === 'ENOENT') return null;
+        throw error;
+      }
+      const parsed = JSON.parse(text) as { kind: unknown; id: unknown; record: unknown };
+      if (parsed.kind !== kind || parsed.id !== id) throw new Error('workflow_store_record_identity_conflict');
+      return parsed.record;
+    },
+  };
   const scope = { sourceNamespace: 'academy.lms.dayrecord', teacherId: teacherKey, studentId: studentKey, lessonDate: date };
-  return targets.filter((t) => unresolvedOnField(store, scope, t.field as never, t.effectRecordKey).length > 0).map((t) => t.field);
+  try {
+    return targets.filter((t) => unresolvedOnField(view as unknown as DailyRecordWorkflowStore, scope, t.field as never, t.effectRecordKey).length > 0).map((t) => t.field);
+  } catch {
+    return refuse('permission_block', 'legacy_ledger_unreadable', ['legacy_store'], 'The legacy DailyRecord workflow store cannot be read; run apply through edu-ops (the uid 10000 worker). Nothing was written.');
+  }
 }
 
 // ---- apply ----------------------------------------------------------------------------------------------------------
@@ -1223,9 +1261,8 @@ export const resolutionSha256 = (planSha256: string, field: string, effectRecord
 
 /**
  * Read-only reconcile of a plan's attempts (never an LMS write, never an automatic settlement of an unknown effect):
- * - the row of the lesson date is read; when it names another record, or the LMS now pairs the homework grade with another record,
- *   the attempt's own effect date is read too, and a field is classified only on a row whose record (or previous record) is the
- *   attempt's effectRecordKey;
+ * - the row of the lesson date is read, and a field is classified only when that row still shows the attempt's record (its own record,
+ *   or for the homework grade the previous record the LMS pairs it with); when it names another record the field stays unsettled;
  * - the new value settles it (persisted); the old value settles it (not_persisted) only after a returned transport; after an uncertain
  *   transport the old value proves nothing, as in the legacy reconcile (academy-mcp src/dailyrecord.ts), and the field stays open;
  * - a field that stays open carries a resolutionSha256; the teacher's word settles it only through
@@ -1257,28 +1294,17 @@ export async function runDailyRecordReconcile(rt: ReaderRuntime, plan: DailyReco
   const res = await journal(rt, 'read', async (s) => {
     const who = await s.resolveStudent({ studentKey });
     if (!who.studentName) return refuse('no_data', 'student_name_unavailable', ['getStudentList'], 'The roster does not name this student.');
-    const lesson = await s.read(studentKey, who.studentName, plan.date);
-    const others = new Map<string, JournalObservation | null>();
-    for (const c of plan.changes) {
-      const { effectDate } = effectOf(plan, c);
-      if (effectIn(lesson, c.field) === c.effectRecordKey || effectDate === plan.date || others.has(effectDate)) continue;
-      try {
-        others.set(effectDate, await s.read(studentKey, who.studentName, effectDate));
-      } catch {
-        others.set(effectDate, null);
-      }
-    }
-    return { lesson, others };
+    return { lesson: await s.read(studentKey, who.studentName, plan.date) };
   });
-  const { lesson, others } = res.value;
+  const { lesson } = res.value;
   const recordDrift = lesson.target.recordKey !== plan.target.recordKey;
   const fields: ReconcileField[] = plan.changes.map((c) => {
     const a = attemptOf(c);
     if (a && a.status === 'settled' && a.planSha256 === plan.planSha256) return { field: c.field, outcome: 'settled_before', reason: a.outcome ?? 'settled' };
     const unsettled = (reason: string): ReconcileField => ({ field: c.field, outcome: 'unsettled', reason, resolutionSha256: resolutionSha256(plan.planSha256, c.field, c.effectRecordKey, lesson.observedAt, reason) });
-    // The row that shows this record field: the lesson's, or the one of the attempt's own effect date.
-    const candidates = [lesson, others.get(effectOf(plan, c).effectDate) ?? null].filter((o): o is JournalObservation => Boolean(o));
-    const where = candidates.find((o) => effectIn(o, c.field) === c.effectRecordKey && (c.field === 'previousHomeworkAssessment' || o.target.recordKey === c.effectRecordKey));
+    // Only the lesson row can show this record field: a text or code field is its own record, and the homework grade of record X is
+    // shown on the row the LMS pairs with X (the row of X's own date pairs with an older record, so reading it proves nothing).
+    const where = effectIn(lesson, c.field) === c.effectRecordKey ? lesson : null;
     if (!where) return unsettled(recordDrift ? 'record_drift' : 'effect_record_changed');
     const now = where.fields[c.field];
     if (now === c.after) return { field: c.field, outcome: 'persisted' };
