@@ -2,6 +2,8 @@
 
 Read this reference only when handling tool refusals, partial results, missing/refused textbook bindings, `sourceTitles` splitting, makeup dates, or `edu-academy-memory` errors.
 
+The tool names below are the deprecated `academy_operations` MCP's. The primary CLI answers the same members (`causeClass`, `reasonCode`, `checked`, `nextAction`, `coverage`) and maps as: `academy_textbook_results_get` = `edu-ops textbook-results`, `academy_assessment_results_get` = `edu-ops assessments` (item level with `--testing-no` or `--items`), `academy_dailyrecord_get` = `edu-ops dailyrecord get`, `academy_student_get` = `edu-ops student`, `academy_paper_get` = `edu-ops paper`, `academy_prestudy_get` = `edu-ops prestudy`.
+
 ## 1. Refusal & Partial-Result Contract
 
 Every refusal of an `academy_operations` tool and every partial answer reports the same members:

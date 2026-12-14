@@ -7,9 +7,11 @@ Read before preparing a lesson, making or printing a clinic paper, or counting i
 - When the teacher asks you to prepare students or give them work while away, give each student's previous-lesson `homework` field verbatim (with `직전 수업일` and record N; `edu-ops lesson plan` S0 or `previousLesson` of `edu-ops dailyrecord draft`) and let the teacher decide. Do not invent task cards.
 - `prestudy` `waiting` means the student uploaded and the teacher's score is not entered yet ("검사 대기"); say it that way.
 
-## Wrong items (오답 번호)
-- `edu-ops textbook-results` gives `wrongOrdinals` for book-linked sections only; `edu-ops assessments` has `wrong_ordinals: null` and `edu-ops paper --testing-no` ignores the flag (until the item-level release ships). For workbook (`강아워크북평가`), DT/ZT, 단원평가 or 학력인증평가 attempts read the deprecated `academy_paper_get` with `paperNo` and `testingNo` and no `studentKey`/`studentName` (a student selector switches it to the score view without `attemptDetail`): `attemptDetail.test_info_list[0].multiple_list` then `subjective_list`, item i is wrong when `answer_result_exp` is `X`.
+## Wrong items (오답 번호, 정답 수, 문항라벨)
+- Every attempt family (book section, workbook `강아워크북평가`, DT/ZT, 단원평가, 대단원총괄평가, 학력인증평가) has item-level results: `edu-ops assessments <student> --testing-no <testing_no> --fresh` (`correct_count`, `wrong_ordinals`, `items[].lectureKey` = 문항라벨, `result`), or `--items` for every row. On 2026-12-14 an agent read a just-entered 대단원총괄평가 with a plain `assessments` call, saw `correct_count: null` and told the teacher the server had no wrong numbers; the `--testing-no` read had them all. A plain read now marks such rows (`data.itemDetail.status: not_read` with its `nextAction`); follow it before answering.
+- When the teacher asks about a test just entered, read that attempt by `--testing-no` at once and report 정답 수, 오답 번호 and each wrong item's 문항라벨 and `patName`.
 - Never estimate wrong counts from score x item count and never report them as facts.
+- Name each attempt with its date (`taken_date`) when listing wrong items or clinic candidates. An attempt of an earlier unit is reported as earlier work with its date, and a section the teacher judged complete is not proposed again (the teacher asked "1-2 필수예제는 예전 단원 아니야? 언제쯤 것이지?" when an old section was offered as today's).
 
 ## Similar clinics: how many items
 - `clinicMode: 'multiply'` with `similarCount` 1 (wire `similar.exam_cnt`) makes ONE similar item per pattern (`pat_no`) among the wrong items, not one per wrong item. A workbook type paper (one pattern) gives 1 item however many were wrong; a book section with wrongs in 5 patterns gives 5.
@@ -32,6 +34,10 @@ Read before preparing a lesson, making or printing a clinic paper, or counting i
 - The previous homework grade lands on the record the LMS pairs with today's row; the draft compares it with the `직전 수업일` and refuses the field on a mismatch (`previous_record_pairing_mismatch`). Ask the teacher; never save it around the refusal.
 - Check any text before it goes anywhere: `edu-ops dailyrecord check --file <text file> [--field homework]` (exit 2 names the rule codes of writing-rules.md "Validators"). A literal backslash and `n` in a field is `literal_backslash_n`.
 - Save only with `edu-ops dailyrecord apply --plan <draft file> --approve <planSha256>` after the teacher approved that draft; an `unverified` answer is settled with `edu-ops dailyrecord reconcile --plan <draft file>`, never by a second apply. Then G4: `edu-ops alimtalk plan`.
+
+## Books outside the textbook structure
+- A supplementary book such as 가우스플러스 is not in the pinned textbook structure (`/opt/edu-ops/current/data/textbook-structure.json`): `edu-ops dailyrecord check` refuses its spelled-out name (`book_display_unknown`). Its TOC: `edu-ops catalog --query <book> --kind all` lists the LMS's PDF links; the answer PDF (no sample PDF exists for 가우스플러스) prints 대단원, 중단원 and 소단원 with pages. A 가우스플러스 volume follows the units of the Gauss book of the same grade and term.
+- On 2026-12-14 the teacher approved the line form `가우스플러스 중1-1 2권, <recordLabel of the same-term Gauss book>` for a DailyRecord. Use it only for such a book, and ask the teacher before another form.
 
 ## Files and Drive
 - Upload with `academy-gdrive-upload` without `--config` (a config flag is refused `test_override_refused`). Join PDFs with `pdfunite`; `pdfjam` is not installed.
