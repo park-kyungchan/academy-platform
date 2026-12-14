@@ -1106,7 +1106,14 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
   };
   // Any plan, any lesson date: an open attempt on the same record field, in G3's ledger or the legacy MCP store, refuses before any LMS request.
   const targets = plan.changes.map((c) => ({ field: c.field, effectRecordKey: c.effectRecordKey }));
-  const blocked = [...new Set([...openAttempts(root, studentKey, targets), ...legacyOpenAttempts(opts.legacyStore ?? null, rt.principal.teacherKey, studentKey, plan.date, targets)])];
+  let blocked: string[];
+  try {
+    blocked = [...new Set([...openAttempts(root, studentKey, targets), ...legacyOpenAttempts(opts.legacyStore ?? null, rt.principal.teacherKey, studentKey, plan.date, targets)])];
+  } catch (error) {
+    // A pre-check refusal (an unreadable ledger) dispatched nothing: the approval stays usable.
+    release();
+    throw error;
+  }
   if (blocked.length) {
     release();
     return refuse('invalid_input', 'dailyrecord_attempt_unsettled', blocked, 'An earlier save of these record fields is not settled; settle it first (edu-ops dailyrecord reconcile, or the legacy reconcile for a legacy dispatch). Nothing was written.');

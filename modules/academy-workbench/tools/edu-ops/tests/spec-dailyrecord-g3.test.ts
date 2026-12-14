@@ -785,6 +785,12 @@ describe('edu_ops_dailyrecord_g3_review_r3_repairs', () => {
     expect(JSON.parse(res.stdout)).toMatchObject({ reasonCode: 'legacy_ledger_unreadable', causeClass: 'permission_block' });
     expect(s.logins).toBe(logins);
     expect(s.writes).toEqual([]);
+    // The refusal dispatched nothing, so it releases the approval: once the store is readable the same approval applies.
+    expect(existsSync(join(base, 'ledger', 'approvals', plan.planSha256 + '.json'))).toBe(false);
+    o.dailyrecord!.legacyStore = null;
+    const again = await runCli(['dailyrecord', 'apply', '--plan', path, '--approve', plan.planSha256], o);
+    expect(JSON.parse(again.stdout).reasonCode).not.toBe('approval_already_used');
+    expect(s.writes.length).toBeGreaterThan(0);
   });
 });
 
