@@ -40,6 +40,7 @@ import {
   type ReaderRuntime,
   type StudentSelector,
 } from './readers.ts';
+import { DEFAULT_WORKER_STORE_DIR } from './delegate.ts';
 import { EduOpsError, KEY_DIGITS, refuse } from './types.ts';
 
 /**
@@ -57,8 +58,9 @@ import { EduOpsError, KEY_DIGITS, refuse } from './types.ts';
 export const DRAFT_SCHEMA = 'edu-ops.dailyrecord-draft/1' as const;
 export const DRAFT_TTL_MS = 15 * 60 * 1000;
 export const DAILYRECORD_APPROVAL_SCHEMA = 'edu-ops.dailyrecord-approval/1' as const;
-export const dailyRecordApprovalsDir = (storeDir: string): string => join(storeDir, 'edu-ops-dailyrecord', 'approvals');
 const DR_WINDOW_DAYS = 13;
+/** The longest gap between the LMS-paired date and the window that the draft reads date by date (7 reads of 14 dates). */
+export const PAIRING_MAX_GAP_DAYS = 98;
 const ASSESSMENT_WINDOW_DAYS = 45;
 
 const sha256Hex = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -207,7 +209,8 @@ export function comparePairing(lms: JournalObservation['previous'], computed: Pr
   const c = computed ? { date: computed.date, recordKey: computed.recordKey } : null;
   if (!lms) return { status: 'first_lesson', lms: null, computed: c };
   if (!computed) return { status: 'unconfirmed', lms, computed: null };
-  const same = computed.date === lms.lessonDate && (!computed.recordKey || computed.recordKey === lms.recordKey);
+  // Match only when the date and the record both agree: an independent read without a record key confirms nothing.
+  const same = computed.date === lms.lessonDate && computed.recordKey !== null && computed.recordKey === lms.recordKey;
   return { status: same ? 'match' : 'mismatch', lms, computed: c };
 }
 
@@ -266,13 +269,14 @@ const variantWord = (v: string): string => (v === 'basic' || v === '기본' ? '�
 const scoreText = (n: number | null): string => (n === null ? '' : Number.isInteger(n) ? n + '점' : n.toFixed(1).replace(/\.0$/, '') + '점');
 
 type UnitHit = { book: StructureBook; label: string; titleMatch: boolean };
-function uniqueHit(hits: UnitHit[]): UnitHit | null {
-  const pick = hits.some((h) => h.titleMatch) ? hits.filter((h) => h.titleMatch) : hits;
+/** One (book, label) among the hits; with requireTitle only hits whose catalog title is the attempt's unit title count. */
+function uniqueHit(hits: UnitHit[], requireTitle: boolean): UnitHit | null {
+  const pick = requireTitle ? hits.filter((h) => h.titleMatch) : hits.some((h) => h.titleMatch) ? hits.filter((h) => h.titleMatch) : hits;
   const keys = new Map(pick.map((h) => [h.book.book + '|' + h.label, h]));
   return keys.size === 1 ? [...keys.values()][0]! : null;
 }
-const titleMatches = (attemptTitle: string, name: string | undefined): boolean =>
-  Boolean(name && attemptTitle && (squash(attemptTitle).includes(squash(name)) || squash(name).includes(squash(attemptTitle))));
+/** The attempt's unit title is the catalog's title (whitespace and NFKC width aside: 1cm² is 1 cm²). */
+const titleMatches = (attemptTitle: string, name: string | undefined): boolean => Boolean(name && attemptTitle && squash(attemptTitle) === squash(name));
 
 /** A book-section attempt (brand, LMS code u-s, unit title) to one (book, record label) of the student's books, or null. */
 export function resolveSectionLabel(books: readonly StructureBook[], brand: string, code: string, title: string): UnitHit | null {
@@ -288,7 +292,8 @@ export function resolveSectionLabel(books: readonly StructureBook[], brand: stri
       hits.push({ book: b, label, titleMatch: titleMatches(title, name) });
     }
   }
-  return uniqueHit(hits);
+  // The book and the LMS code alone never name a unit: the unit title must be the catalog's (R1).
+  return uniqueHit(hits, true);
 }
 
 /** A DT/ZT section code (sem-unit-section) to one Gauss (book, record label): codes.dailyTest of the structure (M5, M7). */
@@ -306,15 +311,15 @@ export function resolveDailyTestLabel(books: readonly StructureBook[], sem: numb
       hits.push({ book: b, label, titleMatch: titleMatches(title, u.minor?.title ?? u.names?.[u.names.length - 1]) });
     }
   }
-  return uniqueHit(hits);
+  // An attempt carries its unit title, which must be the catalog's; a printed paper of lesson apply is named by its code alone.
+  return uniqueHit(hits, title !== '');
 }
 
 /** A chapter assessment of the book ([대단원총괄평가] [brand] N단원 title) to one book. */
 export function resolveChapterBook(books: readonly StructureBook[], brand: string, chapter: string, title: string): StructureBook | null {
   const hits = books.filter((b) => brandOf(b.book) === brand && display(b) && b.chapters.some((c) => c.no === chapter));
   const titled = hits.filter((b) => b.chapters.some((c) => c.no === chapter && c.title && squash(title).includes(squash(c.title))));
-  const pick = titled.length ? titled : hits;
-  return pick.length === 1 ? pick[0]! : null;
+  return titled.length === 1 ? titled[0]! : null;
 }
 
 const restOfTitle = (title: string): string => title.replace(/^\[[^\]]+\]\s*(\[[^\]]+\]\s*)?(\d+-\d+(-\d+)?|\d+단원)?\s*/, '').trim();
@@ -500,7 +505,7 @@ export interface DailyRecordDraft {
   pairing: Pairing;
   facts: Record<string, unknown>;
   composed: { progress: ComposedLine[]; given: ComposedLine[]; givenPlacement: 'homework' | 'progress' | 'omit' };
-  notes: { text: Record<TextField, string[]>; replace: Record<TextField, boolean>; codes: TeacherNotes['codes']; given: TeacherNotes['given'] } | null;
+  notes: { text: Record<TextField, string[]>; replace: Record<TextField, boolean>; only?: Record<TextField, boolean>; codes: TeacherNotes['codes']; given: TeacherNotes['given'] } | null;
   suggestions: CodeSuggestion[];
   needsTeacher: NeedsTeacher[];
   refusals: { field: DailyRecordField; reasonCode: string; detail: string }[];
@@ -515,7 +520,7 @@ export interface DailyRecordDraft {
   unavailable?: string[];
 }
 
-export function draftSha256(d: Pick<DailyRecordDraft, 'student' | 'date' | 'createdAt' | 'target' | 'changes'>): string {
+export function draftSha256(d: Pick<DailyRecordDraft, 'student' | 'date' | 'createdAt' | 'expiresAt' | 'target' | 'changes'>): string {
   return sha256Hex(
     stableJson({
       gate: 'G3',
@@ -523,6 +528,8 @@ export function draftSha256(d: Pick<DailyRecordDraft, 'student' | 'date' | 'crea
       studentKey: d.student.studentKey,
       date: d.date,
       createdAt: d.createdAt,
+      // The expiry is part of the approval: a plan whose expiresAt was edited no longer hashes to the approved sha.
+      expiresAt: d.expiresAt,
       target: { recordKey: d.target.recordKey, previousRecordKey: d.target.previousRecordKey, wireDigest: d.target.wireDigest },
       changes: d.changes,
     }),
@@ -537,7 +544,7 @@ export function validateDraftChanges(d: Pick<DailyRecordDraft, 'changes' | 'befo
   const union: Partial<Record<DailyRecordField, string>> = {};
   for (const f of TEXT_FIELDS) union[f] = fields[f] ?? d.before[f] ?? '';
   const rules = validateRecord({ fields, codeChanges: d.changes.filter((c) => isCodeField(c.field)).map((c) => ({ field: c.field as CodeField, source: c.source })) });
-  const notes = d.notes ? { ...d.notes, problems: [] } : null;
+  const notes = d.notes ? { ...d.notes, only: d.notes.only ?? { progress: false, homework: false, lessonMemo: false }, problems: [] } : null;
   const facts = notes ? validateRecord({ fields: union, notes }).violations.filter((x) => x.rule === 'teacher_text_missing' || x.rule === 'fact_dropped') : [];
   const all = [...rules.violations, ...facts];
   const errors = all.filter((x) => x.severity === 'error').length;
@@ -577,15 +584,16 @@ export function buildDailyRecordDraft(p: BuildDraftInput): DailyRecordDraft {
   const serverHomework = placement === 'homework' ? comp.given.map((l) => givenLineFor(l, 'homework')) : [];
   const nt = notes?.text ?? { progress: [], homework: [], lessonMemo: [] };
   const replace = notes?.replace ?? { progress: false, homework: false, lessonMemo: false };
-  text.progress.lines = replace.progress ? [...nt.progress] : [...serverProgress, ...nt.progress];
-  text.progress.fromServer = !replace.progress && serverProgress.length > 0;
-  if (replace.homework) text.homework.lines = [...nt.homework];
+  const only = notes?.only ?? { progress: false, homework: false, lessonMemo: false };
+  text.progress.lines = only.progress ? [...nt.progress] : [...serverProgress, ...nt.progress];
+  text.progress.fromServer = !only.progress && serverProgress.length > 0;
+  if (only.homework) text.homework.lines = [...nt.homework];
   else if (nt.homework.length && /^- \d{4}-\d{2}-\d{2}까지$/.test(nt.homework[0]!)) text.homework.lines = [nt.homework[0]!, ...serverHomework, ...nt.homework.slice(1)];
   else text.homework.lines = [...serverHomework, ...nt.homework];
-  text.homework.fromServer = !replace.homework && serverHomework.length > 0;
+  text.homework.fromServer = !only.homework && serverHomework.length > 0;
   text.lessonMemo.lines = [...nt.lessonMemo];
   for (const f of TEXT_FIELDS) text[f].fromNotes = nt[f].length > 0;
-  if (serverHomework.length && !replace.homework && !text.homework.lines.some((l) => /^- \d{4}-\d{2}-\d{2}까지$/.test(l))) {
+  if (serverHomework.length && !only.homework && !text.homework.lines.some((l) => /^- \d{4}-\d{2}-\d{2}까지$/.test(l))) {
     needsTeacher.push({ code: 'homework_deadline_missing', field: 'homework', detail: 'no "- YYYY-MM-DD까지" line: a deadline comes only from the teacher ([homework] first line)' });
   }
 
@@ -595,7 +603,13 @@ export function buildDailyRecordDraft(p: BuildDraftInput): DailyRecordDraft {
     const after = text[f].lines.join('\n');
     const cur = before[f];
     if (!text[f].lines.length || cur === null || after === cur) continue;
-    if (cur.trim() !== '') needsTeacher.push({ code: 'current_text_replaced', field: f, detail: 'the field already holds text, which the draft replaces (see diff)' });
+    // Stored teacher text stays unless the teacher selects that field for replacement ([<field>:replace]; authoring policy,
+    // "Permanent line and mapping rules"): without the word the field is refused, never replaced or merged.
+    if (cur.trim() !== '' && !replace[f]) {
+      refusals.push({ field: f, reasonCode: 'existing_text_needs_replace', detail: 'the field already holds text; the teacher\'s [' + f + ':replace] in the notes is needed to replace it' });
+      continue;
+    }
+    if (cur.trim() !== '') needsTeacher.push({ code: 'current_text_replaced', field: f, detail: 'the teacher asked to replace the stored text (see diff)' });
     changes.push({ field: f, before: cur, after, effectRecordKey: recordKey, source: text[f].fromServer && text[f].fromNotes ? 'server_facts+teacher_notes' : text[f].fromServer ? 'server_facts' : 'teacher_notes' });
   }
   for (const f of TEXT_FIELDS) if (before[f] === null) refusals.push({ field: f, reasonCode: 'field_not_observed', detail: 'the fresh read did not show this field' });
@@ -646,7 +660,7 @@ export function buildDailyRecordDraft(p: BuildDraftInput): DailyRecordDraft {
     pairing,
     facts: p.factsView,
     composed: { progress: comp.progress, given: comp.given, givenPlacement: placement },
-    notes: notes ? { text: notes.text, replace: notes.replace, codes: notes.codes, given: notes.given } : null,
+    notes: notes ? { text: notes.text, replace: notes.replace, only: notes.only, codes: notes.codes, given: notes.given } : null,
     suggestions,
     needsTeacher,
     refusals,
@@ -712,11 +726,18 @@ export function readLessonStages(dir: string | null, studentKey: string, date: s
 }
 
 const PRESTUDY_DATE_FIELDS = ['checkDatetime', 'check_datetime', 'scoreDatetime', 'score_datetime', 'evalDatetime', 'eval_datetime', 'updateDatetime', 'update_datetime'];
-/** Prestudy uploads the teacher checked on the date (a completed row whose check time falls on it). */
+const PRESTUDY_SCORE_FIELDS = ['score', 'teacherScore', 'teacher_score', 'evalScore', 'eval_score', 'checkScore', 'check_score', 'point'];
+/**
+ * Prestudy uploads the teacher checked on the date: rows of the completed list (GetCtPreStudyListInfo) only, whose status is not
+ * waiting, that carry the teacher's score, and whose check time falls on the date. A waiting upload is never "확인 완료".
+ */
 export function prestudyCheckedOn(rows: readonly Record<string, unknown>[], date: string): { unit: string }[] {
   const short = date.slice(2).replace(/-/g, '.');
   const out: { unit: string }[] = [];
   for (const r of rows) {
+    const status = str(r.status ?? r.state ?? r.checkStatus ?? r.check_status);
+    if (/wait|대기|미검사|미확인/i.test(status)) continue;
+    if (!PRESTUDY_SCORE_FIELDS.some((k) => str(r[k]).trim() !== '')) continue;
     const when = PRESTUDY_DATE_FIELDS.map((k) => str(r[k])).find((x) => x);
     if (!when || !(when.startsWith(date) || when.startsWith(short))) continue;
     const unit = str(r.sunitName ?? r.sunit_name).trim();
@@ -782,7 +803,7 @@ export async function runDailyRecordDraft(rt: ReaderRuntime, input: DraftInput, 
   lmsCalls += dr.cache.lmsCalls;
   let records = arr(dr.data.records);
   const pre = await optional('prestudy', () => readers.readPrestudy(rt, { studentKey, status: 'completed' } as Parameters<typeof readPrestudy>[1]));
-  const prestudyChecked = prestudyCheckedOn([...arr(pre?.completed), ...arr(pre?.studentPrestudy)], date);
+  const prestudyChecked = prestudyCheckedOn(arr(pre?.completed), date);
 
   // Clinics saved on the date: the lesson ledger (lesson apply stages), the gated-write ledger and the reprint cache.
   const reprintRoot = opts.reprintRoot === undefined ? DEFAULT_CLINIC_REPRINT_ROOT : opts.reprintRoot;
@@ -820,12 +841,22 @@ export async function runDailyRecordDraft(rt: ReaderRuntime, input: DraftInput, 
   const observation = read.value;
   let previousLesson = findPreviousLesson(records, date);
   const lmsPrev = observation.previous;
-  if (lmsPrev && lmsPrev.lessonDate < pastDates[0]! && (!previousLesson || previousLesson.date !== lmsPrev.lessonDate)) {
-    // The LMS pairs an older record than the window: read that date too, so the 직전 수업일 is decided over both.
-    const older = await readers.readDailyRecord(rt, { studentKey, dates: [lmsPrev.lessonDate], forWrite: true });
-    lmsCalls += older.cache.lmsCalls;
-    records = [...records, ...arr(older.data.records)];
-    previousLesson = findPreviousLesson(records, date);
+  if (lmsPrev && lmsPrev.lessonDate < pastDates[0]! && !previousLesson) {
+    // The LMS pairs a record older than the window and the window holds no lesson: read every date from the paired one up to the
+    // window (14 dates a read), so no lesson between them is missed. A gap longer than PAIRING_MAX_GAP_DAYS is not read, and the
+    // field stays unconfirmed.
+    const gap: string[] = [];
+    for (let d = lmsPrev.lessonDate; d < pastDates[0]!; d = addDays(d, 1)) gap.push(d);
+    if (gap.length <= PAIRING_MAX_GAP_DAYS) {
+      for (let i = 0; i < gap.length; i += 14) {
+        const older = await readers.readDailyRecord(rt, { studentKey, dates: gap.slice(i, i + 14), forWrite: true });
+        lmsCalls += older.cache.lmsCalls;
+        records = [...records, ...arr(older.data.records)];
+      }
+      previousLesson = findPreviousLesson(records, date);
+    } else {
+      unavailable.push('pairing_gap:' + gap.length + '_days');
+    }
   }
 
   const facts: DraftFacts = { date, books, unresolvedCourses, attempts, clinics, givenDt, prestudyChecked };
@@ -885,7 +916,19 @@ export function verifyDraftApproval(plan: DailyRecordDraft, approve: string, now
   if (!plan.changes.length) refuse('invalid_input', 'dailyrecord_no_change', ['changes'], 'The plan changes nothing; there is nothing to save.');
 }
 
-// ---- single-use approval ------------------------------------------------------------------------------------------
+// ---- single-use approval and the attempt ledger -----------------------------------------------------------------
+
+/**
+ * The G3 ledger lives in one canonical directory of the worker store, whatever --store-dir says: <worker store>/edu-ops-dailyrecord
+ * with approvals/<planSha256>.json (single use) and attempts/<studentKey>-<date>-<field>.json (one per record field). An open attempt
+ * is a save whose effect is not settled; every apply of any plan for the same student, date and field refuses while it is open
+ * (authoring policy, "Compatibility and effect boundaries": an uncertain effect is never replayed under a new directory or attempt).
+ */
+export const DAILYRECORD_LEDGER_ROOT = join(DEFAULT_WORKER_STORE_DIR, 'edu-ops-dailyrecord');
+export const DAILYRECORD_ATTEMPT_SCHEMA = 'edu-ops.dailyrecord-attempt/1' as const;
+const approvalsDirOf = (root: string) => join(root, 'approvals');
+const attemptsDirOf = (root: string) => join(root, 'attempts');
+const attemptPath = (root: string, studentKey: string, date: string, field: string) => join(attemptsDirOf(root), studentKey + '-' + date + '-' + field + '.json');
 
 interface DailyRecordApprovalRecord {
   schema: typeof DAILYRECORD_APPROVAL_SCHEMA;
@@ -897,29 +940,51 @@ interface DailyRecordApprovalRecord {
   answer?: Record<string, unknown>;
   reconcile?: Record<string, unknown>;
 }
-function writeRecord(path: string, record: DailyRecordApprovalRecord): void {
+interface DailyRecordAttempt {
+  schema: typeof DAILYRECORD_ATTEMPT_SCHEMA;
+  studentKey: string;
+  date: string;
+  field: DailyRecordField;
+  planSha256: string;
+  effectRecordKey: string;
+  status: 'open' | 'settled';
+  outcome?: string;
+  openedAt: string;
+  settledAt?: string;
+}
+function writeRecord(path: string, record: object): void {
   const tmp = path + '.' + process.pid + '-' + Math.random().toString(16).slice(2, 10) + '.tmp';
   writeNewFile(tmp, JSON.stringify(record) + '\n');
   renameSync(tmp, path);
 }
-function readRecord(path: string): DailyRecordApprovalRecord | null {
+function readJson<T>(path: string): T | null {
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as DailyRecordApprovalRecord;
+    return JSON.parse(readFileSync(path, 'utf8')) as T;
   } catch {
     return null;
   }
+}
+/** The fields with an open (unsettled) attempt for this student and date, under any plan. An unreadable attempt file counts as open. */
+export function openAttempts(root: string, studentKey: string, date: string, fields: readonly string[]): string[] {
+  return fields.filter((f) => {
+    const p = attemptPath(root, studentKey, date, f);
+    if (!existsSync(p)) return false;
+    const a = readJson<DailyRecordAttempt>(p);
+    return !a || a.status !== 'settled';
+  });
 }
 
 // ---- apply ----------------------------------------------------------------------------------------------------------
 
 export interface ApplyOptions {
   journal?: JournalOpener;
-  approvalsDir: string | null;
+  /** The canonical G3 ledger root (DAILYRECORD_LEDGER_ROOT); tests pass their own. */
+  ledgerRoot: string;
   now?: () => number;
 }
 export interface FieldOutcome {
   field: DailyRecordField;
-  status: JournalFieldResult['status'];
+  status: JournalFieldResult['status'] | 'approval_expired' | 'approval_rejected';
   transport: string;
   readback: 'match' | 'mismatch' | 'unread';
 }
@@ -930,35 +995,60 @@ const alimtalkCommand = (plan: DailyRecordDraft): string => 'edu-ops alimtalk pl
 
 export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDraft, approve: string, opts: ApplyOptions): Promise<Record<string, unknown>> {
   const journal = opts.journal ?? openLmsJournal;
-  const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  const clock = opts.now ?? Date.now;
+  const nowIso = new Date(clock()).toISOString();
   const studentKey = plan.student.studentKey;
-  let claimPath: string | null = null;
-  if (opts.approvalsDir) {
-    mkdirSync(opts.approvalsDir, { recursive: true, mode: 0o700 });
-    claimPath = join(opts.approvalsDir, plan.planSha256 + '.json');
-    const record: DailyRecordApprovalRecord = { schema: DAILYRECORD_APPROVAL_SCHEMA, planSha256: plan.planSha256, studentKey, date: plan.date, consumedAt: nowIso, status: 'started' };
-    try {
-      writeNewFile(claimPath, JSON.stringify(record) + '\n');
-    } catch (error) {
-      if (!(error instanceof EduOpsError && error.reasonCode === 'output_exists')) throw error;
-      const prior = readRecord(claimPath);
-      if (prior && (prior.status === 'saved' || prior.status === 'not_saved') && prior.answer) {
-        return { ...prior.answer, lmsWrites: 0, approval: { planSha256: plan.planSha256, consumedAt: prior.consumedAt, replay: true } };
-      }
-      return refuse('invalid_input', 'approval_already_used', [claimPath], 'This G3 approval was consumed by a run whose save is not settled; run edu-ops dailyrecord reconcile --plan <file> (read-only) and never apply it again.');
+  const root = opts.ledgerRoot;
+  try {
+    mkdirSync(approvalsDirOf(root), { recursive: true, mode: 0o700 });
+    mkdirSync(attemptsDirOf(root), { recursive: true, mode: 0o700 });
+  } catch {
+    return refuse('permission_block', 'dailyrecord_ledger_unavailable', [root], 'The canonical G3 ledger cannot be written; run apply through edu-ops (the uid 10000 worker). Nothing was written.');
+  }
+  const claimPath = join(approvalsDirOf(root), plan.planSha256 + '.json');
+  const record: DailyRecordApprovalRecord = { schema: DAILYRECORD_APPROVAL_SCHEMA, planSha256: plan.planSha256, studentKey, date: plan.date, consumedAt: nowIso, status: 'started' };
+  try {
+    writeNewFile(claimPath, JSON.stringify(record) + '\n');
+  } catch (error) {
+    if (!(error instanceof EduOpsError && error.reasonCode === 'output_exists')) throw error;
+    const prior = readJson<DailyRecordApprovalRecord>(claimPath);
+    if (prior && (prior.status === 'saved' || prior.status === 'not_saved') && prior.answer) {
+      return { ...prior.answer, lmsWrites: 0, approval: { planSha256: plan.planSha256, consumedAt: prior.consumedAt, replay: true } };
     }
+    return refuse('invalid_input', 'approval_already_used', ['approvals/' + plan.planSha256], 'This G3 approval was consumed by a run whose save is not settled; run edu-ops dailyrecord reconcile --plan <file> (read-only) and never apply it again.');
   }
   const release = () => {
-    if (claimPath) try { unlinkSync(claimPath); } catch { /* already gone */ }
+    try {
+      unlinkSync(claimPath);
+    } catch {
+      /* already gone */
+    }
   };
-  const settle = (status: DailyRecordApprovalRecord['status'], answer: Record<string, unknown>) => {
-    if (claimPath) writeRecord(claimPath, { schema: DAILYRECORD_APPROVAL_SCHEMA, planSha256: plan.planSha256, studentKey, date: plan.date, consumedAt: nowIso, status, answer });
+  // Any plan: an open attempt of the same student, date and field refuses before any LMS request.
+  const blocked = openAttempts(root, studentKey, plan.date, plan.changes.map((c) => c.field));
+  if (blocked.length) {
+    release();
+    return refuse('invalid_input', 'dailyrecord_attempt_unsettled', blocked, 'An earlier save of these fields is not settled; run edu-ops dailyrecord reconcile --plan <that plan file> (read-only) first. Nothing was written.');
+  }
+  const attempt = (c: DraftChange, status: 'open' | 'settled', outcome?: string): DailyRecordAttempt => ({
+    schema: DAILYRECORD_ATTEMPT_SCHEMA, studentKey, date: plan.date, field: c.field, planSha256: plan.planSha256, effectRecordKey: c.effectRecordKey, status,
+    ...(outcome ? { outcome } : {}), openedAt: nowIso, ...(status === 'settled' ? { settledAt: new Date(clock()).toISOString() } : {}),
+  });
+  // Durable before the first LMS request: every planned field is an open attempt until its outcome is known.
+  for (const c of plan.changes) writeRecord(attemptPath(root, studentKey, plan.date, c.field), attempt(c, 'open'));
+  const dropAttempt = (field: string) => {
+    try {
+      unlinkSync(attemptPath(root, studentKey, plan.date, field));
+    } catch {
+      /* gone */
+    }
   };
+  const settle = (status: DailyRecordApprovalRecord['status'], answer: Record<string, unknown>) =>
+    writeRecord(claimPath, { schema: DAILYRECORD_APPROVAL_SCHEMA, planSha256: plan.planSha256, studentKey, date: plan.date, consumedAt: nowIso, status, answer });
 
-  type Inner =
-    | { kind: 'drift'; fields: string[] }
-    | { kind: 'done'; results: JournalFieldResult[]; readback: JournalObservation | null };
-  let dispatchedAny = false;
+  type Inner = { kind: 'drift'; fields: string[] } | { kind: 'done'; results: JournalFieldResult[]; readback: JournalObservation | null };
+  const consumed = new Set<string>();
+  const rejected = new Map<string, 'approval_expired' | 'approval_rejected'>();
   let inner: { value: Inner; lmsCalls: number };
   try {
     inner = await journal(rt, 'write', async (s): Promise<Inner> => {
@@ -971,14 +1061,20 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
       if (fresh.wireDigest !== plan.target.wireDigest) drift.push('wireDigest');
       for (const f of DAILYRECORD_FIELDS) if (fresh.fields[f] !== plan.before[f]) drift.push(f);
       if (drift.length) return { kind: 'drift', fields: drift };
-      const consumed = new Set<string>();
       const approval: JournalApproval = {
         async consumeApproval(action) {
+          // The clock is read again right before each field's approval is consumed: past expiresAt nothing more is written.
+          if (!(clock() <= Date.parse(plan.expiresAt))) {
+            rejected.set(action.field, 'approval_expired');
+            return { status: 'rejected' };
+          }
           const c = plan.changes.find((x) => x.field === action.field);
           if (!c || consumed.has(action.field) || action.target.studentKey !== studentKey || action.target.date !== plan.date || action.target.recordKey !== plan.target.recordKey
-            || action.effectRecordKey !== c.effectRecordKey || action.before !== c.before || action.after !== c.after) return { status: 'rejected' };
+            || action.effectRecordKey !== c.effectRecordKey || action.before !== c.before || action.after !== c.after) {
+            rejected.set(action.field, 'approval_rejected');
+            return { status: 'rejected' };
+          }
           consumed.add(action.field);
-          dispatchedAny = true;
           return { status: 'verified', actionDigest: journalHttpActionDigest(action) };
         },
       };
@@ -993,15 +1089,17 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
       return { kind: 'done', results, readback };
     });
   } catch (error) {
-    if (!dispatchedAny) {
+    for (const c of plan.changes) if (!consumed.has(c.field)) dropAttempt(c.field);
+    if (!consumed.size) {
       release();
       throw error;
     }
-    const answer = { status: 'unverified', planSha256: plan.planSha256, reasonCode: 'dailyrecord_save_unverified', fields: plan.changes.map((c) => ({ field: c.field, status: 'unresolved' })), automaticRetryAllowed: false };
+    const answer = { status: 'unverified', planSha256: plan.planSha256, reasonCode: 'dailyrecord_save_unverified', fields: plan.changes.map((c) => ({ field: c.field, status: consumed.has(c.field) ? 'unresolved' : 'not_attempted' })), automaticRetryAllowed: false };
     settle('unverified', answer);
     return answer;
   }
   if (inner.value.kind === 'drift') {
+    for (const c of plan.changes) dropAttempt(c.field);
     release();
     return refuse('invalid_input', 'dailyrecord_drift', inner.value.fields, 'The record changed since the draft; draft again (fresh read) and ask the teacher again. Nothing was written.');
   }
@@ -1009,13 +1107,24 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
   const outcomes: FieldOutcome[] = results.map((r) => {
     const c = plan.changes.find((x) => x.field === r.field)!;
     const now = readback?.fields[r.field];
-    return { field: r.field, status: r.status, transport: r.transport ?? 'not_invoked', readback: readback ? (now === c.after ? 'match' : 'mismatch') : 'unread' };
+    // A field whose approval was refused was never written (the backend reports the refusal as unresolved; it is not).
+    const status = rejected.get(r.field) ?? r.status;
+    return { field: r.field, status, transport: rejected.has(r.field) ? 'not_invoked' : r.transport ?? 'not_invoked', readback: readback ? (now === c.after ? 'match' : 'mismatch') : 'unread' };
   });
+  const dispatched = (f: string) => consumed.has(f);
+  for (const o of outcomes) {
+    const c = plan.changes.find((x) => x.field === o.field)!;
+    if (!dispatched(o.field)) dropAttempt(o.field);
+    else if ((o.status === 'persisted' || o.status === 'noop') && o.readback === 'match') writeRecord(attemptPath(root, studentKey, plan.date, o.field), attempt(c, 'settled', 'persisted'));
+    else if (o.status === 'not_persisted' && o.transport === 'returned' && readback && readback.fields[o.field] === c.before) writeRecord(attemptPath(root, studentKey, plan.date, o.field), attempt(c, 'settled', 'not_persisted'));
+    // anything else stays open: the effect is unknown until reconcile reads it.
+  }
   const untouched = readback ? DAILYRECORD_FIELDS.filter((f) => !plan.changes.some((c) => c.field === f)).filter((f) => readback.fields[f] !== plan.before[f]) : [];
-  const writes = results.filter((r) => r.dispatched).length;
-  const allSaved = results.length === plan.changes.length && results.every((r) => r.status === 'persisted' || r.status === 'noop') && outcomes.every((o) => o.readback === 'match') && untouched.length === 0;
+  const writes = consumed.size;
+  const expired = [...rejected.values()].includes('approval_expired');
+  const allSaved = results.length === plan.changes.length && outcomes.every((o) => (o.status === 'persisted' || o.status === 'noop') && o.readback === 'match') && untouched.length === 0;
   const beforeDrift = results.some((r) => r.status === 'before_drift');
-  const status = allSaved ? 'saved' : writes === 0 && !results.some((r) => r.status === 'unresolved') ? 'not_saved' : 'unverified';
+  const status = allSaved ? 'saved' : writes === 0 ? 'not_saved' : 'unverified';
   const answer: Record<string, unknown> = {
     status,
     gate: 'G3',
@@ -1033,8 +1142,8 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
     ...(status === 'saved'
       ? { memory: memoryCommand(plan, readback!.observedAt), next: { gate: 'G4', command: alimtalkCommand(plan), note: 'G4 is its own approval: edu-ops alimtalk plan, then alimtalk send --approve <its planSha256>. Nothing is sent by this command.' } }
       : status === 'not_saved'
-        ? { reasonCode: beforeDrift ? 'dailyrecord_drift' : 'dailyrecord_not_saved', nextAction: 'Nothing was written; draft again and ask the teacher again.' }
-        : { reasonCode: 'dailyrecord_save_unverified', nextAction: 'Run edu-ops dailyrecord reconcile --plan <file> (read-only). Never apply this plan again.' }),
+        ? { reasonCode: expired ? 'approval_expired' : beforeDrift ? 'dailyrecord_drift' : 'dailyrecord_not_saved', nextAction: 'Nothing was written; draft again and ask the teacher again.' }
+        : { reasonCode: expired ? 'approval_expired_during_save' : 'dailyrecord_save_unverified', nextAction: 'Run edu-ops dailyrecord reconcile --plan <file> (read-only). Never apply this plan again.' }),
   };
   settle(status === 'saved' ? 'saved' : status === 'not_saved' ? 'not_saved' : 'unverified', answer);
   return answer;
@@ -1042,9 +1151,14 @@ export async function runDailyRecordApply(rt: ReaderRuntime, plan: DailyRecordDr
 
 // ---- reconcile ---------------------------------------------------------------------------------------------------------
 
-/** Read-only: classifies each planned change by a fresh read (persisted, not_persisted, conflict) and records it. Never writes. */
-export async function runDailyRecordReconcile(rt: ReaderRuntime, plan: DailyRecordDraft, opts: { journal?: JournalOpener; approvalsDir: string | null }): Promise<Record<string, unknown>> {
+/**
+ * Read-only: classifies each planned change by a fresh read and settles its attempt. A field is persisted only on the record the
+ * plan saved: when the row now names another record (recordDrift), or the LMS now pairs previousHomeworkAssessment with another
+ * record than the plan's effectRecordKey, the field stays unsettled (its attempt stays open). Never writes to the LMS.
+ */
+export async function runDailyRecordReconcile(rt: ReaderRuntime, plan: DailyRecordDraft, opts: { journal?: JournalOpener; ledgerRoot: string; now?: () => number }): Promise<Record<string, unknown>> {
   const journal = opts.journal ?? openLmsJournal;
+  const clock = opts.now ?? Date.now;
   const studentKey = plan.student.studentKey;
   const res = await journal(rt, 'read', async (s) => {
     const who = await s.resolveStudent({ studentKey });
@@ -1052,11 +1166,21 @@ export async function runDailyRecordReconcile(rt: ReaderRuntime, plan: DailyReco
     return s.read(studentKey, who.studentName, plan.date);
   });
   const obs = res.value;
+  const recordDrift = obs.target.recordKey !== plan.target.recordKey;
   const fields = plan.changes.map((c) => {
+    if (recordDrift) return { field: c.field, outcome: 'unsettled', reason: 'record_drift' };
+    const effect = c.field === 'previousHomeworkAssessment' ? obs.previous?.recordKey ?? null : obs.target.recordKey;
+    if (effect !== c.effectRecordKey) return { field: c.field, outcome: 'unsettled', reason: 'effect_record_changed' };
     const now = obs.fields[c.field];
     return { field: c.field, outcome: now === c.after ? 'persisted' : now === c.before ? 'not_persisted' : 'conflict' };
   });
-  const recordDrift = obs.target.recordKey !== plan.target.recordKey;
+  for (const f of fields) {
+    if (f.outcome === 'unsettled') continue;
+    const p = attemptPath(opts.ledgerRoot, studentKey, plan.date, f.field);
+    const a = readJson<DailyRecordAttempt>(p);
+    if (a && a.planSha256 === plan.planSha256 && a.status !== 'settled') writeRecord(p, { ...a, status: 'settled', outcome: f.outcome, settledAt: new Date(clock()).toISOString() });
+  }
+  const allPersisted = !recordDrift && fields.every((f) => f.outcome === 'persisted');
   const answer = {
     status: 'reconciled',
     planSha256: plan.planSha256,
@@ -1065,15 +1189,15 @@ export async function runDailyRecordReconcile(rt: ReaderRuntime, plan: DailyReco
     fields,
     lmsWrites: 0,
     lmsCalls: res.lmsCalls,
-    nextAction: fields.every((f) => f.outcome === 'persisted')
+    nextAction: allPersisted
       ? 'Every field is saved: write the memory (' + memoryCommand(plan, obs.observedAt) + ') and go on to G4: ' + alimtalkCommand(plan)
-      : 'Tell the teacher which fields are not saved or conflict; a new save needs a new draft and a new approval.',
+      : fields.some((f) => f.outcome === 'unsettled')
+        ? 'The record or the effect record changed since the save: those fields stay unsettled and block new saves of them; ask the teacher before any further step.'
+        : 'Tell the teacher which fields are not saved or conflict; a new save needs a new draft and a new approval.',
   };
-  if (opts.approvalsDir) {
-    const path = join(opts.approvalsDir, plan.planSha256 + '.json');
-    const prior = readRecord(path);
-    if (prior) writeRecord(path, { ...prior, status: 'reconciled', reconcile: answer });
-  }
+  const path = join(approvalsDirOf(opts.ledgerRoot), plan.planSha256 + '.json');
+  const prior = readJson<DailyRecordApprovalRecord>(path);
+  if (prior) writeRecord(path, { ...prior, status: 'reconciled', reconcile: answer });
   return answer;
 }
 

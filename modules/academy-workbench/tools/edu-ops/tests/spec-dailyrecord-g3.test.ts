@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AcademyCredential, AcademyPrincipal } from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
@@ -10,6 +10,8 @@ import {
   buildDailyRecordDraft,
   comparePairing,
   composeFromFacts,
+  prestudyCheckedOn,
+  resolveSectionLabel,
   draftSha256,
   findPreviousLesson,
   givenLineFor,
@@ -21,7 +23,7 @@ import {
   type JournalSourcePort,
 } from '../src/dailyrecord-g3.ts';
 import { runDailyRecordCheck } from '../src/dailyrecord-check.ts';
-import { DAILYRECORD_RULES, parseTeacherNotes, textUnits, validateRecord, validateTextField } from '../src/dailyrecord-rules.ts';
+import { DAILYRECORD_RULES, compareFacts, parseTeacherNotes, textUnits, validateRecord, validateTextField } from '../src/dailyrecord-rules.ts';
 import { resolveStructureBook } from '../src/dailyrecord-structure.ts';
 import { shouldDelegateToWorker } from '../src/delegate.ts';
 import { buildLessonPlan } from '../src/lesson.ts';
@@ -76,15 +78,16 @@ const RECORDS = [
   dr(DATE, '13', { attendance: '', progress: '', homework: '', lessonMemo: '' }),
 ];
 
-function readers(results: unknown[], log: string[] = []): DraftReaders {
+function readers(results: unknown[], log: string[] = [], records: ReturnType<typeof dr>[] = RECORDS, prestudy: unknown[] = []): DraftReaders {
   return {
     readAssessments: (async () => (log.push('assessments'), { data: { student: { studentKey: SK }, results }, cache: meta })) as unknown as DraftReaders['readAssessments'],
     readStudent: (async () => (log.push('student'), { data: { courses: COURSES }, cache: meta })) as unknown as DraftReaders['readStudent'],
     readDailyRecord: (async (_rt: ReaderRuntime, input: { dates?: string[]; forWrite?: boolean }) => {
       log.push('dailyrecord:' + (input.dates ?? []).length + ':' + (input.forWrite ? 'for-write' : 'cache'));
-      return { data: { records: RECORDS.filter((r) => (input.dates ?? []).includes(r.lessonDate)) }, cache: meta };
+      for (const d of input.dates ?? []) log.push('date:' + d);
+      return { data: { records: records.filter((r) => (input.dates ?? []).includes(r.lessonDate)) }, cache: meta };
     }) as unknown as DraftReaders['readDailyRecord'],
-    readPrestudy: (async () => ({ data: { completed: [] }, cache: meta })) as unknown as DraftReaders['readPrestudy'],
+    readPrestudy: (async () => ({ data: { completed: prestudy }, cache: meta })) as unknown as DraftReaders['readPrestudy'],
   };
 }
 
@@ -97,20 +100,25 @@ interface Source {
   logins: number;
   failReadbackAfterWrite: boolean;
   wrote: boolean;
+  recordKey: string;
+  /** Called on every journal state read (tests move the clock with it). */
+  onRead: () => void;
 }
 function source(over: Partial<Source> = {}): Source {
-  return { fields: { progress: '', homework: '', lessonMemo: '', attendance: '', dailyTestAssessment: '-1', previousHomeworkAssessment: '-1' }, previousDate: PREV, previousKey: '12', writes: [], logins: 0, failReadbackAfterWrite: false, wrote: false, ...over };
+  return { fields: { progress: '', homework: '', lessonMemo: '', attendance: '', dailyTestAssessment: '-1', previousHomeworkAssessment: '-1' }, previousDate: PREV, previousKey: '12', writes: [], logins: 0, failReadbackAfterWrite: false, wrote: false, recordKey: '13', onRead: () => {}, ...over };
 }
 const TARGET = { studentName: NAME, date: DATE, groupId: '3', teacherKey: '99001', studentKey: SK, courseKey: '5', recordKey: '13', membershipKey: '8' };
 function port(s: Source): JournalSourcePort {
+  const tgt = () => ({ ...TARGET, recordKey: s.recordKey });
   const state = () => {
+    s.onRead();
     if (s.failReadbackAfterWrite && s.wrote) throw new Error('synthetic_readback_unavailable');
     const { previousHomeworkAssessment, ...rest } = s.fields;
-    return { target: { ...TARGET }, fields: s.previousKey ? { ...s.fields } : rest, previousRecordKey: s.previousKey, previousDate: s.previousDate, wireDigest: 'a'.repeat(64) };
+    return { target: tgt(), fields: s.previousKey ? { ...s.fields } : rest, previousRecordKey: s.previousKey, previousDate: s.previousDate, wireDigest: 'a'.repeat(64) };
   };
   const row = (date: string) => {
-    if (date === DATE) return { ...TARGET, fields: { progress: s.fields.progress!, homework: s.fields.homework!, lessonMemo: s.fields.lessonMemo!, attendance: s.fields.attendance! } };
-    return { ...TARGET, date, recordKey: s.previousKey!, fields: { progress: '', homework: '', lessonMemo: '', attendance: 'Y' } };
+    if (date === DATE) return { ...tgt(), fields: { progress: s.fields.progress!, homework: s.fields.homework!, lessonMemo: s.fields.lessonMemo!, attendance: s.fields.attendance! } };
+    return { ...tgt(), date, recordKey: s.previousKey!, fields: { progress: '', homework: '', lessonMemo: '', attendance: 'Y' } };
   };
   const p = {
     authenticate: async () => {
@@ -145,8 +153,9 @@ function lessonStage(storeDir: string, clinics: unknown[], dtSources: unknown[])
 
 const NOTES = ['[homework]', '- 2031-03-12까지', '- 워크북 6-5 1~4쪽 풀이', '[lessonMemo]', '- 수요일(2031-03-12)에 대단원총괄평가를 진행할 예정입니다.', '[codes]', 'attendance = Y', 'dailyTestAssessment = suggested', 'previousHomeworkAssessment = 4', ''].join('\n');
 
-function overrides(base: string, s: Source, results: unknown[], now = NOW): CliRuntimeOverrides {
-  return { principal: PRINCIPAL, credential, now: () => now, storeDir: join(base, 'store'), dailyrecord: { readers: readers(results), journal: opener(s), ledgerPath: null, reprintRoot: null } };
+function overrides(base: string, s: Source, results: unknown[], now: number | (() => number) = NOW): CliRuntimeOverrides {
+  const clock = typeof now === 'number' ? () => now : now;
+  return { principal: PRINCIPAL, credential, now: clock, storeDir: join(base, 'store'), dailyrecord: { readers: readers(results), journal: opener(s), ledgerPath: null, reprintRoot: null, ledgerRoot: join(base, 'ledger') } };
 }
 async function draftFile(base: string, s: Source, results: unknown[], notes = NOTES): Promise<{ path: string; plan: DailyRecordDraft }> {
   const notesPath = join(base, 'notes.txt');
@@ -247,13 +256,13 @@ describe('edu_ops_dailyrecord_g3_r1_draft_composes_from_server_facts', () => {
     expect(dt).toMatchObject({ value: '9', needsTeacher: true });
   });
 
-  test('edu_ops_dailyrecord_g3_r1_draft_composes_from_server_facts: no notes means no code change and no memo; replace mode keeps only the teacher lines', () => {
+  test('edu_ops_dailyrecord_g3_r1_draft_composes_from_server_facts: no notes means no code change and no memo; [progress:only] keeps only the teacher lines', () => {
     const obs = { target: { recordKey: '13', courseKey: '5', membershipKey: '8' }, previous: { lessonDate: PREV, recordKey: '12' }, fields: { progress: '', homework: '', lessonMemo: '', attendance: '', dailyTestAssessment: '-1', previousHomeworkAssessment: '-1' }, wireDigest: 'a'.repeat(64), observedAt: '2031-03-10T09:00:00.000Z' };
     const facts = { date: DATE, books: COURSES.map((c) => resolveStructureBook(c.course_name)!), unresolvedCourses: [], attempts: [{ testingNo: '81010', title: '[필수예제] [가우스] 6-5 마름모와 사다리꼴의 넓이', takenDate: DATE, score: 80, itemCount: 4, wrongOrdinals: [] }], clinics: [], givenDt: [], prestudyChecked: [] };
     const base = { nowMs: NOW, date: DATE, studentKey: SK, observation: obs, previousLesson: findPreviousLesson(RECORDS, DATE), facts, lmsCalls: 0, unavailable: [], factsView: {} };
     const plain = buildDailyRecordDraft({ ...base, notes: null });
     expect(plain.changes.map((c) => c.field)).toEqual(['progress']);
-    const replaced = buildDailyRecordDraft({ ...base, notes: parseTeacherNotes('[progress:replace]\n- 하브루타 완료\n') });
+    const replaced = buildDailyRecordDraft({ ...base, notes: parseTeacherNotes('[progress:only]\n- 하브루타 완료\n') });
     expect(replaced.changes).toEqual([expect.objectContaining({ field: 'progress', after: '- 하브루타 완료', source: 'teacher_notes' })]);
     expect(buildDailyRecordDraft({ ...base, notes: null }).planSha256).not.toBe(buildDailyRecordDraft({ ...base, nowMs: NOW + 1, notes: null }).planSha256);
   });
@@ -377,7 +386,8 @@ describe('edu_ops_dailyrecord_g3_r3_apply_single_use_save_readback', () => {
     expect(res.exitCode).toBe(EXIT_REFUSED);
     expect(JSON.parse(res.stdout)).toMatchObject({ reasonCode: 'dailyrecord_drift', checked: ['lessonMemo'] });
     expect(s.writes).toEqual([]);
-    expect(existsSync(join(base, 'store', 'edu-ops-dailyrecord', 'approvals', plan.planSha256 + '.json'))).toBe(false);
+    expect(existsSync(join(base, 'ledger', 'approvals', plan.planSha256 + '.json'))).toBe(false);
+    expect(readdirSync(join(base, 'ledger', 'attempts'))).toEqual([]);
   });
 
   test('edu_ops_dailyrecord_g3_r3_apply_single_use_save_readback: an uncertain save stops, exits 3 without retry, blocks the approval, and reconcile classifies it read-only', async () => {
@@ -408,6 +418,172 @@ describe('edu_ops_dailyrecord_g3_r4_lesson_plan_names_g3', () => {
     const plan = buildLessonPlan({ date: DATE, nowMs: NOW, studentKey: SK, previousLesson: null, todayRecords: [], prestudyWaiting: [], sections: [], since: '2031-02-24', dt: { status: 'searched', sem: 1, unit: 6, papers: [], notFound: [], reads: 0, readPaperNos: [] } as never, lmsCalls: 0 });
     expect(plan.gates.G3).toMatchObject({ kind: 'dailyrecord' });
     expect(plan.gates.G3!.draft).toBe('edu-ops dailyrecord draft ' + SK + ' --date ' + DATE + ' --teacher-notes <notes file> --out <draft file>');
+  });
+});
+
+
+describe('edu_ops_dailyrecord_g3_review_r1_repairs', () => {
+  const draftBase = (fields: Record<string, string>, notes: string | null) => {
+    const obs = { target: { recordKey: '13', courseKey: '5', membershipKey: '8' }, previous: { lessonDate: PREV, recordKey: '12' }, fields: { progress: '', homework: '', lessonMemo: '', attendance: '', dailyTestAssessment: '-1', previousHomeworkAssessment: '-1', ...fields }, wireDigest: 'a'.repeat(64), observedAt: '2031-03-10T09:00:00.000Z' };
+    const facts = { date: DATE, books: COURSES.map((c) => resolveStructureBook(c.course_name)!), unresolvedCourses: [], attempts: [], clinics: [], givenDt: [], prestudyChecked: [] };
+    return buildDailyRecordDraft({ nowMs: NOW, date: DATE, studentKey: SK, observation: obs as never, previousLesson: findPreviousLesson(RECORDS, DATE), facts, notes: notes === null ? null : parseTeacherNotes(notes), lmsCalls: 0, unavailable: [], factsView: {} });
+  };
+
+  test('edu_ops_dailyrecord_g3_r3_apply_single_use_save_readback: an edited expiresAt breaks the sha; an approval that expires during the save writes nothing', async () => {
+    const base = tmp();
+    const s = source();
+    const { path, plan } = await draftFile(base, s, ONE_SECTION);
+    // expiresAt is hashed: moving it later no longer matches the approved sha.
+    const later = { ...plan, expiresAt: '2031-03-11T00:00:00.000Z' };
+    const lpath = join(base, 'later.json');
+    writeFileSync(lpath, JSON.stringify(later));
+    const l = await runCli(['dailyrecord', 'apply', '--plan', lpath, '--approve', plan.planSha256], overrides(base, s, ONE_SECTION));
+    expect(JSON.parse(l.stdout).reasonCode).toBe('approval_plan_mismatch');
+    // The clock passes expiresAt between the fresh re-read and the first field's approval: no write, refused approval_expired.
+    const clock = { t: NOW };
+    s.onRead = () => {
+      clock.t = NOW + 16 * 60_000;
+    };
+    const res = await runCli(['dailyrecord', 'apply', '--plan', path, '--approve', plan.planSha256], overrides(base, s, ONE_SECTION, () => clock.t));
+    expect(res.exitCode).toBe(EXIT_REFUSED);
+    const out = JSON.parse(res.stdout);
+    expect(out.reasonCode).toBe('approval_expired');
+    expect(out.data.lmsWrites).toBe(0);
+    expect(out.data.fields[0]).toMatchObject({ status: 'approval_expired', transport: 'not_invoked' });
+    expect(s.writes).toEqual([]);
+    expect(readdirSync(join(base, 'ledger', 'attempts'))).toEqual([]);
+  });
+
+  test('edu_ops_dailyrecord_g3_r3_apply_single_use_save_readback: an open attempt of a field refuses every plan of that field under any sha and any --store-dir until reconcile settles it', async () => {
+    const base = tmp();
+    const s = source({ failReadbackAfterWrite: true });
+    const first = await draftFile(base, s, ONE_SECTION);
+    const res = await runCli(['dailyrecord', 'apply', '--plan', first.path, '--approve', first.plan.planSha256, '--store-dir', join(base, 'store-a')], overrides(base, s, ONE_SECTION));
+    expect(res.exitCode).toBe(EXIT_UNAVAILABLE);
+    const written = first.plan.changes[0]!.field;
+    expect(s.writes).toEqual([written]);
+    // A new draft (new sha) of the same student, date and fields, applied with another --store-dir: refused before any LMS request.
+    s.failReadbackAfterWrite = false;
+    s.wrote = false;
+    const second = await draftFile(base, s, ONE_SECTION, NOTES + '[progress:replace]\n- 하브루타 완료\n');
+    expect(second.plan.changes.map((c) => c.field)).toContain(written);
+    expect(second.plan.planSha256).not.toBe(first.plan.planSha256);
+    const logins = s.logins;
+    const blocked = await runCli(['dailyrecord', 'apply', '--plan', second.path, '--approve', second.plan.planSha256, '--store-dir', join(base, 'store-b')], overrides(base, s, ONE_SECTION));
+    expect(blocked.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(blocked.stdout)).toMatchObject({ reasonCode: 'dailyrecord_attempt_unsettled', checked: [written] });
+    expect(s.logins).toBe(logins);
+    expect(s.writes).toEqual([written]);
+    // Reconcile (read-only) settles the open attempt; the new plan's apply then runs.
+    const rec = await runCli(['dailyrecord', 'reconcile', '--plan', first.path], overrides(base, s, ONE_SECTION));
+    expect(JSON.parse(rec.stdout).data.fields[0]).toEqual({ field: written, outcome: 'persisted' });
+    const ok = await runCli(['dailyrecord', 'apply', '--plan', second.path, '--approve', second.plan.planSha256, '--store-dir', join(base, 'store-b')], overrides(base, s, ONE_SECTION));
+    expect(ok.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(ok.stdout).data.status).toBe('saved');
+  });
+
+  test('edu_ops_dailyrecord_g3_r1_draft_composes_from_server_facts: pairing matches only on date and record; every date between an older LMS pairing and the window is read', async () => {
+    expect(comparePairing({ lessonDate: PREV, recordKey: '12' }, { date: PREV, recordKey: null, attendance: 'Y', homework: '', progress: '', lessonMemo: '' }).status).toBe('mismatch');
+    expect(comparePairing({ lessonDate: PREV, recordKey: '12' }, { date: PREV, recordKey: '19', attendance: 'Y', homework: '', progress: '', lessonMemo: '' }).status).toBe('mismatch');
+    // The LMS pairs 2031-02-10; the window (02-25..03-10) has no lesson; a lesson on 2031-02-20 lies between them.
+    const older = [dr('2031-02-10', '5', { attendance: 'Y', progress: '- 진도', homework: '- 숙제', lessonMemo: '' }), dr('2031-02-20', '6', { attendance: 'Y', progress: '- 진도', homework: '- 숙제', lessonMemo: '' }), dr(DATE, '13', { attendance: '', progress: '', homework: '', lessonMemo: '' })];
+    const run = async (records: ReturnType<typeof dr>[]) => {
+      const base = tmp();
+      const log: string[] = [];
+      const s = source({ previousDate: '2031-02-10', previousKey: '5' });
+      return { log, plan: await runDailyRecordDraft(runtime(join(base, 'store')), { studentKey: SK, date: DATE, notesText: NOTES }, { readers: readers(ONE_SECTION, log, records), journal: opener(s), ledgerPath: null, reprintRoot: null, lessonApprovalsDir: null }) };
+    };
+    const between = await run(older);
+    for (const d of ['2031-02-10', '2031-02-15', '2031-02-20', '2031-02-24']) expect(between.log).toContain('date:' + d);
+    expect(between.plan.previousLesson?.date).toBe('2031-02-20');
+    expect(between.plan.pairing.status).toBe('mismatch');
+    expect(between.plan.changes.some((c) => c.field === 'previousHomeworkAssessment')).toBe(false);
+    const only = await run(older.filter((r) => r.lessonDate !== '2031-02-20'));
+    expect(only.plan.pairing.status).toBe('match');
+    expect(only.plan.changes.find((c) => c.field === 'previousHomeworkAssessment')).toMatchObject({ effectRecordKey: '5' });
+  });
+
+  test('edu_ops_dailyrecord_g3_r3_apply_single_use_save_readback: reconcile leaves a field unsettled when the record or the effect record changed', async () => {
+    const base = tmp();
+    const s = source({ failReadbackAfterWrite: true });
+    const { path, plan } = await draftFile(base, s, ONE_SECTION);
+    await runCli(['dailyrecord', 'apply', '--plan', path, '--approve', plan.planSha256], overrides(base, s, ONE_SECTION));
+    s.failReadbackAfterWrite = false;
+    s.previousKey = '14';
+    const effect = JSON.parse((await runCli(['dailyrecord', 'reconcile', '--plan', path], overrides(base, s, ONE_SECTION))).stdout).data;
+    expect(effect.fields.find((f: { field: string }) => f.field === 'previousHomeworkAssessment')).toEqual({ field: 'previousHomeworkAssessment', outcome: 'unsettled', reason: 'effect_record_changed' });
+    s.recordKey = '20';
+    const drift = JSON.parse((await runCli(['dailyrecord', 'reconcile', '--plan', path], overrides(base, s, ONE_SECTION))).stdout).data;
+    expect(drift.recordDrift).toBe(true);
+    expect(drift.fields.every((f: { outcome: string; reason: string }) => f.outcome === 'unsettled' && f.reason === 'record_drift')).toBe(true);
+    expect(drift.nextAction).not.toContain('edu-academy-memory');
+  });
+
+  test('edu_ops_dailyrecord_g3_r1_draft_composes_from_server_facts: teacher lines stay byte for byte; stored text is replaced only on [<field>:replace]', () => {
+    const notes = parseTeacherNotes('[lessonMemo]\n- 새 안내입니다.  \n');
+    expect(notes.text.lessonMemo).toEqual(['- 새 안내입니다.  ']);
+    const kept = draftBase({ lessonMemo: '- 기존 안내입니다.' }, '[lessonMemo]\n- 새 안내입니다.\n');
+    expect(kept.changes.some((c) => c.field === 'lessonMemo')).toBe(false);
+    expect(kept.refusals).toContainEqual(expect.objectContaining({ field: 'lessonMemo', reasonCode: 'existing_text_needs_replace' }));
+    const replaced = draftBase({ lessonMemo: '- 기존 안내입니다.' }, '[lessonMemo:replace]\n- 새 안내입니다.\n');
+    expect(replaced.changes).toContainEqual(expect.objectContaining({ field: 'lessonMemo', before: '- 기존 안내입니다.', after: '- 새 안내입니다.' }));
+  });
+
+  test('edu_ops_dailyrecord_g3_r1_draft_composes_from_server_facts: a unit needs its catalog title; prestudy is checked only from a scored completed row', () => {
+    const books = COURSES.map((c) => resolveStructureBook(c.course_name)!);
+    expect(resolveSectionLabel(books, '가우스', '6-5', '마름모와 사다리꼴의 넓이')?.label).toBe(U65);
+    expect(resolveSectionLabel(books, '가우스', '6-5', '전혀 다른 단원')).toBeNull();
+    expect(resolveSectionLabel(books, '가우스', '6-5', '')).toBeNull();
+    const row = (o: Record<string, unknown>) => ({ sunitName: '6-5 마름모', updateDatetime: DATE + ' 18:00', ...o });
+    expect(prestudyCheckedOn([row({ status: 'waiting', score: '90' })], DATE)).toEqual([]);
+    expect(prestudyCheckedOn([row({})], DATE)).toEqual([]);
+    expect(prestudyCheckedOn([row({ score: '90' })], DATE)).toEqual([{ unit: '6-5 마름모' }]);
+  });
+
+  test('edu_ops_dailyrecord_g3_r2_check_validators: a unit label or book name outside the catalog is refused; dates keep their year', () => {
+    const rules = (t: string) => validateTextField('progress', t).map((x) => x.rule);
+    expect(rules('- ' + G512 + ', 대단원6.다각형의 둘레와 넓이 > 소단원9.없는 단원 필수예제 풀이 완료')).toContain('unit_label_unknown');
+    expect(rules('- ' + G512 + ', ' + U65.replace('가우스', '') + ' 필수예제 풀이 완료')).toEqual([]);
+    expect(rules('- 가우스 초등학교 9학년 1학기(시리즈 2), 대단원1.어떤 단원 풀이 완료')).toContain('book_display_unknown');
+    // a label of another book of the same brand is not this book's
+    expect(rules('- ' + G512 + ', 대단원2.약수와 배수 > 약수와 배수 (2) 실력올리기 풀이 완료')).toContain('unit_label_unknown');
+    const changed = compareFacts('- 2031-03-10까지', '- 2032-03-10까지', true).map((x) => x.rule);
+    expect(changed).toEqual(['fact_dropped', 'fact_added']);
+    expect(compareFacts('- 3월 10일에 보강합니다.', '- 화요일(2031-03-10)에 보강합니다.', true)).toEqual([]);
+  });
+
+  test('edu_ops_dailyrecord_g3_r2_check_validators: check errors name rule, field, line and offsets, never the input text', async () => {
+    const base = tmp();
+    const p = join(base, 'memo.txt');
+    const secret = '- 합성학생 어머님께 0101234 채점 결과를 안내합니다';
+    writeFileSync(p, secret + '\n');
+    const res = await runCli(['dailyrecord', 'check', '--file', p, '--field', 'lessonMemo']);
+    expect(res.exitCode).toBe(EXIT_REFUSED);
+    expect(res.stdout).not.toContain('합성학생');
+    expect(res.stdout).not.toContain('채점 결과');
+    const v = JSON.parse(res.stdout).data.violations.find((x: { rule: string }) => x.rule === 'banned_word');
+    expect(v).toMatchObject({ rule: 'banned_word', field: 'lessonMemo', line: 1, start: secret.indexOf('채점'), end: secret.indexOf('채점') + 2 });
+    expect(Object.keys(v).sort()).toEqual(['end', 'field', 'line', 'rule', 'ruleId', 'severity', 'start']);
+    const facts = validateRecord({ fields: { lessonMemo: '- 안내합니다.' }, notes: parseTeacherNotes('[lessonMemo]\n- 010-1234-5678로 연락 주시기 바랍니다.\n') }).violations;
+    expect(JSON.stringify(facts)).not.toContain('5678');
+    expect(facts).toContainEqual(expect.objectContaining({ rule: 'fact_dropped', kind: 'phone' }));
+    expect(facts).toContainEqual(expect.objectContaining({ rule: 'teacher_text_missing', noteLine: 1 }));
+  });
+
+  test('edu_ops_dailyrecord_g3_r2_check_validators: each remaining rule code has its own expectation', () => {
+    const rules = (f: 'progress' | 'homework' | 'lessonMemo', t: string) => validateTextField(f, t).map((x) => x.rule);
+    expect(rules('progress', '- 필수예제 풀이 완료\r\n- 유형다지기 풀이 완료')).toContain('carriage_return');
+    expect(rules('progress', "'''")).toContain('fence_or_table');
+    expect(rules('progress', '| 진도 | 완료 |')).toContain('fence_or_table');
+    expect(rules('progress', '  - 필수예제 풀이 완료')).toContain('indented_or_numbered_line');
+    expect(rules('progress', '1. 필수예제 풀이 완료')).toContain('indented_or_numbered_line');
+    expect(validateRecord({ fields: { lessonMemo: '- 안내합니다.' }, original: { lessonMemo: '' } }).violations.map((x) => x.rule)).toContain('empty_field_changed');
+    expect(rules('progress', '- 7. 일차방정식의 풀이 완료')).toContain('list_number_period');
+    expect(rules('progress', '- 초5-2 가우스 교재 풀이 완료')).toContain('book_name_form');
+    expect(rules('progress', '- 필수예제를 풀었음')).toContain('progress_line_end');
+    expect(rules('progress', '- "필수예제" 풀이 완료')).toContain('quoted_text');
+    expect(rules('progress', '- 필수예제 필수예제 풀이 완료')).toContain('repeated_word');
+    for (const ok of ['- 필수예제 풀이 완료', '- 하브루타 완료']) expect(rules('progress', ok)).toEqual([]);
   });
 });
 

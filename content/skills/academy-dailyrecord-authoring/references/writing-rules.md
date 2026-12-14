@@ -103,6 +103,8 @@ This file is the human-readable source of the validators of `edu-ops dailyrecord
 | `heading_line` | T5 | error | A heading or label line. |
 | `progress_mixed_forms` | T2 | error | Item lines and `~했습니다.` lines in one progress field. |
 | `unit_repeated` | M12 | error | One unit on two lines of one field. |
+| `book_display_unknown` | M5 | error | A spelled-out book name that no book of the textbook structure has. |
+| `unit_label_unknown` | M5 | error | A unit label that is not a `recordLabel` or `groupText` of the book the line names. |
 | `code_value_invalid` | SKILL.md section 1 | error | A code value outside its scale. |
 | `code_change_without_teacher_word` | SKILL.md section 1 | error | A code field change no teacher word asks for. |
 | `teacher_text_missing` | T6 | error | A line of the teacher notes that the field does not hold verbatim. |

@@ -84,7 +84,7 @@ import {
 } from './runner.ts';
 import { DEFAULT_WORKER_STORE_DIR, WORKER_FILES_DIR, delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
 import {
-  dailyRecordApprovalsDir,
+  DAILYRECORD_LEDGER_ROOT,
   loadDailyRecordDraft,
   runDailyRecordApply,
   runDailyRecordDraft,
@@ -175,6 +175,8 @@ export interface CliRuntimeOverrides {
     journal?: JournalOpener;
     ledgerPath?: string | null;
     reprintRoot?: string | null;
+    /** The G3 approval and attempt ledger root (default DAILYRECORD_LEDGER_ROOT). */
+    ledgerRoot?: string;
   };
   /** Tests only: the IPP transport, clock, sleep, poppler runner and config files of `print`. */
   print?: {
@@ -462,7 +464,8 @@ Flags:
   'dailyrecord draft': `Usage: edu-ops dailyrecord draft <student> [--date d] [--teacher-notes <file>] [--out <file>]
 
 Gate G3 draft (0 writes). Notes file sections (teacher words, kept verbatim):
-  [progress] [homework] [lessonMemo]   lines added to the composed field ([<field>:replace] replaces it)
+  [progress] [homework] [lessonMemo]   lines added after the composed lines, byte for byte
+  [<field>:replace] [<field>:only]     the teacher's word to replace stored text / the teacher's lines only
   [codes]  attendance = Y              a code the teacher asks for; "suggested" takes the draft's suggestion
   [given]  homework | progress | omit  where the day's clinic and DT/ZT papers are written (default homework)
 Refusal codes: teacher_notes_invalid, teacher_notes_unreadable, student_not_found, student_name_unavailable.`,
@@ -473,7 +476,7 @@ Exit 0 when no error; exit 2 (dailyrecord_rules_failed) with the rule codes in "
   'dailyrecord apply': `Usage: edu-ops dailyrecord apply --plan <draft file> --approve <planSha256>
 
 Refusal codes: user_approval_required, approval_plan_mismatch, approval_expired (15 minutes), dailyrecord_rules_failed,
-dailyrecord_no_change, approval_already_used, dailyrecord_drift. An uncertain save answers status unverified (exit 3):
+dailyrecord_no_change, approval_already_used, dailyrecord_attempt_unsettled, dailyrecord_drift. An uncertain save answers status unverified (exit 3):
 run dailyrecord reconcile, never apply again.`,
   'dailyrecord reconcile': `Usage: edu-ops dailyrecord reconcile --plan <draft file>
 
@@ -1557,6 +1560,8 @@ export async function runCli(
           }
           return finish('dailyrecord draft', draft as unknown as Record<string, unknown>);
         }
+        // The G3 approval and attempt ledger is canonical (the worker store), never chosen by --store-dir.
+        const drLedgerRoot = overrides.dailyrecord?.ledgerRoot ?? DAILYRECORD_LEDGER_ROOT;
         if (sub === 'apply' || sub === 'reconcile') {
           const parsed = parseFlagsStrict(rest.slice(1), { booleans: new Set(), values: new Set(sub === 'apply' ? ['plan', 'approve'] : ['plan']) });
           format = resolveOutputFormat(parsed.flags);
@@ -1565,7 +1570,7 @@ export async function runCli(
           if (!planPath) refuse('invalid_input', 'dailyrecord_plan_required', ['--plan'], 'Pass --plan <draft file of edu-ops dailyrecord draft --out>.');
           const plan = loadDailyRecordDraft(planPath);
           if (sub === 'reconcile') {
-            const data = await runDailyRecordReconcile(buildRuntime(parsed.flags), plan, { ...drOpts, approvalsDir: dailyRecordApprovalsDir(preStoreDir) });
+            const data = await runDailyRecordReconcile(buildRuntime(parsed.flags), plan, { ...drOpts, ledgerRoot: drLedgerRoot, ...(overrides.now ? { now: overrides.now } : {}) });
             return finish('dailyrecord reconcile', data);
           }
           const approve = strFlag(parsed.flags, 'approve') ?? '';
@@ -1573,7 +1578,7 @@ export async function runCli(
           verifyDraftApproval(plan, approve, (overrides.now ?? Date.now)());
           const data = await runDailyRecordApply(buildRuntime(parsed.flags), plan, approve, {
             ...drOpts,
-            approvalsDir: dailyRecordApprovalsDir(preStoreDir),
+            ledgerRoot: drLedgerRoot,
             ...(overrides.now ? { now: overrides.now } : {}),
           });
           if (data.status === 'not_saved') {

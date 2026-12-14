@@ -48,6 +48,8 @@ export const DAILYRECORD_RULES: readonly RuleDef[] = [
   { code: 'heading_line', ruleId: 'T5', severity: 'error', what: 'a heading or label line (ends with ":" or is a label such as 해당범위)' },
   { code: 'progress_mixed_forms', ruleId: 'T2', severity: 'error', what: 'one progress field mixing item lines and "~했습니다." lines' },
   { code: 'unit_repeated', ruleId: 'M12', severity: 'error', what: 'one unit written on two lines of one field' },
+  { code: 'book_display_unknown', ruleId: 'M5', severity: 'error', what: 'a spelled-out book name (bookDisplay form) that no book of the textbook structure has' },
+  { code: 'unit_label_unknown', ruleId: 'M5', severity: 'error', what: 'a unit label (대단원N. ...) that is not a recordLabel or groupText of the book the line names' },
   { code: 'code_value_invalid', ruleId: 'SKILL.md 1', severity: 'error', what: 'a code field value outside its scale' },
   { code: 'code_change_without_teacher_word', ruleId: 'SKILL.md 1', severity: 'error', what: 'a code field change that no teacher word (notes [codes]) asks for' },
   { code: 'teacher_text_missing', ruleId: 'T6', severity: 'error', what: 'a teacher line of the notes file that the field does not hold verbatim' },
@@ -64,13 +66,25 @@ export const DAILYRECORD_RULES: readonly RuleDef[] = [
 ];
 const RULE_BY_CODE = new Map(DAILYRECORD_RULES.map((r) => [r.code, r]));
 
+/**
+ * A violation names where, never what: the rule, the field, the 1-based line and the UTF-16 offsets [start, end) of the offending
+ * part of that line, or the kind of a fact token, a note line number or a unit count. No input text is copied into it
+ * (specs/edu-ops/cli-and-cache.md R12: an error payload holds no student name or parent text).
+ */
 export interface RuleViolation {
   rule: string;
   ruleId: string;
   severity: RuleSeverity;
   field: string;
   line?: number;
-  fragment?: string;
+  start?: number;
+  end?: number;
+  /** fact rules: the kind of the fact (date, code, time, phone, count, page). */
+  kind?: string;
+  /** teacher_text_missing: the 1-based line among the notes lines of that field. */
+  noteLine?: number;
+  /** length_over_400: the units the field holds. */
+  units?: number;
 }
 
 export interface ValidationReport {
@@ -80,9 +94,20 @@ export interface ValidationReport {
   violations: RuleViolation[];
 }
 
-const v = (rule: string, field: string, line?: number, fragment?: string): RuleViolation => {
+/** The raw line validateTextField is reading: a fragment is located in it as offsets, and the fragment itself is dropped. */
+let currentLine: string | null = null;
+const v = (rule: string, field: string, line?: number, fragment?: string, extra: Partial<RuleViolation> = {}): RuleViolation => {
   const def = RULE_BY_CODE.get(rule)!;
-  return { rule, ruleId: def.ruleId, severity: def.severity, field, ...(line !== undefined ? { line } : {}), ...(fragment !== undefined ? { fragment: fragment.slice(0, 80) } : {}) };
+  const at = fragment !== undefined && currentLine !== null && line !== undefined ? currentLine.indexOf(fragment) : -1;
+  return {
+    rule,
+    ruleId: def.ruleId,
+    severity: def.severity,
+    field,
+    ...(line !== undefined ? { line } : {}),
+    ...(at >= 0 ? { start: at, end: at + fragment!.length } : {}),
+    ...extra,
+  };
 };
 
 export const textUnits = (s: string): number => journalWireWidth(s);
@@ -109,23 +134,46 @@ function bookLines(text: string): string[] {
   return text === '' ? [] : text.split('\n');
 }
 
-let unitIndex: { labels: string[] } | null = null;
-function unitLabels(): string[] {
+let unitIndex: { labels: string[]; byDisplay: Map<string, string[]> | null } | null = null;
+function loadUnitIndex(): { labels: string[]; byDisplay: Map<string, string[]> | null } {
   if (!unitIndex) {
     const labels = new Set<string>();
+    let byDisplay: Map<string, string[]> | null = new Map();
     try {
       for (const rec of loadDailyRecordStructure().records) {
+        const own = new Set<string>();
         for (const u of rec.units) {
-          if (u.recordLabel?.text) labels.add(u.recordLabel.text);
-          if (u.recordLabel?.groupText) labels.add(u.recordLabel.groupText);
+          if (u.recordLabel?.text) own.add(u.recordLabel.text);
+          if (u.recordLabel?.groupText) own.add(u.recordLabel.groupText);
         }
+        for (const l of own) labels.add(l);
+        const d = rec.bookDisplay?.text;
+        if (d) byDisplay.set(d, [...new Set([...(byDisplay.get(d) ?? []), ...own])].sort((a, b) => b.length - a.length));
       }
     } catch {
-      // Without the structure data M12 keys fall back to the label pattern of unitKeyOf.
+      // Without the structure data M12 keys fall back to the label pattern of unitKeyOf, and M5 labels are not checked.
+      byDisplay = null;
     }
-    unitIndex = { labels: [...labels].sort((a, b) => b.length - a.length) };
+    unitIndex = { labels: [...labels].sort((a, b) => b.length - a.length), byDisplay };
   }
-  return unitIndex.labels;
+  return unitIndex;
+}
+function unitLabels(): string[] {
+  return loadUnitIndex().labels;
+}
+const DISPLAY_HEAD = new RegExp('^((?:' + BRANDS + ')\\s+(?:초등학교|중학교|고등학교)\\s*\\d학년\\s*\\d학기\\(시리즈 \\d\\)), (.*)$');
+/** M5: a line that names a book in its spelled-out form names a book of the structure, and a unit label of that very book. */
+function unitLabelViolation(raw: string, field: string, n: number): RuleViolation | null {
+  const idx = loadUnitIndex().byDisplay;
+  if (!idx) return null;
+  const m = DISPLAY_HEAD.exec(raw.replace(/^- /, ''));
+  if (!m) return null;
+  const labels = idx.get(m[1]!);
+  if (!labels) return v('book_display_unknown', field, n, m[1]!);
+  const rest = m[2]!;
+  if (!/^대단원\d/.test(rest)) return null;
+  if (labels.some((l) => rest === l || rest.startsWith(l + ' ') || rest.startsWith(l + ','))) return null;
+  return v('unit_label_unknown', field, n, rest.split(' ')[0]!);
 }
 
 /** The unit a line names: "<book>, <longest known record label>" (M12), or null for a line without one. */
@@ -144,7 +192,7 @@ export function unitKeyOf(line: string): string | null {
 /** The format, tone and mapping rules of one text field. */
 export function validateTextField(field: TextField, text: string): RuleViolation[] {
   const out: RuleViolation[] = [];
-  if (textUnits(text) > DAILYRECORD_TEXT_LIMIT) out.push(v('length_over_400', field, undefined, String(textUnits(text))));
+  if (textUnits(text) > DAILYRECORD_TEXT_LIMIT) out.push(v('length_over_400', field, undefined, undefined, { units: textUnits(text) }));
   if (text.includes('\\n')) out.push(v('literal_backslash_n', field));
   if (text.includes('\r')) out.push(v('carriage_return', field));
   const lines = bookLines(text.replace(/\r/g, ''));
@@ -156,6 +204,7 @@ export function validateTextField(field: TextField, text: string): RuleViolation
   let seenDeadline = false;
   lines.forEach((raw, i) => {
     const n = i + 1;
+    currentLine = raw;
     if (raw.trim() === '') {
       out.push(v('blank_line', field, n));
       return;
@@ -198,6 +247,8 @@ export function validateTextField(field: TextField, text: string): RuleViolation
         break;
       }
     }
+    const ul = unitLabelViolation(raw, field, n);
+    if (ul) out.push(ul);
     const key = unitKeyOf(raw);
     if (key) {
       if (units.has(key)) out.push(v('unit_repeated', field, n, key));
@@ -225,6 +276,7 @@ export function validateTextField(field: TextField, text: string): RuleViolation
     }
     if (field === 'lessonMemo' && !/니다\.$/.test(line)) out.push(v('memo_sentence_end', field, n, line.slice(-20)));
   });
+  currentLine = null;
   if (field === 'homework' && seenDeadline && lastDeadlineIdx === lines.length - 1) out.push(v('deadline_order', field, lastDeadlineIdx + 1, 'deadline without entry'));
   if (field === 'progress' && itemForm > 0 && sentenceForm > 0) out.push(v('progress_mixed_forms', field));
   return out;
@@ -246,7 +298,7 @@ export function validateCodeField(field: CodeField, value: string): RuleViolatio
 export function factTokens(text: string): string[] {
   const out: string[] = [];
   const scrub = text.replace(/(대단원|중단원|소단원)\d+\./g, ' ');
-  for (const m of scrub.matchAll(/(\d{4})-(\d{2})-(\d{2})/g)) out.push('date:' + Number(m[2]) + '-' + Number(m[3]));
+  for (const m of scrub.matchAll(/(\d{4})-(\d{2})-(\d{2})/g)) out.push('date:' + m[1] + '-' + Number(m[2]) + '-' + Number(m[3]));
   for (const m of scrub.matchAll(/(\d{1,2})월\s*(\d{1,2})일/g)) out.push('date:' + Number(m[1]) + '-' + Number(m[2]));
   for (const m of scrub.matchAll(/#[0-9A-Za-z]{3,}/g)) out.push('code:' + m[0]);
   for (const m of scrub.matchAll(/(?<![\d:])\d{1,2}:\d{2}(?![\d:])/g)) out.push('time:' + m[0]);
@@ -268,8 +320,28 @@ export function compareFacts(sourceText: string, newText: string, noAdditions: b
   const out: RuleViolation[] = [];
   const src = multiset(factTokens(sourceText));
   const dst = multiset(factTokens(newText));
-  for (const [t, n] of src) if ((dst.get(t) ?? 0) < n) out.push(v('fact_dropped', field, undefined, t));
-  if (noAdditions) for (const [t, n] of dst) if ((src.get(t) ?? 0) < n) out.push(v('fact_added', field, undefined, t));
+  // A date with its year (date:YYYY-M-D) must stay exactly; a date the source wrote without a year (date:M-D, the old 12월 3일 form)
+  // is kept by the same month and day in any year, and a dated token that stands for it is not an addition.
+  const yearless = (t: string) => /^date:\d{1,2}-\d{1,2}$/.test(t);
+  const monthDay = (t: string) => (yearless(t) ? t : t.replace(/^date:\d{4}-/, 'date:'));
+  const kind = (t: string) => ({ kind: t.split(':')[0]! });
+  const take = (bag: Map<string, number>, t: string): boolean => {
+    const n = bag.get(t) ?? 0;
+    if (n <= 0) return false;
+    bag.set(t, n - 1);
+    return true;
+  };
+  const left = new Map(dst);
+  const unmatchedSrc: string[] = [];
+  for (const [t, n] of src) for (let i = 0; i < n; i++) if (!take(left, t)) unmatchedSrc.push(t);
+  for (const t of unmatchedSrc) {
+    if (yearless(t)) {
+      const hit = [...left.keys()].find((d) => d.startsWith('date:') && !yearless(d) && monthDay(d) === t && (left.get(d) ?? 0) > 0);
+      if (hit && take(left, hit)) continue;
+    }
+    out.push(v('fact_dropped', field, undefined, undefined, kind(t)));
+  }
+  if (noAdditions) for (const [t, n] of left) for (let i = 0; i < n; i++) out.push(v('fact_added', field, undefined, undefined, kind(t)));
   return out;
 }
 
@@ -278,7 +350,10 @@ export function compareFacts(sourceText: string, newText: string, noAdditions: b
 export type GivenPlacement = 'homework' | 'progress' | 'omit';
 export interface TeacherNotes {
   text: Record<TextField, string[]>;
+  /** [<field>:replace]: the teacher's explicit word that the stored text of that field may be replaced (policy: stored text stays otherwise). */
   replace: Record<TextField, boolean>;
+  /** [<field>:only]: the field holds the teacher's lines only, no composed line. */
+  only: Record<TextField, boolean>;
   codes: Partial<Record<CodeField, string>>;
   given: GivenPlacement | null;
   problems: string[];
@@ -286,7 +361,9 @@ export interface TeacherNotes {
 
 /**
  * The notes file: the teacher's words for this lesson, kept verbatim. Sections:
- *   [progress] [homework] [lessonMemo]          lines added to the composed field ([<field>:replace] replaces it)
+ *   [progress] [homework] [lessonMemo]          lines added after the composed lines, byte for byte (trailing spaces kept)
+ *   [<field>:replace]                           also the explicit word that a field already holding text may be replaced
+ *   [<field>:only]                              the teacher's lines only, no composed line ([<field>:replace:only] both)
  *   [codes]  attendance = Y                       a code field the teacher asks for; "suggested" takes the draft's suggestion
  *   [given]  homework | progress | omit           where the materials given this lesson (clinic, DT papers) are written
  * A line starting with "#" is a comment; blank lines are skipped.
@@ -295,16 +372,19 @@ export function parseTeacherNotes(raw: string): TeacherNotes {
   const notes: TeacherNotes = {
     text: { progress: [], homework: [], lessonMemo: [] },
     replace: { progress: false, homework: false, lessonMemo: false },
+    only: { progress: false, homework: false, lessonMemo: false },
     codes: {},
     given: null,
     problems: [],
   };
   let section: string | null = null;
+  // Only the line break itself is taken off (LF, or CRLF); every other character of a teacher line is kept.
   raw.replace(/\r\n/g, '\n').split('\n').forEach((line, i) => {
-    const head = /^\[(progress|homework|lessonMemo|codes|given)(:replace)?\]\s*$/.exec(line.trim());
+    const head = /^\[(progress|homework|lessonMemo|codes|given)(:replace)?(:only)?\]\s*$/.exec(line.trim());
     if (head) {
       section = head[1]!;
       if (head[2] && isTextField(section)) notes.replace[section] = true;
+      if (head[3] && isTextField(section)) notes.only[section] = true;
       return;
     }
     if (line.trim() === '' || line.trim().startsWith('#')) return;
@@ -313,7 +393,7 @@ export function parseTeacherNotes(raw: string): TeacherNotes {
       return;
     }
     if (isTextField(section)) {
-      notes.text[section].push(line.replace(/\s+$/, ''));
+      notes.text[section].push(line);
       return;
     }
     if (section === 'codes') {
@@ -358,12 +438,14 @@ export function validateRecord(input: RecordCheckInput): ValidationReport {
     const t = input.fields[f];
     if (typeof t === 'string') out.push(...validateCodeField(f, t));
   }
-  for (const c of input.codeChanges ?? []) if (c.source !== 'teacher_notes') out.push(v('code_change_without_teacher_word', c.field, undefined, c.source));
+  for (const c of input.codeChanges ?? []) if (c.source !== 'teacher_notes') out.push(v('code_change_without_teacher_word', c.field));
   const union = TEXT_FIELDS.map((f) => input.fields[f] ?? '').join('\n');
   if (input.notes) {
     for (const f of TEXT_FIELDS) {
       const have = bookLines(input.fields[f] ?? '');
-      for (const line of input.notes.text[f]) if (!have.includes(line)) out.push(v('teacher_text_missing', f, undefined, line));
+      input.notes.text[f].forEach((line, i) => {
+        if (!have.includes(line)) out.push(v('teacher_text_missing', f, undefined, undefined, { noteLine: i + 1 }));
+      });
     }
     const noteText = TEXT_FIELDS.flatMap((f) => input.notes!.text[f]).join('\n');
     out.push(...compareFacts(noteText, union, false));
