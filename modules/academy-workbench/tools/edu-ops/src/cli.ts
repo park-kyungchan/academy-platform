@@ -379,6 +379,8 @@ Flags:
   --unit <code>          Unit filter (e.g. 4, 4-5)
   --section-kind <kind>  Section kind filter
   --items                Also fetch missing Tier 0 paper metadata (patNo, per-item maxScore/score)
+  --out <file>           Write the whole answer to a new 0600 file (as root under /var/lib/academy-read/edu-ops/files/);
+                         stdout then carries a short receipt (out, bytes, sections)
   --teacher <teacherKey> Colleague/transfer read scope`,
   textbook: `Usage: edu-ops textbook results <student> [flags]
 
@@ -386,7 +388,7 @@ Subcommands:
   results <student>      Textbook wrong-note and O/X section results (alias for textbook-results)
 
 Flags:
-  --book <label> | --book-no <n> | --course-key <key> | --unit <code> | --section-kind <k> | --items | --teacher <k>`,
+  --book <label> | --book-no <n> | --course-key <key> | --unit <code> | --section-kind <k> | --items | --out <file> | --teacher <k>`,
   assessments: `Usage: edu-ops assessments [<student>] [flags]
 
 Assessment history (DA/FA/NA/DailyTest/NewDiag) and item-level O/X attempt results (0 writes).
@@ -402,9 +404,13 @@ Flags:
   --unit <code>          Filter by unit code
   --items                Batch-hydrate item-level O/X and item labels (lectureKey, patNo, score) for all rows
   --out <file>           Write the whole answer to a new 0600 file (as root under /var/lib/academy-read/edu-ops/files/);
-                         stdout then carries a short receipt (out, bytes, totalCount)
+                         stdout then carries a short receipt (out, bytes, totalCount, itemDetail)
   --teacher <teacherKey> Colleague/transfer read scope
-  --answers              Include per-item answer sheet`,
+  --answers              Include per-item answer sheet
+
+A plain read (no --testing-no, no --items) that leaves rows without items answers data.itemDetail
+(status not_read, testingNos, nextAction): their correct_count/wrong_ordinals are null because the items
+were not read, not because the LMS lacks them.`,
   paper: `Usage: edu-ops paper [show] [<paperNo|code>] [flags]
 
 Paper exam rows, score weights, and optional item-level attempt detail (0 writes).
@@ -964,6 +970,28 @@ function readReleaseProvenance(): { entry: string | null; release: string | null
   return { entry, release, sourceCommit };
 }
 
+/**
+ * Rows of `assessments` whose item detail this read did not fill (no `items`): their
+ * `correct_count`/`wrong_ordinals` are null because the items were not read, not because the
+ * LMS lacks them. Names the read that fills them (spec cli-and-cache.md R3c). Null when every row has items.
+ */
+export function assessmentItemDetail(results: unknown): Record<string, unknown> | null {
+  if (!Array.isArray(results)) return null;
+  const rows = results as Array<Record<string, unknown>>;
+  const missing = rows
+    .filter((r) => !Array.isArray(r.items) && r.testing_no !== undefined && r.testing_no !== null && r.testing_no !== '')
+    .map((r) => String(r.testing_no));
+  if (missing.length === 0) return null;
+  return {
+    status: 'not_read',
+    rowsWithItems: rows.length - missing.length,
+    rowsWithoutItems: missing.length,
+    testingNos: missing.slice(0, 20),
+    meaning: 'correct_count and wrong_ordinals are null on these rows because their items were not read, not because the LMS lacks them',
+    nextAction: 'edu-ops assessments <student> --testing-no <n> for one attempt, or --items for every row',
+  };
+}
+
 export async function runCli(
   argv: readonly string[],
   overrides: CliRuntimeOverrides = {},
@@ -1319,7 +1347,7 @@ export async function runCli(
         }
         const parsed = parseFlagsStrict(subRest, {
           booleans: new Set(['items']),
-          values: new Set(['book', 'book-no', 'course-key', 'unit', 'section-kind', 'teacher', 'student-key', 'student-name']),
+          values: new Set(['book', 'book-no', 'course-key', 'unit', 'section-kind', 'teacher', 'student-key', 'student-name', 'out']),
         });
         format = resolveOutputFormat(parsed.flags);
         assertMaxPositionals(parsed.positionals, 1, 'textbook-results');
@@ -1339,6 +1367,14 @@ export async function runCli(
           teacherKey: strFlag(parsed.flags, 'teacher'),
           includeItems: boolFlag(parsed.flags, 'items'),
         });
+        const tbOut = strFlag(parsed.flags, 'out');
+        if (tbOut) {
+          // Like assessments --out: the whole answer to a new 0600 file, stdout a short receipt.
+          const body = JSON.stringify({ ok: true, status: 'ok', schemaVersion: SCHEMA_VERSION, command: 'textbook-results', cache: res.cache, data: res.data }, null, 2) + '\n';
+          writeNewFile(tbOut, body);
+          const sections = Array.isArray(res.data.sections) ? res.data.sections.length : null;
+          return finish('textbook-results', { out: tbOut, bytes: Buffer.byteLength(body), sections }, res.cache);
+        }
         return finish('textbook-results', res.data, res.cache);
       }
 
@@ -1377,14 +1413,21 @@ export async function runCli(
           includeAnswers: boolFlag(parsed.flags, 'answers'),
           includeItems: boolFlag(parsed.flags, 'items'),
         });
+        // With --testing-no the attempt's items were asked for; a row still without items is answered by attemptDetail, not a hint to ask again.
+        const itemDetail = strFlag(parsed.flags, 'testing-no') ? null : assessmentItemDetail(res.data.results);
+        const data = itemDetail ? { ...res.data, itemDetail } : res.data;
         const assessOut = strFlag(parsed.flags, 'out');
         if (assessOut) {
           // Large answers (--items is often > 200 KB) go to a new 0600 file; stdout carries a short receipt.
-          const body = JSON.stringify({ ok: true, status: 'ok', schemaVersion: SCHEMA_VERSION, command: 'assessments', cache: res.cache, data: res.data }, null, 2) + '\n';
+          const body = JSON.stringify({ ok: true, status: 'ok', schemaVersion: SCHEMA_VERSION, command: 'assessments', cache: res.cache, data }, null, 2) + '\n';
           writeNewFile(assessOut, body);
-          return finish('assessments', { out: assessOut, bytes: Buffer.byteLength(body), totalCount: res.data.totalCount ?? null }, res.cache);
+          return finish(
+            'assessments',
+            { out: assessOut, bytes: Buffer.byteLength(body), totalCount: res.data.totalCount ?? null, ...(itemDetail ? { itemDetail } : {}) },
+            res.cache,
+          );
         }
-        return finish('assessments', res.data, res.cache);
+        return finish('assessments', data, res.cache);
       }
 
       // ---- paper [show] ----

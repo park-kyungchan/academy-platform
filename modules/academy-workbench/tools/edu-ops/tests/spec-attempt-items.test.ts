@@ -728,6 +728,65 @@ describe('edu_ops_r3b_r6a_item_level_attempt_results_and_audit_tables', () => {
     }
   });
 
+
+  test('edu_ops_r3c_item_detail_not_read_is_named: a plain cold assessments read names the rows without item detail and the read that fills them; --testing-no and --items leave no hint; textbook-results --out writes a receipt', async () => {
+    const storeDir = makeStore();
+    const { transport } = createSyntheticAuditLms();
+    const o: CliRuntimeOverrides = {
+      storeDir,
+      principal: PRINCIPAL,
+      credential,
+      transport,
+      now: () => Date.parse('2026-10-16T03:00:00Z'),
+    };
+    const plain = await runCli(['assessments', '77001', '--since', '2026-10-01', '--end-date', '2026-10-16', '--store-dir', storeDir], o);
+    expect(plain.exitCode).toBe(EXIT_OK);
+    const pj = JSON.parse(plain.stdout);
+    const rows = pj.data.results as Array<Record<string, unknown>>;
+    const without = rows.filter((r) => !Array.isArray(r.items));
+    expect(without.length).toBeGreaterThan(0);
+    expect(without.every((r) => r.correct_count === null)).toBe(true);
+    expect(pj.data.itemDetail).toMatchObject({ status: 'not_read', rowsWithoutItems: without.length });
+    expect(pj.data.itemDetail.testingNos).toEqual(without.map((r) => String(r.testing_no)));
+    expect(String(pj.data.itemDetail.nextAction)).toContain('--testing-no');
+
+    // The --out receipt carries the same hint, so a caller who reads only stdout sees it.
+    const outFile = join(storeDir, 'plain-out.json');
+    const rOut = await runCli(['assessments', '77001', '--since', '2026-10-01', '--end-date', '2026-10-16', '--out', outFile, '--store-dir', storeDir], o);
+    const receipt = JSON.parse(rOut.stdout).data;
+    expect(receipt.itemDetail).toMatchObject({ status: 'not_read' });
+    expect(JSON.parse(readFileSync(outFile, 'utf8')).data.itemDetail).toMatchObject({ status: 'not_read' });
+
+    // One attempt by --testing-no comes back with its items and no hint.
+    const one = await runCli(['assessments', '77001', '--testing-no', String(without[0]!.testing_no), '--since', '2026-10-01', '--end-date', '2026-10-16', '--store-dir', storeDir], o);
+    expect(one.exitCode).toBe(EXIT_OK);
+    const oj = JSON.parse(one.stdout);
+    expect(oj.data.itemDetail).toBeUndefined();
+
+    // --items fills every row: no hint.
+    const all = await runCli(['assessments', '77001', '--since', '2026-10-01', '--end-date', '2026-10-16', '--items', '--store-dir', storeDir], o);
+    expect(JSON.parse(all.stdout).data.itemDetail).toBeUndefined();
+
+    // textbook-results --out: whole answer in a new 0600 file, stdout a receipt.
+    const tbFile = join(storeDir, 'tb-out.json');
+    const tb = await runCli(['textbook-results', '77001', '--out', tbFile, '--store-dir', storeDir], o);
+    expect(tb.exitCode).toBe(EXIT_OK);
+    const tr = JSON.parse(tb.stdout).data;
+    expect(tr.out).toBe(tbFile);
+    expect(tr.bytes).toBe(Buffer.byteLength(readFileSync(tbFile, 'utf8')));
+    expect(tr.sections).toBe(JSON.parse(readFileSync(tbFile, 'utf8')).data.sections.length);
+    expect(statSync(tbFile).mode & 0o777).toBe(0o600);
+    const tbAgain = await runCli(['textbook-results', '77001', '--out', tbFile, '--store-dir', storeDir], o);
+    expect(JSON.parse(tbAgain.stdout).reasonCode).toBe('output_exists');
+
+    // --format table keeps the hint below the rows table.
+    const table = await runCli(['assessments', '77001', '--since', '2026-10-01', '--end-date', '2026-10-16', '--format', 'table', '--store-dir', makeStore()], o);
+    expect(table.exitCode).toBe(EXIT_OK);
+    expect(table.stdout).toContain('itemDetail:');
+    expect(table.stdout).toContain('not_read');
+    expect(table.stdout).toContain('--testing-no');
+  });
+
   test('edu_ops_r6a_item_label_audit_tables_additive: retroactive Tier 0 enrichment (pat_no, max_score, has_item_text), no row duplication, and legacy poison-row protection', () => {
     const storeDir = makeStore();
     const cache = new AcademyReadCache({ storeDir, now: () => Date.parse('2026-10-16T00:00:00Z') });

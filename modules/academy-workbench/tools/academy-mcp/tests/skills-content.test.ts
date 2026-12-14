@@ -59,7 +59,7 @@ describe('academy skills content',()=>{
   });
   test('lesson_day_skill_documents_the_book_report_to_drive_workflow',()=>{
     const text=skillMd.find(s=>s.dir==='academy-lesson-day')!.text;
-    for(const word of ['academy_book_report_get','academy-gdrive-upload','--config /root/.config/rclone/rclone.conf','[gdrive-academy]','01-학원/01-리포트/01-교재 학습','<configured-drive-folder-id>','/root/.config/academy-mcp/gdrive-folders.json','gdrive_folders_config_missing','교재 학습 리포트 <학생이름> <교재명> <기간> (<버전/날짜>).pdf','`Size`','completed','Google Drive connector'])expect(text).toContain(word);
+    for(const word of ['academy_book_report_get','academy-gdrive-upload','no `--config`','/root/.config/rclone/rclone.conf','test_override_refused','[gdrive-academy]','01-학원/01-리포트/01-교재 학습','<configured-drive-folder-id>','/root/.config/academy-mcp/gdrive-folders.json','gdrive_folders_config_missing','교재 학습 리포트 <학생이름> <교재명> <기간> (<버전/날짜>).pdf','`Size`','completed','Google Drive connector'])expect(text).toContain(word);
   });
   test('u7b_lesson_day_skill_reads_the_dailyrecord_with_academy_dailyrecord_get_and_drops_edu_lesson',()=>{
     const text=skillMd.find(s=>s.dir==='academy-lesson-day')!.text;
