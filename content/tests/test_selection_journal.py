@@ -1,0 +1,161 @@
+"""Tests of content/skills/academy-item-selection/scripts/selection_journal.py (design edu-decision-evidence v4, section 3).
+
+Synthetic data only: invented lecture keys, invented names and invented request keys.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TOOL = Path(__file__).resolve().parents[1] / "skills" / "academy-item-selection" / "scripts" / "selection_journal.py"
+REQ = "act-rq-" + "a" * 32
+REQ2 = "act-rq-" + "b" * 32
+
+
+def issue(key=900001, **kw):
+    line = {"kind": "issue", "at": "2026-01-05T10:00:00Z", "lecture_key": key, "variant": "any", "code": "figure_mismatch",
+            "detail": "the figure shows 5 apples, the stem says 4", "source": f"card obj {key}", "impact": "caveat"}
+    line.update(kw)
+    return line
+
+
+def choice(slot=1, key=900001, at="2026-01-05T10:10:00Z", **kw):
+    line = {"kind": "choice", "at": at, "slot": slot, "lecture_key": key, "variant": "obj", "alternatives": [900002],
+            "reason": "two-step division with remainder", "request": REQ}
+    line.update(kw)
+    return line
+
+
+def result(slot=1, at="2026-01-20T09:00:00Z", **kw):
+    line = {"kind": "result", "at": at, "slot": slot, "paper": 7000001, "ordinal": 1, "correct": 7, "total": 9,
+            "wrong_student_keys": [5001, 5002], "source": "paper 7000001", "observed_at": "2026-01-19T12:00:00Z"}
+    line.update(kw)
+    return line
+
+
+def unit(key=900001, **kw):
+    line = {"kind": "unit", "at": "2026-01-05T10:05:00Z", "lecture_key": key, "variant": "obj",
+            "statement": "divides the total into equal groups", "data": "12 sweets, 3 bags (stem)", "logic": "division as sharing",
+            "action": "writes 12 / 3 = 4", "security": "confuses grouping with sharing", "item_sources": [f"text {key}"],
+            "theory_sources": ["no_corpus_support"]}
+    line.update(kw)
+    return line
+
+
+class Journal(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def journal(self, lines, day="20260105", name="selection-monthly-2026-01-g3.jsonl", mode=0o600, raw=None):
+        path = self.root / "days" / day / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = raw if raw is not None else "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines)
+        path.write_text(body, encoding="utf-8")
+        os.chmod(path, mode)
+        return path
+
+    def run_tool(self, *args):
+        p = subprocess.run([sys.executable, "-I", str(TOOL), *map(str, args)], capture_output=True, text=True)
+        return p.returncode, p.stdout, p.stderr
+
+    def test_accepts_every_kind_and_reports_counts(self):
+        path = self.journal([issue(), unit(), choice(), result()])
+        code, out, err = self.run_tool("check", path)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("issue 1 unit 1 choice 1 result 1; superseded choices 0", out)
+        self.assertIn("slot 1: 900001 obj (line 3; results 1)", out)
+
+    # Invariant 1: names, phones and e-mails are refused with the line number.
+    def test_refuses_listed_name_phone_email_and_url(self):
+        names = self.root / "names.txt"
+        names.write_text("# synthetic\nKimtestname\n", encoding="utf-8")
+        path = self.journal([issue(), issue(detail="Kimtestname found it"), issue(detail="call 010-1234-5678"),
+                             issue(detail="mail x.y@example.org"), issue(detail="see https://lms.example/card")])
+        code, _, err = self.run_tool("check", path, "--names", names)
+        self.assertEqual(code, 1)
+        for n, form in ((2, "a listed name"), (3, "a phone number"), (4, "an e-mail address"), (5, "a URL")):
+            self.assertIn(f"refused line {n}: holds {form}", err)
+        self.assertNotIn("refused line 1", err)
+        self.assertNotIn("Kimtestname", err)
+
+    def test_refuses_malformed_lines(self):
+        cases = [
+            ("[1, 2]", "not one JSON object"),
+            ("{not json", "not one JSON object"),
+            (json.dumps(issue(kind="memo")), "kind is not one of"),
+            (json.dumps(issue(at="2026-01-05 10:00")), "at is missing"),
+            (json.dumps({k: v for k, v in issue().items() if k != "impact"}), "issue: missing field impact"),
+            (json.dumps(issue(detail="x" * 401)), "issue: field detail is out of its form or bound"),
+            (json.dumps(issue(source="card 900001")), "issue: field source is out of its form or bound"),
+            (json.dumps(issue(extra=1)), "issue: unknown field extra"),
+            (json.dumps(choice(request="act-rq-123")), "choice: field request"),
+            (json.dumps(choice(reason_unavailable=True)), "choice: exactly one of reason and reason_unavailable"),
+            (json.dumps(result(correct=10)), "result: correct is more than total"),
+            (json.dumps(unit(theory_sources=[])), "unit: field theory_sources"),
+            ("", "empty line"),
+        ]
+        path = self.journal([], raw="".join(line + "\n" for line, _ in cases))
+        code, _, err = self.run_tool("check", path)
+        self.assertEqual(code, 1)
+        for n, (_, why) in enumerate(cases, 1):
+            self.assertIn(f"refused line {n}: {why}", err)
+
+    def test_refuses_a_journal_others_can_read(self):
+        path = self.journal([issue()], mode=0o644)
+        code, _, err = self.run_tool("check", path)
+        self.assertEqual(code, 1)
+        self.assertIn("file mode is 644, not 600", err)
+
+    # Invariant 2: nothing is lost by a correction.
+    def test_choose_choose_again_withdraw(self):
+        path = self.journal([choice(slot=1, key=900001), choice(slot=1, key=900002, request=REQ2),
+                             choice(slot=2, key=900003), {"kind": "choice", "at": "2026-01-05T11:00:00Z", "slot": 2,
+                                                          "request": REQ2, "withdrawn": True}])
+        code, out, _ = self.run_tool("check", path)
+        self.assertEqual(code, 0)
+        self.assertIn("choice 4 result 0; superseded choices 2", out)
+        self.assertIn("slot 1: 900002 obj (line 2; results 0)", out)
+        self.assertIn("slot 2: withdrawn (line 4)", out)
+
+    # Invariant 3: a result never attaches to a withdrawn or replaced choice.
+    def test_result_before_a_new_choice_is_stale(self):
+        path = self.journal([choice(slot=1, key=900001), result(slot=1), choice(slot=1, key=900002, request=REQ2), result(slot=3)])
+        code, out, _ = self.run_tool("check", path)
+        self.assertEqual(code, 0)
+        self.assertIn("slot 1: 900002 obj (line 3; results 0)", out)
+        self.assertIn("stale result line 2", out)
+        self.assertIn("stale result line 4", out)
+        _, found, _ = self.run_tool("find", 900001, "--days", self.root / "days")
+        self.assertIn(":2 stale ", found)
+        self.assertIn(":1 superseded ", found)
+
+    # Invariant 4: find answers none for a key without lines and never mixes keys.
+    def test_find_across_journals(self):
+        self.journal([issue(key=900001), choice(slot=1, key=900001), result(slot=1)])
+        self.journal([issue(key=900002, at="2026-02-01T08:00:00Z"), choice(slot=4, key=900001, at="2026-02-01T09:00:00Z")],
+                     day="20260201", name="selection-clinic-feb.jsonl")
+        code, out, _ = self.run_tool("find", 900001, 900009, "--days", self.root / "days")
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertEqual(lines[-1], "900009: none")
+        hits = lines[:-1]
+        self.assertEqual(len(hits), 4)
+        self.assertTrue(all("900002" not in h.split(" ", 2)[-1].replace('"alternatives": [900002]', "") for h in hits))
+        self.assertIn("20260201/selection-clinic-feb.jsonl:2 current", hits[-1])
+        self.assertIn(":3 current ", "\n".join(hits))
+
+    def test_usage(self):
+        self.assertEqual(self.run_tool("find", "x", "--days", self.root)[0], 2)
+        self.assertEqual(self.run_tool("check")[0], 2)
+        self.assertEqual(self.run_tool("check", self.root / "absent.jsonl")[0], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

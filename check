@@ -226,7 +226,7 @@ check_typescript() {
 check_python() {
   command -v python3 >/dev/null || { echo "python_missing@check:$LINENO: python3 is not on PATH" >&2; return 4; }
   local failed=0 rc suite
-  for suite in crates/edu-academy-teacher/harness evals/lesson/tests modules/academy-workbench/tools/academy-mcp/tests; do
+  for suite in crates/edu-academy-teacher/harness evals/lesson/tests modules/academy-workbench/tools/academy-mcp/tests content/tests; do
     rc=0
     python3 -B -m unittest discover -s "$suite" </dev/null || rc=$?
     if [ "$rc" -eq 0 ]; then
