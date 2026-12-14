@@ -187,7 +187,7 @@ describe('edu_ops_lesson_r1_plan_reads_sections_clinics_and_dt', () => {
     expect(plan.s1.waitingCount).toBe(1);
     expect(plan.gates.G1.clinics.map((c) => c.testingNo)).toEqual(['81005', '81004', '81003', '81002']);
     expect(plan.gates.G1.clinics[0]!.change).toEqual({ kind: 'clinic', studentKey: SK, testingNo: '81005', clinicMode: 'multiply', createSimilar: true, similarCount: 1 });
-    expect(plan.gates.G1.planSha256).toBe(g1Sha256(SK, '2031-03-10', plan.gates.G1.clinics));
+    expect(plan.gates.G1.planSha256).toBe(g1Sha256(SK, '2031-03-10', plan.gates.G1.clinics, plan.createdAt));
     expect(plan.s7.papers).toHaveLength(5);
     const roles = plan.gates.G2.docs.map((d) => `${d.role}:${d.variant}:${d.paperNo ?? ''}`);
     expect(roles.slice(0, 2)).toEqual(['clinic_merged:student:', 'clinic_merged:answer:']);
@@ -292,11 +292,11 @@ function seedDtPapers(storeDir: string): void {
   cache.close();
 }
 
-async function makePlanFile(dir: string, clinicsOf = ['81005', '81004']): Promise<{ path: string; plan: LessonPlan }> {
+async function makePlanFile(dir: string, clinicsOf = ['81005', '81004'], nowMs = NOW, name = 'plan.json'): Promise<{ path: string; plan: LessonPlan }> {
   const sections = sectionsFromAssessments(RESULTS.filter((r) => clinicsOf.includes(r.testing_no)), new Map());
   const plan = buildLessonPlan({
     date: '2031-03-10',
-    nowMs: NOW,
+    nowMs,
     studentKey: SK,
     previousLesson: null,
     todayRecords: [],
@@ -306,7 +306,7 @@ async function makePlanFile(dir: string, clinicsOf = ['81005', '81004']): Promis
     dt: { status: 'searched', sem: 1, unit: 6, papers: [{ paperNo: '6600049', paperCode: 'SYN49', section: '1-6-4', variant: 'basic', subTitle: '1-6-4 평행사변형', examsetTitle: '[(2022 개정) 초5] DT/ZT', itemCount: 1 }], notFound: [], reads: 1, readPaperNos: [6600049] },
     lmsCalls: 0,
   });
-  const path = join(dir, 'plan.json');
+  const path = join(dir, name);
   writeFileSync(path, JSON.stringify(plan), { mode: 0o600 });
   return { path, plan };
 }
@@ -385,10 +385,63 @@ describe('edu_ops_lesson_r3_apply_saves_through_gated_clinic_service', () => {
     expect(lms.reads).toBe(6);
     const ledger = readFileSync(join(base, 'gated', 'ledger.jsonl'), 'utf8');
     expect(ledger.match(/"state":"persisted"/g)).toHaveLength(2);
-    // A second apply of the same plan saves nothing again: each section is already persisted or blocked by the ledger.
-    const again = await runCli(['lesson', 'apply', '--plan', path, '--gate', 'G1', '--approve', plan.gates.G1.planSha256, '--no-render', '--store-dir', join(base, 'store')], o);
+    expect(data.approval).toMatchObject({ planSha256: plan.gates.G1.planSha256, replay: false });
+  });
+
+  test('edu_ops_lesson_r3_apply_saves_through_gated_clinic_service: with an advancing clock two applies (same approval, then another plan of the same sections) give exactly one write per section', async () => {
+    const base = tmp();
+    // Every clock read moves 7 s on: the service's open attempts close, so its own review answers "reviewed" again and only
+    // the single-use approval and the ledger/reprint check stand between a second apply and a second save.
+    let t = NOW;
+    const clock = () => (t += 7_000);
+    const { path, plan } = await makePlanFile(base);
+    const other = await makePlanFile(base, ['81005', '81004'], NOW + 1_000, 'plan-b.json');
+    expect(other.plan.gates.G1.planSha256).not.toBe(plan.gates.G1.planSha256);
+    const lms = fakeClinicLms();
+    const o = { ...lessonOverrides(base, lms, []), now: clock };
+    seedDtPapers(join(base, 'store'));
+    const apply = (p: string, sha: string) => runCli(['lesson', 'apply', '--plan', p, '--gate', 'G1', '--approve', sha, '--no-render', '--store-dir', join(base, 'store')], o);
+    const first = JSON.parse((await apply(path, plan.gates.G1.planSha256)).stdout).data;
+    expect(first.lmsWrites).toBe(2);
     expect(lms.writes).toEqual(['81005', '81004']);
-    expect(JSON.parse(again.stdout).data.lmsWrites).toBe(0);
+    const readsAfterFirst = lms.reads;
+    // The same approval again: answers the recorded outcome with no LMS request at all.
+    const replay = JSON.parse((await apply(path, plan.gates.G1.planSha256)).stdout).data;
+    expect(replay.lmsWrites).toBe(0);
+    expect(replay.approval).toMatchObject({ replay: true, firstRunLmsWrites: 2 });
+    expect(replay.clinics.map((c: { status: string }) => c.status)).toEqual(['saved', 'saved']);
+    expect(lms.reads).toBe(readsAfterFirst);
+    // Another plan of the same sections made before the saves: the ledger shows them persisted after that plan.
+    const b = JSON.parse((await apply(other.path, other.plan.gates.G1.planSha256)).stdout).data;
+    expect(b.lmsWrites).toBe(0);
+    expect(b.clinics.map((c: { status: string; reasonCode: string }) => `${c.status}:${c.reasonCode}`)).toEqual(['already_saved:clinic_saved_after_plan_ledger', 'already_saved:clinic_saved_after_plan_ledger']);
+    expect(b.clinics[0].confirmedItems).toBe(1);
+    expect(lms.reads).toBe(readsAfterFirst); // every section saved: no LMS session at all
+    // The approval record lost: the ledger check still answers already_saved.
+    rmSync(join(base, 'store', 'edu-ops-lesson', 'approvals', `${plan.gates.G1.planSha256}.json`));
+    const lost = JSON.parse((await apply(path, plan.gates.G1.planSha256)).stdout).data;
+    expect(lost.clinics.map((c: { status: string }) => c.status)).toEqual(['already_saved', 'already_saved']);
+    expect(lms.writes).toEqual(['81005', '81004']);
+    const ledger = readFileSync(join(base, 'gated', 'ledger.jsonl'), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { step?: string; state?: string; scopeKey?: string });
+    const persisted = ledger.filter((r) => r.step === 'reconciled' && r.state === 'persisted').map((r) => r.scopeKey);
+    expect(persisted.sort()).toEqual(['clinic:81004', 'clinic:81005']);
+  });
+
+  test('edu_ops_lesson_r3_apply_saves_through_gated_clinic_service: an approval whose run never finished refuses approval_already_used with no LMS request', async () => {
+    const base = tmp();
+    const { path, plan } = await makePlanFile(base);
+    const lms = fakeClinicLms();
+    const dir = join(base, 'store', 'edu-ops-lesson', 'approvals');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, `${plan.gates.G1.planSha256}.json`), JSON.stringify({ schema: 'edu-ops.lesson-approval/1', planSha256: plan.gates.G1.planSha256, status: 'started' }));
+    const res = await runCli(['lesson', 'apply', '--plan', path, '--gate', 'G1', '--approve', plan.gates.G1.planSha256, '--store-dir', join(base, 'store')], lessonOverrides(base, lms, []));
+    expect(res.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(res.stdout).reasonCode).toBe('approval_already_used');
+    expect(lms.writes).toEqual([]);
+    expect(lms.reads).toBe(0);
   });
 
   test('edu_ops_lesson_r3_apply_saves_through_gated_clinic_service: an unverified save stops every later save and renders nothing', async () => {

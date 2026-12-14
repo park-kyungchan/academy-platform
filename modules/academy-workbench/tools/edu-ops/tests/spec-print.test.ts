@@ -11,7 +11,11 @@ import {
   IPP_PRINT_JOB,
   TAG,
   buildIppPowerShell,
+  PC_LEFTOVERS_POWERSHELL,
+  buildPcCleanupPowerShell,
+  createPcIppTransport,
   encodeIppRequest,
+  parsePcLeftovers,
   jobsOf,
   parseIppResponse,
   resolvePrintConfig,
@@ -231,6 +235,18 @@ describe('edu_ops_print_r7_image_only_pdf_writer', () => {
     // JPEG frame header: 144 pt at 300 dpi = 600 px.
     const jpegAt = Buffer.from(r.pdf).indexOf(Buffer.from([0xff, 0xd8, 0xff]));
     expect(readJpegInfo(r.pdf.subarray(jpegAt))).toMatchObject({ width: 600, height: 600, components: 3 });
+    // Monochrome: gray JPEGs (1 component, DeviceGray), as pdfimages reads them back.
+    const gray = rasterizePdf(src, { tmpRoot: dir, gray: true });
+    const grayOut = join(dir, 'raster-gray.pdf');
+    writeFileSync(grayOut, gray.pdf);
+    const list = spawnSync('pdfimages', ['-list', grayOut], { encoding: 'utf8' }).stdout.trim().split('\n').slice(2);
+    expect(list).toHaveLength(2);
+    for (const row of list) {
+      const cols = row.trim().split(/\s+/); // page num type width height color comp bpc enc ...
+      expect([cols[3], cols[4], cols[5], cols[6], cols[8]]).toEqual(['600', '600', 'gray', '1', 'jpeg']);
+    }
+    const colorList = spawnSync('pdfimages', ['-list', out], { encoding: 'utf8' }).stdout.trim().split('\n').slice(2);
+    expect(colorList[0]!.trim().split(/\s+/)[5]).toBe('rgb');
     expect(() => buildImagePdf([])).toThrow();
     expect(() => readJpegInfo(new Uint8Array([1, 2, 3, 4]))).toThrow();
   });
@@ -249,9 +265,12 @@ describe('edu_ops_print_r6_plan_rasterizes_and_hashes_the_batch', () => {
     expect(existsSync(plan.files[0].rasterPath)).toBe(true);
     expect(statSync(plan.plan).mode & 0o777).toBe(0o600);
     expect(printer.printJobs).toBe(0);
-    // The same files and options plan to the same sha (rasterizing is deterministic).
-    const again = await runCli(['print', 'plan', ...files.flatMap((f) => ['--file', f]), '--store-dir', store, '--plan-out', join(base, 'p2.json')], printOverrides(store, printer, []));
-    expect(JSON.parse(again.stdout).data.planSha256).toBe(plan.planSha256);
+    // Rasterizing is deterministic, but every plan is its own batch: a nonce and the created time are in the sha and job names.
+    const again = JSON.parse((await runCli(['print', 'plan', ...files.flatMap((f) => ['--file', f]), '--store-dir', store, '--plan-out', join(base, 'p2.json')], printOverrides(store, printer, []))).stdout).data;
+    expect(again.files.map((f: { rasterSha256: string }) => f.rasterSha256)).toEqual(plan.files.map((f: { rasterSha256: string }) => f.rasterSha256));
+    expect(again.planSha256).not.toBe(plan.planSha256);
+    expect(again.nonce).not.toBe(plan.nonce);
+    expect(again.files[0].jobName).not.toBe(plan.files[0].jobName);
     const mono = await runCli(['print', 'plan', '--file', files[0]!, '--color', 'monochrome', '--sides', 'one-sided', '--copies', '2', '--store-dir', store], printOverrides(store, printer, []));
     expect(JSON.parse(mono.stdout).data.totals).toEqual({ files: 1, pages: 2, sheets: 2 });
     for (const [args, code] of [
@@ -293,6 +312,35 @@ describe('edu_ops_print_r8_queue_one_job_busy_backoff_resume_no_resend', () => {
     expect(printer.printJobs).toBe(2);
     const status = await runCli(['print', 'status', '--store-dir', store, '--batch', plan.planSha256], printOverrides(store, printer, []));
     expect(JSON.parse(status.stdout).data.batches[0].state).toBe('completed');
+    // A new plan of the identical files after the completed batch prints again (new batch, new job names).
+    const files = plan.files.map((f: { file: string }) => f.file);
+    const next = JSON.parse((await runCli(['print', 'plan', ...files.flatMap((f: string) => ['--file', f]), '--store-dir', store, '--plan-out', join(base, 'again.json')], printOverrides(store, printer, []))).stdout).data;
+    expect(next.planSha256).not.toBe(plan.planSha256);
+    const reprinted = JSON.parse((await runCli(['print', 'apply', '--plan', next.plan, '--approve', next.planSha256, '--store-dir', store], printOverrides(store, printer, []))).stdout).data;
+    expect(reprinted.status).toBe('printed');
+    expect(printer.printJobs).toBe(4);
+    // ... and is idempotent within that plan.
+    await runCli(['print', 'apply', '--plan', next.plan, '--approve', next.planSha256, '--store-dir', store], printOverrides(store, printer, []));
+    expect(printer.printJobs).toBe(4);
+  });
+
+  test('edu_ops_print_r8_queue_one_job_busy_backoff_resume_no_resend: busy retries count per run, so a run after a printer_busy stop backs off again', async () => {
+    const base = tmp();
+    const printer = fakePrinter();
+    const { plan, store } = await planFiles(base, printer, 1);
+    printer.busyNext = 4; // backoff [5, 10, 20]: three retries, then the fourth busy stops the run
+    const sleeps: number[] = [];
+    const first = JSON.parse((await runCli(['print', 'apply', '--plan', plan.plan, '--approve', plan.planSha256, '--store-dir', store], printOverrides(store, printer, sleeps))).stdout).data;
+    expect(first.stoppedAt.reasonCode).toBe('printer_busy');
+    expect(sleeps).toEqual([5, 10, 20]);
+    expect(first.jobs[0].busyRetries).toBe(3);
+    printer.busyNext = 1;
+    const sleeps2: number[] = [];
+    const second = JSON.parse((await runCli(['print', 'apply', '--plan', plan.plan, '--approve', plan.planSha256, '--store-dir', store], printOverrides(store, printer, sleeps2))).stdout).data;
+    expect(second.status).toBe('printed');
+    expect(sleeps2[0]).toBe(5); // the backoff starts again
+    expect(second.jobs[0].busyRetries).toBe(1);
+    expect(printer.printJobs).toBe(1);
   });
 
   test('edu_ops_print_r8_queue_one_job_busy_backoff_resume_no_resend: a lost answer is resolved by job name after a restart, a dropped request stays uncertain until the teacher says resend', async () => {
@@ -383,7 +431,66 @@ describe('edu_ops_print_r9_config_transport_and_status', () => {
     expect(res.stdout).not.toContain('someone');
   });
 
+  test('edu_ops_print_r9_config_transport_and_status: the copied document is removed on every failure path and leftovers are listed by status', async () => {
+    const cfg = { printerHost: 'printer.example', printerPort: 631, printerPath: '/ipp/print', pc: { target: 'teacher@pc.example', identityFile: '/synthetic/id', knownHostsFile: '/synthetic/known_hosts' } };
+    const decode = (args: readonly string[]) => Buffer.from(String(args[args.length - 1]).split(' ').pop()!, 'base64').toString('utf16le');
+    type Call = { cmd: string; script: string; remote: string | null };
+    const runner = (mode: 'scp-fail' | 'ssh-255' | 'ssh-throw' | 'ok', calls: Call[]) => (cmd: 'ssh' | 'scp', args: readonly string[]) => {
+      const script = cmd === 'ssh' ? decode(args) : '';
+      const remote = cmd === 'scp' ? String(args[args.length - 1]).split(':')[1]! : /edu-ops-print-[a-f0-9]{24}\.pdf/.exec(script)?.[0] ?? null;
+      calls.push({ cmd, script, remote });
+      if (cmd === 'scp') return { status: mode === 'scp-fail' ? 1 : 0, stdout: '', stderr: '' };
+      if (script.includes("'REMOVED'")) return { status: 0, stdout: 'REMOVED\r\n', stderr: '' };
+      if (mode === 'ssh-throw') throw new Error('spawn_failed');
+      if (mode === 'ssh-255') return { status: 255, stdout: '', stderr: '' };
+      return { status: 0, stdout: 'B64:AgAAAAAAAAED\r\n', stderr: '' };
+    };
+    const dir = tmp();
+    const doc = join(dir, 'doc.pdf');
+    syntheticPdf(doc);
+    for (const mode of ['scp-fail', 'ssh-255', 'ssh-throw'] as const) {
+      const calls: Call[] = [];
+      const t = createPcIppTransport(cfg, runner(mode, calls));
+      await expect(t.post(new Uint8Array([2, 0]), doc)).rejects.toThrow();
+      const copied = calls[0]!.remote;
+      const cleanup = calls.at(-1)!;
+      expect(calls[0]!.cmd).toBe('scp');
+      expect(cleanup.cmd).toBe('ssh');
+      expect(cleanup.script).toContain('Remove-Item -LiteralPath $f');
+      expect(cleanup.remote).toBe(copied);
+      expect(cleanup.script).not.toContain('Invoke-WebRequest');
+    }
+    const okCalls: Call[] = [];
+    await createPcIppTransport(cfg, runner('ok', okCalls)).post(new Uint8Array([2, 0]), doc);
+    expect(okCalls.map((c) => c.cmd)).toEqual(['scp', 'ssh']); // the print PowerShell removes it itself
+    const name = 'edu-ops-print-0123456789abcdef01234567.pdf';
+    expect(parsePcLeftovers(`F:${name}|1234|2031-03-10T01:00:00.0000000Z\r\nF:other.pdf|1|x\r\nEND\r\n`)).toEqual([{ name, bytes: 1234, lastWriteUtc: '2031-03-10T01:00:00.0000000Z' }]);
+    const printer = fakePrinter();
+    const withLeftovers: IppTransport = { post: (b, d) => printer.post(b, d), pcLeftovers: async () => [{ name, bytes: 1234, lastWriteUtc: null }] };
+    const store = tmp();
+    const res = await runCli(['print', 'status', '--printer', '--store-dir', store], { storeDir: store, env: { ...PRINTER_ENV }, print: { transport: withLeftovers, envFilePath: null, usePdfEnvFile: false } });
+    expect(JSON.parse(res.stdout).data.pcLeftovers).toEqual([{ name, bytes: 1234, lastWriteUtc: null }]);
+  });
+
   test('edu_ops_print_r9_config_transport_and_status: the host stores are unchanged by every print test', () => {
     expect(hostStamp()).toBe(HOST_STAMP_AT_LOAD);
+  });
+});
+
+describe('edu_ops_print_r10_spooler_not_used', () => {
+  test('edu_ops_print_r10_spooler_not_used: every PowerShell the print path sends to the PC posts IPP over HTTP and never touches the Windows spooler', () => {
+    // The 2026-12-14 measurement itself (PC queue driver, port, datatype, no .pdf association) needs the PC and is not repeated
+    // here; what is testable offline is that no print path uses the spooler: no Out-Printer, WritePrinter, Start-Process -Verb Print or printer cmdlet.
+    const scripts = [
+      buildIppPowerShell('http://printer.example:631/ipp/print', 'AAEC', 'edu-ops-print-0123456789abcdef01234567.pdf'),
+      buildIppPowerShell('http://printer.example:631/ipp/print', 'AAEC', null),
+      buildPcCleanupPowerShell('edu-ops-print-0123456789abcdef01234567.pdf'),
+      PC_LEFTOVERS_POWERSHELL,
+    ];
+    const spooler = /Out-Printer|WritePrinter|OpenPrinter|winspool|-Verb\s+Print|Get-Printer(?![-\w])|Add-PrinterJob|Start-Process|PrintTicket/i;
+    for (const s of scripts) expect(s).not.toMatch(spooler);
+    expect(scripts[0]).toContain("Invoke-WebRequest -Uri 'http://printer.example:631/ipp/print' -Method Post -ContentType 'application/ipp'");
+    const src = readFileSync(join(import.meta.dir, '../src/print.ts'), 'utf8');
+    expect(src).not.toMatch(spooler);
   });
 });

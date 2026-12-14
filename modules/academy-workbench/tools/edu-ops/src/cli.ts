@@ -87,6 +87,7 @@ import {
   applyLessonLms,
   approvedClinics,
   defaultLessonOutDir,
+  lessonApprovalsDir,
   lessonApplyAnswer,
   loadLessonPlan,
   renderLessonOutputs,
@@ -1961,7 +1962,7 @@ export async function runCli(
           // Every refusal from the plan, the gate and the approval comes before any LMS request or worker launch.
           const clinics = approvedClinics(plan, gate, approve, only, nowMs);
           if (sub === 'apply-lms') {
-            const stage = await applyLessonLms(buildRuntime(parsed.flags), plan, clinics, lessonOpts);
+            const stage = await applyLessonLms(buildRuntime(parsed.flags), plan, clinics, { ...lessonOpts, approvalsDir: lessonApprovalsDir(preStoreDir) });
             const out = strFlag(parsed.flags, 'out');
             if (out) writeNewFile(out, JSON.stringify(stage) + '\n');
             return finishWrite('lesson apply-lms', { ...(stage as unknown as Record<string, unknown>), ...(out ? { out } : {}) }, stage.uncertain ? 'clinic_save_unverified' : null);
@@ -1985,7 +1986,7 @@ export async function runCli(
               refuse('parser_drift', 'lesson_stage_unreadable', [stagePath], 'The stage file does not belong to this plan.');
             }
           } else {
-            stage = await applyLessonLms(buildRuntime(parsed.flags), plan, clinics, lessonOpts);
+            stage = await applyLessonLms(buildRuntime(parsed.flags), plan, clinics, { ...lessonOpts, approvalsDir: lessonApprovalsDir(preStoreDir) });
           }
           let outputs = null;
           if (!boolFlag(parsed.flags, 'no-render') && !stage.uncertain) {

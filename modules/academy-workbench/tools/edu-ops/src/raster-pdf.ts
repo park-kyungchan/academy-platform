@@ -158,7 +158,7 @@ export interface RasterizeResult {
 }
 
 /**
- * Renders every page of `input` at `dpi` with `pdftoppm -jpeg` (gray with `-gray`) into a private temp directory, wraps the
+ * Renders every page of `input` at `dpi` with `pdftoppm -jpeg` (gray: `pdftocairo -jpeg -gray`, 1-component JPEGs) into a private temp directory, wraps the
  * pages into an image-only PDF and removes the temp files. Refuses `raster_failed` when poppler fails or the page count differs.
  */
 export function rasterizePdf(
@@ -175,23 +175,23 @@ export function rasterizePdf(
   const work = mkdtempSync(join(options.tmpRoot ?? '/tmp', 'edu-ops-raster-'));
   try {
     const prefix = join(work, 'p');
-    const res = run(
-      'pdftoppm',
-      ['-r', String(dpi), '-jpeg', '-jpegopt', `quality=${RASTER_JPEG_QUALITY}`, ...(gray ? ['-gray'] : []), input, prefix],
-      { timeoutMs: 300_000 },
-    );
+    // pdftoppm ignores -gray with -jpeg (poppler 24.02 still writes 3-component RGB JPEGs), so the gray path renders with
+    // pdftocairo (same poppler-utils package), whose -jpeg -gray writes 1-component JPEGs; the color path keeps pdftoppm.
+    const tool = gray ? 'pdftocairo' : 'pdftoppm';
+    const res = run(tool, ['-r', String(dpi), '-jpeg', '-jpegopt', `quality=${RASTER_JPEG_QUALITY}`, ...(gray ? ['-gray'] : []), input, prefix], { timeoutMs: 300_000 });
     if (res.status !== 0) {
-      refuse('system_error', 'raster_failed', ['pdftoppm'], 'pdftoppm failed to render the PDF.');
+      refuse('system_error', 'raster_failed', [tool], `${tool} failed to render the PDF.`);
     }
     const files = readdirSync(work)
       .filter((f) => /^p-\d+\.jpg$/.test(f))
       .sort((a, b) => Number(/\d+/.exec(a)![0]) - Number(/\d+/.exec(b)![0]));
     if (files.length !== sourcePages) {
-      refuse('system_error', 'raster_failed', ['pdftoppm'], `pdftoppm wrote ${files.length} pages for ${sourcePages}.`);
+      refuse('system_error', 'raster_failed', [tool], `${tool} wrote ${files.length} pages for ${sourcePages}.`);
     }
     const pages: RasterPage[] = files.map((f) => {
       const jpeg = new Uint8Array(readFileSync(join(work, f)));
       const info = readJpegInfo(jpeg);
+      if (gray && info.components !== 1) refuse('system_error', 'raster_failed', [tool], 'The monochrome raster is not a gray JPEG.');
       return { jpeg, widthPt: (info.width * 72) / dpi, heightPt: (info.height * 72) / dpi };
     });
     return { pdf: buildImagePdf(pages), pages: pages.length, dpi, gray };

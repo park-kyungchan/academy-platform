@@ -277,7 +277,15 @@ export function jobsOf(r: IppResponse): IppJobRow[] {
 /** Sends one IPP request (and, for Print-Job, the document after it) to the printer and answers the raw IPP response. */
 export interface IppTransport {
   post(body: Uint8Array, documentPath?: string): Promise<Uint8Array>;
+  /** The copied documents left in the PC's home directory (a cleanup that could not run); PC transports only. */
+  pcLeftovers?(): Promise<PcLeftover[]>;
 }
+export interface PcLeftover {
+  name: string;
+  bytes: number | null;
+  lastWriteUtc: string | null;
+}
+const REMOTE_NAME_RE = /^edu-ops-print-[a-f0-9]{24}\.pdf$/;
 
 export interface SshRunner {
   (cmd: 'ssh' | 'scp', args: readonly string[], timeoutMs: number): { status: number | null; stdout: string; stderr: string };
@@ -292,7 +300,7 @@ export function buildIppPowerShell(printerUrl: string, headerB64: string, remote
   if (!/^http:\/\/[A-Za-z0-9.-]+:[0-9]{1,5}\/[A-Za-z0-9/_.-]*$/.test(printerUrl) || !/^[A-Za-z0-9+/=]*$/.test(headerB64)) {
     refuse('invalid_input', 'print_transport_invalid', ['printer-url'], 'Printer URL or header encoding is invalid.');
   }
-  if (remoteName !== null && !/^edu-ops-print-[a-f0-9]{24}\.pdf$/.test(remoteName)) {
+  if (remoteName !== null && !REMOTE_NAME_RE.test(remoteName)) {
     refuse('invalid_input', 'print_transport_invalid', ['remote-name'], 'Remote document name is invalid.');
   }
   const body =
@@ -304,6 +312,29 @@ export function buildIppPowerShell(printerUrl: string, headerB64: string, remote
     `$h=[Convert]::FromBase64String('${headerB64}'); ${body} ` +
     `try { $r=Invoke-WebRequest -Uri '${printerUrl}' -Method Post -ContentType 'application/ipp' -Body $b -UseBasicParsing -TimeoutSec 120; 'B64:'+[Convert]::ToBase64String($r.Content) } catch { 'ERR:'+$_.Exception.GetType().Name }`
   );
+}
+
+/** Best-effort removal of one copied document on the PC (after a failed scp, ssh or PowerShell); answers REMOVED or LEFT. */
+export function buildPcCleanupPowerShell(remoteName: string): string {
+  if (!REMOTE_NAME_RE.test(remoteName)) refuse('invalid_input', 'print_transport_invalid', ['remote-name'], 'Remote document name is invalid.');
+  return (
+    "$ProgressPreference='SilentlyContinue'; " +
+    `$f=Join-Path $HOME '${remoteName}'; Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath $f) { 'LEFT' } else { 'REMOVED' }`
+  );
+}
+
+/** Lists the copied documents still in the PC's home directory (names only match edu-ops-print-<24 hex>.pdf). */
+export const PC_LEFTOVERS_POWERSHELL =
+  "$ProgressPreference='SilentlyContinue'; Get-ChildItem -LiteralPath $HOME -Filter 'edu-ops-print-*.pdf' -File -ErrorAction SilentlyContinue | ForEach-Object { 'F:'+$_.Name+'|'+$_.Length+'|'+$_.LastWriteTimeUtc.ToString('o') }; 'END'";
+
+export function parsePcLeftovers(stdout: string): PcLeftover[] {
+  const out: PcLeftover[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^F:([^|]+)\|(\d*)\|(.*)$/.exec(line.trim());
+    if (!m || !REMOTE_NAME_RE.test(m[1]!)) continue;
+    out.push({ name: m[1]!, bytes: m[2] ? Number(m[2]) : null, lastWriteUtc: m[3] || null });
+  }
+  return out;
 }
 
 /**
@@ -320,19 +351,49 @@ export function createPcIppTransport(config: PrintConfig, run: SshRunner = defau
   return {
     async post(body, documentPath) {
       let remoteName: string | null = null;
+      // Every failure path after the copy may have started removes the copied document (best effort, one ssh call);
+      // the PowerShell of a run that reached ReadAllBytes removes it itself. What stays is listed by print status --printer.
+      const cleanup = (): string => {
+        if (!remoteName) return 'none';
+        try {
+          const r = run('ssh', [...sshOpts, '-T', pc.target, powershellEncodedCommand(buildPcCleanupPowerShell(remoteName))], 60_000);
+          return /REMOVED/.test(r.stdout) ? 'removed' : 'left';
+        } catch {
+          return 'left';
+        }
+      };
       if (documentPath) {
         remoteName = `edu-ops-print-${randomBytes(12).toString('hex')}.pdf`;
-        const copy = run('scp', [...sshOpts, '-q', documentPath, `${pc.target}:${remoteName}`], 300_000);
-        if (copy.status !== 0) refuse('system_error', 'print_pc_unreachable', ['scp'], 'Copying the document to the PC failed (scp).');
+        let copy: ReturnType<SshRunner>;
+        try {
+          copy = run('scp', [...sshOpts, '-q', documentPath, `${pc.target}:${remoteName}`], 300_000);
+        } catch (error) {
+          cleanup();
+          throw error;
+        }
+        // A partial scp can leave part of the file behind.
+        if (copy.status !== 0) refuse('system_error', 'print_pc_unreachable', ['scp', `pc_cleanup:${cleanup()}`], 'Copying the document to the PC failed (scp).');
       }
       const script = buildIppPowerShell(url, Buffer.from(body).toString('base64'), remoteName);
-      const res = run('ssh', [...sshOpts, '-T', pc.target, powershellEncodedCommand(script)], 300_000);
+      let res: ReturnType<SshRunner>;
+      try {
+        res = run('ssh', [...sshOpts, '-T', pc.target, powershellEncodedCommand(script)], 300_000);
+      } catch (error) {
+        cleanup();
+        throw error;
+      }
       const m = /B64:([A-Za-z0-9+/=]+)/.exec(res.stdout);
       if (!m) {
         const err = /ERR:([A-Za-z0-9_.]+)/.exec(res.stdout)?.[1];
-        refuse('system_error', res.status === 255 ? 'print_pc_unreachable' : 'printer_unreachable', ['ipp', err ?? 'no_answer'], 'The printer gave no IPP answer through the PC.');
+        const cleaned = cleanup();
+        refuse('system_error', res.status === 255 ? 'print_pc_unreachable' : 'printer_unreachable', ['ipp', err ?? 'no_answer', `pc_cleanup:${cleaned}`], 'The printer gave no IPP answer through the PC.');
       }
       return new Uint8Array(Buffer.from(m[1]!, 'base64'));
+    },
+    async pcLeftovers() {
+      const r = run('ssh', [...sshOpts, '-T', pc.target, powershellEncodedCommand(PC_LEFTOVERS_POWERSHELL)], 60_000);
+      if (r.status !== 0 || !/END/.test(r.stdout)) refuse('system_error', 'print_pc_unreachable', ['ssh', 'pc_leftovers'], 'The PC did not answer the leftover listing.');
+      return parsePcLeftovers(r.stdout);
     },
   };
 }
@@ -413,6 +474,8 @@ export interface PrintPlan {
   schema: typeof PRINT_PLAN_SCHEMA;
   planSha256: string;
   createdAt: string;
+  /** Per-plan random nonce: a new plan of identical files is a new batch (new sha, new job names). */
+  nonce: string;
   expiresAt: string;
   printer: { uri: string };
   options: { sides: PrintSides; color: PrintColor; copies: number; rasterDpi: number };
@@ -435,11 +498,13 @@ export function stableJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** The approval hash of a print batch: printer, options and, per file, its source and raster sha256, pages and job name. */
-export function printPlanSha256(plan: Pick<PrintPlan, 'printer' | 'options' | 'files'>): string {
+/** The approval hash of a print batch: created time, nonce, printer, options and, per file, its source and raster sha256, pages and job name. */
+export function printPlanSha256(plan: Pick<PrintPlan, 'createdAt' | 'nonce' | 'printer' | 'options' | 'files'>): string {
   return sha256Hex(
     stableJson({
       schema: PRINT_PLAN_SCHEMA,
+      createdAt: plan.createdAt,
+      nonce: plan.nonce,
       printer: plan.printer,
       options: plan.options,
       files: plan.files.map((f) => ({ sha256: f.sha256, pages: f.pages, rasterSha256: f.rasterSha256, rasterPages: f.rasterPages, jobName: f.jobName })),
@@ -485,6 +550,8 @@ export interface PrintDeps {
   run?: CommandRunner;
   /** Tests: skip the printer-state read in plan. */
   skipPrinterState?: boolean;
+  /** Tests: the per-plan nonce (default 8 random bytes, hex). */
+  nonce?: () => string;
 }
 
 export interface PrintPlanInput {
@@ -550,10 +617,14 @@ export async function runPrintPlan(input: PrintPlanInput, deps: PrintDeps = {}):
     }
     const printer = { uri: printerUriOf(input.config) };
     const options = { sides, color, copies, rasterDpi: RASTER_DPI };
-    // Job names carry a hash of the batch content so a resumed batch can find its own jobs on the printer.
-    const contentSha = sha256Hex(stableJson({ printer, options, files: files.map((f) => [f.sha256, f.rasterSha256]) }));
+    // Job names carry a hash of this plan (content, created time and nonce) so a resumed batch finds its own jobs on the
+    // printer, and a later plan of the same files is a new batch with new names (printable again after a completed batch).
+    const createdAt = new Date(now()).toISOString();
+    const nonce = deps.nonce?.() ?? randomBytes(8).toString('hex');
+    if (!/^[a-f0-9]{8,64}$/.test(nonce)) refuse('invalid_input', 'print_plan_invalid', ['nonce'], 'The plan nonce must be hex.');
+    const contentSha = sha256Hex(stableJson({ createdAt, nonce, printer, options, files: files.map((f) => [f.sha256, f.rasterSha256]) }));
     for (const f of files) f.jobName = `edu-ops-${contentSha.slice(0, 12)}-${f.index}`;
-    const partial = { printer, options, files };
+    const partial = { createdAt, nonce, printer, options, files };
     const planSha256 = printPlanSha256(partial);
     const finalDir = join(layout.spoolDir, planSha256);
     if (!existsSync(finalDir)) {
@@ -562,11 +633,11 @@ export async function runPrintPlan(input: PrintPlanInput, deps: PrintDeps = {}):
       rmSync(staged, { recursive: true, force: true });
     }
     for (const f of files) f.rasterPath = join(finalDir, `${f.index}.pdf`);
-    const createdAt = new Date(now()).toISOString();
     const plan: PrintPlan = {
       schema: PRINT_PLAN_SCHEMA,
       planSha256,
       createdAt,
+      nonce,
       expiresAt: new Date(now() + PRINT_PLAN_TTL_MS).toISOString(),
       printer,
       options,
@@ -819,10 +890,11 @@ export async function runPrintApply(input: PrintApplyInput, deps: PrintDeps = {}
           stopped = { reasonCode: 'print_raster_changed', seq: current.seq };
           break;
         }
-        let busy = current.busy_retries;
+        // Busy retries count per apply run: a run after a printer_busy stop starts its backoff again.
+        let busy = 0;
         let submitted = false;
         for (;;) {
-          store.update(plan.planSha256, current.seq, { state: 'submitting', attempts: current.attempts + 1 }, iso());
+          store.update(plan.planSha256, current.seq, { state: 'submitting', attempts: current.attempts + 1, busy_retries: busy }, iso());
           let res: IppResponse;
           try {
             res = parseIppResponse(await transport.post(printJobRequest(uri, current.job_name, plan.options), current.raster_path));
@@ -912,6 +984,14 @@ export async function runPrintStatus(input: { storeDir: string; batch?: string; 
       notCompleted: (await getJobs(transport, uri, 'not-completed')).map(own),
       completed: (await getJobs(transport, uri, 'completed')).slice(0, 10).map(own),
     };
+    // Copied documents a failed cleanup left on the PC (names only; the teacher or a later run removes them).
+    if (transport.pcLeftovers) {
+      try {
+        out.pcLeftovers = await transport.pcLeftovers();
+      } catch (error) {
+        out.pcLeftovers = { unavailable: (error as { reasonCode?: string }).reasonCode ?? 'print_pc_unreachable' };
+      }
+    }
   }
   return out;
 }

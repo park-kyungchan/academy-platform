@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
   executeWithOwnerSession,
@@ -385,8 +385,9 @@ export interface ClinicGateEntry {
   change: { kind: 'clinic'; studentKey: string; testingNo: string; clinicMode: 'multiply'; createSimilar: true; similarCount: 1 };
 }
 
-export function g1Sha256(studentKey: string, date: string, clinics: readonly ClinicGateEntry[]): string {
-  return sha256Hex(stableJson({ gate: 'G1', schema: LESSON_PLAN_SCHEMA, studentKey, date, changes: clinics.map((c) => c.change) }));
+/** G1 approval hash; the plan's createdAt makes every plan its own single-use approval (and fixes the "saved after the plan" line). */
+export function g1Sha256(studentKey: string, date: string, clinics: readonly ClinicGateEntry[], createdAt: string): string {
+  return sha256Hex(stableJson({ gate: 'G1', schema: LESSON_PLAN_SCHEMA, studentKey, date, createdAt, changes: clinics.map((c) => c.change) }));
 }
 export interface PrintGateDoc {
   role: 'clinic_merged' | 'dt_original';
@@ -447,7 +448,8 @@ export function buildLessonPlan(p: LessonPlanParts): LessonPlan {
     predictedItems: s.predictedItems,
     change: { kind: 'clinic', studentKey: p.studentKey, testingNo: s.testingNo, clinicMode: 'multiply', createSimilar: true, similarCount: 1 },
   }));
-  const g1 = g1Sha256(p.studentKey, p.date, clinics);
+  const createdAt = new Date(p.nowMs).toISOString();
+  const g1 = g1Sha256(p.studentKey, p.date, clinics, createdAt);
   const docs: PrintGateDoc[] = [];
   if (clinics.length) {
     const sources = clinics.map((c) => c.testingNo);
@@ -462,7 +464,7 @@ export function buildLessonPlan(p: LessonPlanParts): LessonPlan {
   const options = { ...DEFAULT_PRINT_OPTIONS };
   return {
     schema: LESSON_PLAN_SCHEMA,
-    createdAt: new Date(p.nowMs).toISOString(),
+    createdAt,
     date: p.date,
     student: { studentKey: p.studentKey },
     s0: { previousLesson: p.previousLesson, today: p.todayRecords },
@@ -662,7 +664,7 @@ export function loadLessonPlan(path: string): LessonPlan {
 export function approvedClinics(plan: LessonPlan, gate: string, approve: string, only: readonly string[] | undefined, nowMs: number): ClinicGateEntry[] {
   if (gate !== 'G1') refuse('invalid_input', 'lesson_gate_invalid', ['--gate'], 'lesson apply runs gate G1 (clinic saves); G2 is approved with edu-ops print plan/apply.');
   if (!/^[a-f0-9]{64}$/.test(approve)) refuse('invalid_input', 'user_approval_required', ['--approve'], 'Pass --approve <G1 planSha256> as the teacher approved it.');
-  const g1 = g1Sha256(plan.student.studentKey, plan.date, plan.gates.G1.clinics);
+  const g1 = g1Sha256(plan.student.studentKey, plan.date, plan.gates.G1.clinics, plan.createdAt);
   if (g1 !== plan.gates.G1.planSha256 || approve !== g1) refuse('invalid_input', 'approval_plan_mismatch', ['--approve', '--plan'], 'The approved sha does not match the plan G1; plan again and ask again.');
   if (nowMs > Date.parse(plan.gates.G1.expiresAt)) refuse('invalid_input', 'approval_expired', ['--plan'], 'The G1 approval is older than 60 minutes; plan again and ask again.');
   for (const c of plan.gates.G1.clinics) {
@@ -705,6 +707,8 @@ export interface LessonStage {
   uncertain: boolean;
   lmsWrites: number;
   lmsReads: number;
+  /** The single-use G1 approval: consumed by this run, or a replay of the run that consumed it (0 LMS requests). */
+  approval?: { planSha256: string; consumedAt: string; replay: boolean; firstRunLmsWrites?: number };
 }
 
 export interface ClinicServiceOptions {
@@ -714,6 +718,50 @@ export interface ClinicServiceOptions {
   /** Tests only: a synthetic clinic port in place of the LMS client. */
   backend?: ClinicPaperBackend;
   now?: () => number;
+  /** Where consumed G1 approvals are recorded (`<store>/edu-ops-lesson/approvals`); null keeps no record (unit tests only). */
+  approvalsDir?: string | null;
+}
+
+// ---- single-use G1 approval ---------------------------------------------------------------------------
+
+export const LESSON_APPROVAL_SCHEMA = 'edu-ops.lesson-approval/1' as const;
+interface ApprovalRecord {
+  schema: typeof LESSON_APPROVAL_SCHEMA;
+  planSha256: string;
+  studentKey: string;
+  date: string;
+  consumedAt: string;
+  status: 'started' | 'done' | 'failed';
+  only: string[];
+  stage?: LessonStage;
+  error?: string;
+}
+export const lessonApprovalsDir = (storeDir: string): string => join(storeDir, 'edu-ops-lesson', 'approvals');
+
+function writeApprovalRecord(path: string, record: ApprovalRecord): void {
+  const tmp = `${path}.${process.pid}-${Math.random().toString(16).slice(2, 10)}.tmp`;
+  writeNewFile(tmp, JSON.stringify(record) + '\n');
+  renameSync(tmp, path);
+}
+
+/** Claims the approval (O_EXCL, durable before any LMS request) or answers the record of the run that already consumed it. */
+function claimApproval(dir: string, plan: LessonPlan, clinics: readonly ClinicGateEntry[], nowIso: string): { path: string; prior: ApprovalRecord | null } {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, `${plan.gates.G1.planSha256}.json`);
+  const record = baseRecord(plan, clinics, nowIso);
+  try {
+    writeNewFile(path, JSON.stringify(record) + '\n');
+    return { path, prior: null };
+  } catch (error) {
+    if (!(error instanceof EduOpsError && error.reasonCode === 'output_exists')) throw error;
+  }
+  let prior: ApprovalRecord | null = null;
+  try {
+    prior = JSON.parse(readFileSync(path, 'utf8')) as ApprovalRecord;
+  } catch {
+    prior = null;
+  }
+  return { path, prior: prior ?? ({ ...record, status: 'started', consumedAt: '' } as ApprovalRecord) };
 }
 
 /** Runs `fn` with the repo's gated clinic write service on one fresh write-mode LMS session (the account lock is the worker's). */
@@ -762,6 +810,30 @@ const reprintSimilarCount = (reprintRoot: string | null, attemptId: string | nul
  * print sources (student_paper and answer_paper of each planned paper; Tier 0 cache first).
  */
 export async function applyLessonLms(rt: ReaderRuntime, plan: LessonPlan, clinics: readonly ClinicGateEntry[], opts: ClinicServiceOptions = {}): Promise<LessonStage> {
+  const nowIso = new Date((opts.now ?? Date.now)()).toISOString();
+  // A G1 approval is single-use: claimed durably before any LMS request; a second apply of the same sha answers the
+  // outcome the first run recorded, with no LMS request at all.
+  let claim: { path: string; prior: ApprovalRecord | null } | null = null;
+  if (opts.approvalsDir) {
+    claim = claimApproval(opts.approvalsDir, plan, clinics, nowIso);
+    const prior = claim.prior;
+    if (prior) {
+      if (prior.status === 'done' && prior.stage && prior.stage.planG1 === plan.gates.G1.planSha256) {
+        return {
+          ...prior.stage,
+          lmsWrites: 0,
+          lmsReads: 0,
+          approval: { planSha256: plan.gates.G1.planSha256, consumedAt: prior.consumedAt, replay: true, firstRunLmsWrites: prior.stage.lmsWrites },
+        };
+      }
+      return refuse(
+        'invalid_input',
+        'approval_already_used',
+        ['--approve', claim.path, `status:${prior.status}`],
+        'This G1 approval was already used by a run that did not finish; nothing was sent now. Plan again (the plan lists what the ledger shows saved) and ask again.',
+      );
+    }
+  }
   const stage: LessonStage = {
     schema: LESSON_STAGE_SCHEMA,
     planG1: plan.gates.G1.planSha256,
@@ -773,68 +845,124 @@ export async function applyLessonLms(rt: ReaderRuntime, plan: LessonPlan, clinic
     uncertain: false,
     lmsWrites: 0,
     lmsReads: 0,
+    ...(claim ? { approval: { planSha256: plan.gates.G1.planSha256, consumedAt: nowIso, replay: false } } : {}),
   };
   const reprintRoot = opts.reprintRoot === undefined ? DEFAULT_CLINIC_REPRINT_ROOT : opts.reprintRoot;
-  if (clinics.length) {
-    await withClinicService(rt, opts, async (svc) => {
-      for (const c of clinics) {
-        const base = { testingNo: c.testingNo, label: c.label, predictedItems: c.predictedItems };
-        if (stage.uncertain) {
-          stage.clinics.push({ ...base, status: 'skipped', reasonCode: 'earlier_save_unverified' });
-          continue;
+  const ledgerPath = opts.ledgerPath === undefined ? DEFAULT_GATED_LEDGER_PATH : opts.ledgerPath;
+  const planCreatedMs = Date.parse(plan.createdAt);
+  // A clinic of this scope (clinic:<testingNo>) the ledger shows reconciled persisted, or the reprint cache holds, for this
+  // student since the plan was made (another plan of the same sections, or a run whose approval record is gone). The
+  // service's own review only sees attempts still open, so this is read before every review and save (both read only).
+  const savedAfterPlan = (c: ClinicGateEntry) => {
+    const prior = readClinicked(plan.student.studentKey, ledgerPath, reprintRoot).get(c.testingNo);
+    return prior && (!Number.isFinite(planCreatedMs) || !(Date.parse(prior.at) < planCreatedMs)) ? prior : null;
+  };
+  const alreadySaved = (c: ClinicGateEntry, prior: NonNullable<LessonSection['clinicked']>): ClinicOutcome => ({
+    testingNo: c.testingNo,
+    label: c.label,
+    predictedItems: c.predictedItems,
+    status: 'already_saved',
+    reasonCode: `clinic_saved_after_plan_${prior.source}`,
+    attemptId: prior.attemptId,
+    confirmedItems: reprintSimilarCount(reprintRoot, prior.attemptId),
+  });
+  let dispatched = false;
+  try {
+    // Every section already saved: no LMS session at all.
+    if (clinics.length && clinics.every((c) => savedAfterPlan(c))) {
+      for (const c of clinics) stage.clinics.push(alreadySaved(c, savedAfterPlan(c)!));
+    } else if (clinics.length) {
+      await withClinicService(rt, opts, async (svc) => {
+        for (const c of clinics) {
+          const base = { testingNo: c.testingNo, label: c.label, predictedItems: c.predictedItems };
+          if (stage.uncertain) {
+            stage.clinics.push({ ...base, status: 'skipped', reasonCode: 'earlier_save_unverified' });
+            continue;
+          }
+          const prior = savedAfterPlan(c);
+          if (prior) {
+            stage.clinics.push(alreadySaved(c, prior));
+            continue;
+          }
+          const review = rec(await svc.review({ ...c.change }));
+          if (review.status === 'persisted') {
+            stage.clinics.push({ ...base, status: 'already_saved', attemptId: str(review.attemptId) || null, confirmedItems: reprintSimilarCount(reprintRoot, str(review.attemptId) || null) });
+            continue;
+          }
+          if (review.status !== 'reviewed') {
+            stage.clinics.push({ ...base, status: 'refused', reasonCode: str(review.reasonCode ?? review.code) || 'clinic_review_refused' });
+            continue;
+          }
+          const expected = { kind: 'clinic', studentKey: c.change.studentKey, testingNo: c.change.testingNo, ...clinicWireObjects({ clinicMode: 'multiply', createSimilar: true, similarCount: 1, createAdvance: undefined, advanceCount: undefined, patList: undefined }) };
+          if (stableJson(review.change) !== stableJson(expected)) {
+            stage.clinics.push({ ...base, status: 'refused', reasonCode: 'reviewed_change_differs_from_approved' });
+            continue;
+          }
+          let saved: Record<string, unknown>;
+          dispatched = true;
+          try {
+            saved = rec(await svc.save({ reviewToken: review.reviewToken, userApproved: true, change: review.change, printPdf: false }));
+          } catch {
+            // The write may have left: the effect is unknown; the ledger keeps the attempt open (reconcile by review).
+            stage.uncertain = true;
+            stage.clinics.push({ ...base, status: 'unverified', reasonCode: 'clinic_save_effect_unknown' });
+            continue;
+          }
+          if (saved.status === 'saved') {
+            stage.lmsWrites++;
+            const attemptId = str(saved.attemptId) || null;
+            stage.clinics.push({ ...base, status: 'saved', attemptId, confirmedItems: reprintSimilarCount(reprintRoot, attemptId) });
+          } else if (saved.status === 'unverified') {
+            stage.uncertain = true;
+            stage.clinics.push({ ...base, status: 'unverified', reasonCode: str(saved.reasonCode) || 'clinic_response_unverified', attemptId: str(saved.attemptId) || null });
+          } else {
+            stage.clinics.push({ ...base, status: 'refused', reasonCode: str(saved.reasonCode ?? saved.code) || 'clinic_save_refused' });
+          }
         }
-        const review = rec(await svc.review({ ...c.change }));
-        if (review.status === 'persisted') {
-          stage.clinics.push({ ...base, status: 'already_saved', attemptId: str(review.attemptId) || null, confirmedItems: reprintSimilarCount(reprintRoot, str(review.attemptId) || null) });
-          continue;
-        }
-        if (review.status !== 'reviewed') {
-          stage.clinics.push({ ...base, status: 'refused', reasonCode: str(review.reasonCode ?? review.code) || 'clinic_review_refused' });
-          continue;
-        }
-        const expected = { kind: 'clinic', studentKey: c.change.studentKey, testingNo: c.change.testingNo, ...clinicWireObjects({ clinicMode: 'multiply', createSimilar: true, similarCount: 1, createAdvance: undefined, advanceCount: undefined, patList: undefined }) };
-        if (stableJson(review.change) !== stableJson(expected)) {
-          stage.clinics.push({ ...base, status: 'refused', reasonCode: 'reviewed_change_differs_from_approved' });
-          continue;
-        }
-        let saved: Record<string, unknown>;
-        try {
-          saved = rec(await svc.save({ reviewToken: review.reviewToken, userApproved: true, change: review.change, printPdf: false }));
-        } catch {
-          // The write may have left: the effect is unknown; the ledger keeps the attempt open (reconcile by review).
-          stage.uncertain = true;
-          stage.clinics.push({ ...base, status: 'unverified', reasonCode: 'clinic_save_effect_unknown' });
-          continue;
-        }
-        if (saved.status === 'saved') {
-          stage.lmsWrites++;
-          const attemptId = str(saved.attemptId) || null;
-          stage.clinics.push({ ...base, status: 'saved', attemptId, confirmedItems: reprintSimilarCount(reprintRoot, attemptId) });
-        } else if (saved.status === 'unverified') {
-          stage.uncertain = true;
-          stage.clinics.push({ ...base, status: 'unverified', reasonCode: str(saved.reasonCode) || 'clinic_response_unverified', attemptId: str(saved.attemptId) || null });
-        } else {
-          stage.clinics.push({ ...base, status: 'refused', reasonCode: str(saved.reasonCode ?? saved.code) || 'clinic_save_refused' });
-        }
-      }
-    });
-  }
-  // After an unverified save nothing more is read or rendered; a failed paper read never hides the saves above.
-  for (const d of stage.uncertain ? [] : (plan.s7.papers ?? [])) {
-    for (const printCase of ['student_paper', 'answer_paper'] as const) {
-      let res: Awaited<ReturnType<typeof readPaper>>;
-      try {
-        res = await readPaper(rt, { paperNo: d.paperNo, printCase });
-      } catch (error) {
-        stage.dtErrors.push({ paperNo: d.paperNo, printCase, reasonCode: error instanceof EduOpsError ? error.reasonCode : error instanceof Error ? error.message : 'paper_read_failed' });
-        continue;
-      }
-      stage.lmsReads += res.cache.lmsCalls;
-      stage.dtSources.push({ paperNo: d.paperNo, paperCode: d.paperCode, label: `DT/ZT ${d.variant === 'basic' ? '' : `${d.variant} `}${d.section}`, printCase, record: res.data });
+      });
     }
+    // After an unverified save nothing more is read or rendered; a failed paper read never hides the saves above.
+    for (const d of stage.uncertain ? [] : (plan.s7.papers ?? [])) {
+      for (const printCase of ['student_paper', 'answer_paper'] as const) {
+        let res: Awaited<ReturnType<typeof readPaper>>;
+        try {
+          res = await readPaper(rt, { paperNo: d.paperNo, printCase });
+        } catch (error) {
+          stage.dtErrors.push({ paperNo: d.paperNo, printCase, reasonCode: error instanceof EduOpsError ? error.reasonCode : error instanceof Error ? error.message : 'paper_read_failed' });
+          continue;
+        }
+        stage.lmsReads += res.cache.lmsCalls;
+        stage.dtSources.push({ paperNo: d.paperNo, paperCode: d.paperCode, label: `DT/ZT ${d.variant === 'basic' ? '' : `${d.variant} `}${d.section}`, printCase, record: res.data });
+      }
+    }
+  } catch (error) {
+    if (claim) {
+      if (!dispatched) {
+        // No save left this run: the approval stays usable (a login or lock failure is retried with the same sha).
+        try {
+          unlinkSync(claim.path);
+        } catch {
+          // already gone
+        }
+      } else {
+        writeApprovalRecord(claim.path, { ...baseRecord(plan, clinics, nowIso), status: 'failed', stage, error: error instanceof EduOpsError ? error.reasonCode : 'exception' });
+      }
+    }
+    throw error;
   }
+  if (claim) writeApprovalRecord(claim.path, { ...baseRecord(plan, clinics, nowIso), status: 'done', stage });
   return stage;
 }
+
+const baseRecord = (plan: LessonPlan, clinics: readonly ClinicGateEntry[], nowIso: string): ApprovalRecord => ({
+  schema: LESSON_APPROVAL_SCHEMA,
+  planSha256: plan.gates.G1.planSha256,
+  studentKey: plan.student.studentKey,
+  date: plan.date,
+  consumedAt: nowIso,
+  status: 'started',
+  only: clinics.map((c) => c.testingNo),
+});
 
 // ---- apply: render part (PC, no LMS) ------------------------------------------------------------------
 
@@ -921,6 +1049,7 @@ export function lessonApplyAnswer(plan: LessonPlan, stage: LessonStage, outputs:
     status: stage.uncertain ? 'unverified' : 'applied',
     gate: 'G1',
     planSha256: plan.gates.G1.planSha256,
+    ...(stage.approval ? { approval: stage.approval } : {}),
     clinics: stage.clinics,
     lmsWrites: stage.lmsWrites,
     ...(stage.dtErrors?.length ? { dtErrors: stage.dtErrors } : {}),
