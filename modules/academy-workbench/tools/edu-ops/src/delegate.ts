@@ -25,8 +25,11 @@ export const WORKER_TMPDIR = '/opt/data/tmp' as const;
 /** `item-bank text` sends no LMS request, so it never holds the LMS account lock; its own lock serializes it. */
 export const ITEM_TEXT_LOCK_PATH = '/var/lib/academy-read/item-text.lock' as const;
 
-/** Commands root runs itself; everything else runs in the worker. */
-const ROOT_LOCAL_COMMANDS: ReadonlySet<string> = new Set(['help', 'pdf']);
+/**
+ * Commands root runs itself; everything else runs in the worker. `print` sends no LMS request (the PC and printer only, with
+ * the pc-executor key root holds); `lesson apply` runs its LMS part in the worker itself (`lesson apply-lms`) and renders as root.
+ */
+const ROOT_LOCAL_COMMANDS: ReadonlySet<string> = new Set(['help', 'pdf', 'print']);
 /** Non-secret principal overrides forwarded to the worker when the caller sets them. */
 const FORWARDED_ENV = ['EDU_OPS_TEACHER_KEY', 'EDU_OPS_COLLEGE_KEY', 'EDU_OPS_TEACHER_LABEL'] as const;
 
@@ -39,6 +42,7 @@ export function shouldDelegateToWorker(argv: readonly string[], euid: number | n
   if (euid !== 0 || argv.length === 0) return false;
   if (argv.some((a) => a === '--help' || a === '-h' || a === '--version' || a === '-V')) return false;
   const cmd = argv[0]!;
+  if (cmd === 'lesson' && argv[1] === 'apply') return false;
   return !ROOT_LOCAL_COMMANDS.has(cmd);
 }
 

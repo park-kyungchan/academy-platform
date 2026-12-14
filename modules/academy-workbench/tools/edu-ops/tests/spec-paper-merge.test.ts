@@ -406,6 +406,7 @@ describe('monthly_exam_r12_pdf_merge_ordered_sources_section_labels_and_multiply
         '--store-dir',
         storeDir,
         '--cache-only',
+        '--allow-paper-sources',
         '--dispose',
         'd2',
         '--spacer',
@@ -523,6 +524,7 @@ describe('monthly_exam_r12_pdf_merge_ordered_sources_section_labels_and_multiply
         '--store-dir',
         storeDir,
         '--cache-only',
+        '--allow-paper-sources',
         '--dispose',
         'd4',
         '--output',
@@ -719,6 +721,7 @@ describe('monthly_exam_r12_pdf_merge_root_opens_no_sqlite_and_reads_papers_in_wo
           '660001',
           '--reprint-dir',
           reprintDir,
+          '--allow-paper-sources',
           ...(mode ? [mode] : []),
           '--dry-run',
         ],
@@ -856,6 +859,49 @@ describe('monthly_exam_r12_pdf_merge_variant_both_all_or_nothing', () => {
     expect(calls).toEqual([studentOut, answerOut]);
     expect(existsSync(studentOut)).toBe(false);
     expect(existsSync(answerOut)).toBe(false);
+  });
+});
+
+describe('monthly_exam_r12a_pdf_merge_keeps_dt_and_paper_sources_per_paper', () => {
+  const clinic = (ref: string, sub: string, code: string) => ({
+    kind: 'clinic_scope' as const,
+    ref,
+    printItems: [{ paper_type: 'similar', examset_title: '유사 클리닉', examset_type: '유형다지기', sub_title: sub, test_code: code, exam_list: [{ exam_no: 1, lecture_key: 1, pat_no: 1, sel_type: 'obj' }] }],
+  });
+  const paper = (ref: string, header: Record<string, unknown>) => ({
+    kind: 'paper' as const,
+    ref,
+    printItems: [{ paper_type: 'test', ...header, exam_list: [{ exam_no: 1, lecture_key: 2, pat_no: 2, sel_type: 'obj' }] }],
+  });
+  const DT = { examset_title: '[(2022 개정) 초5] DT/ZT', examset_type: 'DT/ZT', sub_title: '1-6-4 평행사변형', test_code: 'SYNDT' };
+  const BOOK = { examset_title: '[(2022 개정) 초5] 실력쌓기', examset_type: '실력쌓기', sub_title: '[가우스] 6-5 마름모', test_code: 'SYNBK' };
+
+  test('monthly_exam_r12a_pdf_merge_keeps_dt_and_paper_sources_per_paper: a DT/ZT paper never joins a merge and a book paper joins only with --allow-paper-sources', () => {
+    const refusalOf = (fn: () => unknown) => {
+      try {
+        fn();
+        return 'none';
+      } catch (e) {
+        return (e as { reasonCode?: string }).reasonCode;
+      }
+    };
+    const c1 = clinic('scope:1', '[유형다지기] [가우스] 6-4 평행사변형 - 홍길동', 'CL1');
+    const c2 = clinic('scope:2', '[실력쌓기] [가우스] 6-5 마름모 - 홍길동', 'CL2');
+    expect(refusalOf(() => mergePrintSources([paper('paper:1', DT), c1], { schoolKey: '88001' }))).toBe('paper_merge_dt_source');
+    expect(refusalOf(() => mergePrintSources([c1, paper('paper:1', DT)], { schoolKey: '88001', allowPaperSources: true }))).toBe('paper_merge_dt_source');
+    expect(refusalOf(() => mergePrintSources([c1, paper('paper:2', BOOK)], { schoolKey: '88001' }))).toBe('paper_merge_non_clinic_source');
+    // Clinics only: the clinic title and no code of any one source.
+    const clinics = mergePrintSources([c1, c2], { schoolKey: '88001' });
+    expect(clinics.studentItem.examset_title).toBe('통합 클리닉 [유사]');
+    expect(clinics.studentItem.test_code).toBeUndefined();
+    // A book paper on purpose: a neutral title, still no code.
+    const mixed = mergePrintSources([c1, paper('paper:2', BOOK)], { schoolKey: '88001', allowPaperSources: true });
+    expect(mixed.studentItem.examset_title).toBe('통합 문제지');
+    expect(mixed.studentItem.test_code).toBeUndefined();
+    // One DT/ZT paper alone is its own output: its title and code stay.
+    const single = mergePrintSources([paper('paper:1', DT)], { schoolKey: '88001' });
+    expect(single.studentItem.examset_title).toBe('[(2022 개정) 초5] DT/ZT');
+    expect(single.studentItem.test_code).toBe('SYNDT');
   });
 });
 
