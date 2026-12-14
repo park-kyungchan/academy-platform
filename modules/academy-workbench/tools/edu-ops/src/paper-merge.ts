@@ -103,6 +103,28 @@ export interface MergePrintOptions {
   subTitle?: string;
   answerTitle?: string;
   studentName?: string;
+  /**
+   * A merge of several sources takes clinic papers only (saved clinic reprints, or files whose print items are clinic papers).
+   * With this flag a non-clinic paper (a book section paper) may join; a DT/ZT paper never does (R12a).
+   */
+  allowPaperSources?: boolean;
+}
+
+/** `paper_type` values of the clinic print items the LMS answers (similar, advance and wrong-note papers). */
+export const CLINIC_PAPER_TYPES: ReadonlySet<string> = new Set(['similar', 'advance', 'incorrect']);
+
+const itemText = (item: Record<string, unknown>, key: string): string => (typeof item[key] === 'string' ? (item[key] as string) : '');
+
+/** True when a print item is an original DT/ZT paper (its codes answer 1:1 in the LMS, so it is printed per paper, never merged). */
+export function isDtZtPrintItem(item: Record<string, unknown>): boolean {
+  return /DT\s*\/\s*ZT/i.test(`${itemText(item, 'examset_type')} ${itemText(item, 'examset_title')} ${itemText(item, 'sub_title')}`);
+}
+
+/** A clinic source: a saved clinic reprint, or a source whose every printable item is a clinic paper (`paper_type` similar/advance/incorrect). */
+export function isClinicMergeSource(src: Pick<MergeSourceInput, 'kind' | 'printItems'>): boolean {
+  if (src.kind === 'clinic_attempt' || src.kind === 'clinic_scope') return true;
+  const printable = src.printItems.filter((i) => i.paper_type !== 'answer');
+  return printable.length > 0 && printable.every((i) => CLINIC_PAPER_TYPES.has(String(i.paper_type)));
 }
 
 export interface MergeSourceSummary {
@@ -746,6 +768,28 @@ export function mergePrintSources(
   if (!Number.isInteger(answerSpacer) || answerSpacer < 0 || answerSpacer > 20) {
     refuse('invalid_input', 'invalid_arguments', ['answer_spacer'], 'answer_spacer must be an integer 0..20.');
   }
+  // R12a: an original DT/ZT paper (or, without --allow-paper-sources, any non-clinic paper) is never merged with other sources:
+  // the merged paper would carry the first source's title and code, which no longer answer 1:1 in the LMS.
+  if (sources.length > 1) {
+    for (const src of sources) {
+      if (src.printItems.some((item) => isDtZtPrintItem(item))) {
+        refuse(
+          'invalid_input',
+          'paper_merge_dt_source',
+          [src.ref],
+          'A DT/ZT paper prints per paper (its codes answer 1:1 in the LMS): render it alone (pdf merge with that one source, or lesson apply), never merged.',
+        );
+      }
+      if (!options.allowPaperSources && !isClinicMergeSource(src)) {
+        refuse(
+          'invalid_input',
+          'paper_merge_non_clinic_source',
+          [src.ref],
+          'A merge of several sources takes clinic papers only; pass --allow-paper-sources to add a book section paper on purpose, or render the paper alone.',
+        );
+      }
+    }
+  }
   const stampMode: SectionStampMode = options.sectionStamp ?? 'auto';
   if (!(SECTION_STAMP_MODES as readonly string[]).includes(stampMode)) {
     refuse(
@@ -873,6 +917,8 @@ export function mergePrintSources(
   delete base.user_list;
   delete base.score;
   delete base.exam_count;
+  // A merged paper of several sources is not an LMS paper: no source's printed code may stand for it.
+  if (sources.length > 1) delete base.test_code;
 
   const createAnswer: 0 | 1 = options.createAnswer ?? 0;
   if (createAnswer === 0) {
@@ -888,7 +934,9 @@ export function mergePrintSources(
   const defaultTitle =
     sources.length === 1 && typeof baseMeta.examset_title === 'string' && baseMeta.examset_title.trim()
       ? baseMeta.examset_title.trim()
-      : '통합 클리닉 [유사]';
+      : sources.every((s) => isClinicMergeSource(s))
+        ? '통합 클리닉 [유사]'
+        : '통합 문제지';
   const defaultSubTitle =
     sources.length === 1
       ? sourceSummaries[0]!.derivedLabel

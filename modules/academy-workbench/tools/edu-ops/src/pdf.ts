@@ -94,7 +94,7 @@ export const PDF_FLAG_SPEC = {
 } as const;
 
 export const PDF_MERGE_FLAG_SPEC = {
-  booleans: new Set(['dry-run', 'preview', 'no-fallback-on-busy']),
+  booleans: new Set(['dry-run', 'preview', 'no-fallback-on-busy', 'allow-paper-sources']),
   values: new Set([
     'source',
     'clinic',
@@ -720,6 +720,7 @@ export async function runPdfMerge(
     subTitle: str('sub-title'),
     answerTitle: str('answer-title'),
     studentName: str('student-name'),
+    allowPaperSources: flags['allow-paper-sources'] === true,
   });
 
   const principal = { schoolKey, teacherKey };

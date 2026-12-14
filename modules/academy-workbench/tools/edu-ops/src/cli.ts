@@ -35,6 +35,7 @@ import {
   type ExamCommandRuntime,
 } from './exam.ts';
 import { formatCliOutput } from './format.ts';
+import { writeAllSync } from './stdout.ts';
 import {
   PDF_FLAG_SPEC,
   PDF_MERGE_FLAG_SPEC,
@@ -81,7 +82,30 @@ import {
   inspectRuntimeHealth,
   loadPrincipalFromEnv,
 } from './runner.ts';
-import { DEFAULT_WORKER_STORE_DIR, delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
+import { DEFAULT_WORKER_STORE_DIR, WORKER_FILES_DIR, delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
+import {
+  applyLessonLms,
+  approvedClinics,
+  defaultLessonOutDir,
+  lessonApplyAnswer,
+  loadLessonPlan,
+  renderLessonOutputs,
+  runLessonPlan,
+  writeNewFile,
+  LESSON_STAGE_SCHEMA,
+  type ClinicServiceOptions,
+  type LessonStage,
+} from './lesson.ts';
+import {
+  createPcIppTransport,
+  resolvePrintConfig,
+  runPrintApply,
+  runPrintPlan,
+  runPrintStatus,
+  type IppTransport,
+} from './print.ts';
+import type { CommandRunner } from './raster-pdf.ts';
+import type { ClinicPaperBackend } from '../../academy-mcp/src/clinic-write-tools.ts';
 import {
   EDU_OPS_VERSION,
   EXIT_OK,
@@ -124,6 +148,27 @@ export interface CliRuntimeOverrides {
   euid?: number;
   /** Tests only: the uid 10000 worker launch `pdf merge` uses for `--paper-no` reads as root. */
   isolatedWorker?: typeof delegateToIsolatedWorker;
+  /** Tests only: the gated clinic write port, its ledger and reprint/evidence directories of `lesson`. */
+  lesson?: {
+    ledgerPath?: string | null;
+    reprintRoot?: string | null;
+    evidenceRoot?: string | null;
+    clinicBackend?: ClinicPaperBackend;
+    /** Where root's `lesson apply` expects the worker's stage file (default the worker files directory). */
+    stageDir?: string;
+  };
+  /** Tests only: the IPP transport, clock, sleep, poppler runner and config files of `print`. */
+  print?: {
+    transport?: IppTransport;
+    sleep?: (ms: number) => Promise<void>;
+    run?: CommandRunner;
+    skipPrinterState?: boolean;
+    envFilePath?: string | null;
+    usePdfEnvFile?: boolean;
+    busyBackoffMs?: number[];
+    pollIntervalMs?: number;
+    pollTimeoutMs?: number;
+  };
 }
 
 export interface CliOutput {
@@ -332,6 +377,8 @@ Flags:
   --paper-no <n>         Filter by paper_no (also used with --testing-no without <student>)
   --unit <code>          Filter by unit code
   --items                Batch-hydrate item-level O/X and item labels (lectureKey, patNo, score) for all rows
+  --out <file>           Write the whole answer to a new 0600 file (as root under /var/lib/academy-read/edu-ops/files/);
+                         stdout then carries a short receipt (out, bytes, totalCount)
   --teacher <teacherKey> Colleague/transfer read scope
   --answers              Include per-item answer sheet`,
   paper: `Usage: edu-ops paper [show] [<paperNo|code>] [flags]
@@ -667,6 +714,38 @@ roster name; without --student-name the name is read from the branch roster by k
   'report official': `Usage: edu-ops report official --view <viewName> [--param key=value ...]
 
 Direct JSON ReportViewServlet read (0 writes). --param is repeatable.`,
+  lesson: `Usage: edu-ops lesson plan <student> [flags] | edu-ops lesson apply --plan <f> --gate G1 --approve <sha> [flags]
+
+One student's lesson run with two gates (specs/edu-ops/lesson-and-print.md).
+  plan <student>        Read-only: previous lesson + homework verbatim, prestudy waiting, item-level section results,
+                        clinic candidates (distinct wrong pat_no per section, newest first), DT/ZT papers not yet taken.
+                        Emits G1 (clinic saves) and G2 (print list), each with its planSha256.
+    --date <YYYY-MM-DD>       Lesson date (default: today, Asia/Seoul)
+    --since <YYYY-MM-DD>      Clinic candidate window start (default: date - 14 days)
+    --clinic-items <min>-<max> Take whole sections newest first up to this many predicted items
+    --dt-max-reads <n>        Paper headers read at most for the DT/ZT search (default 16; cache first)
+    --out <file>              Write the plan (new 0600 file; as root under /var/lib/academy-read/edu-ops/files/)
+  apply --plan <f> --gate G1 --approve <G1 planSha256>
+                        Per clinic: fresh review, then the gated save (printPdf false) with read-only readback;
+                        then one merged clinic paper (section labels, student + answer) and every DT/ZT paper per
+                        paper (student_paper + answer_paper originals, never merged). Lists the PDFs for G2.
+    --only <testingNo,...>    A subset of the approved G1 clinics
+    --out-dir <dir>           Where the PDFs go (default: next to the plan)
+    --dispose d4|d2|d6|line   Merged clinic layout (default d4)
+    --target auto|pc|gcp      PDF router target
+    --no-render               Save the clinics only`,
+  print: `Usage: edu-ops print plan --file <pdf>... | print apply --plan <f> --approve <sha> | print status [--printer]
+
+Prints local PDFs on the academy IPP printer through the teacher PC (specs/edu-ops/lesson-and-print.md).
+  plan --file <pdf>... [--sides one-sided|two-sided-long-edge|two-sided-short-edge] [--color color|monochrome] [--copies n] [--plan-out f]
+                        Rasterizes every PDF at 300 dpi into an image-only PDF and emits planSha256 (0 print jobs).
+                        Defaults: two-sided-long-edge, color, 1 copy.
+  apply --plan <f> --approve <planSha256> [--resend-uncertain]
+                        Persistent host queue: one job at a time, 0x0507 busy retried with backoff, job-state polled to
+                        completed/aborted; a re-run resumes and never resends a completed job.
+  status [--batch <sha>] [--printer]
+                        Queue rows; --printer adds Get-Printer-Attributes and Get-Jobs (read-only).
+Config: EDU_OPS_PRINT_PRINTER_HOST (or /etc/agent-platform/edu-ops-print.env); the PC from the pc-executor config.`,
   'item-bank': `Usage: edu-ops item-bank <categories|types|totals|list|lectures|text|usage> [flags]
 
 Direct-DB item bank commands (Tier 0 cached, 0 writes).
@@ -761,6 +840,14 @@ Interactive Monthly Exam Commands (fa testgubun: 1161=현행 월말평가, 1260=
   pdf merge --clinic <id> ... --output <pdf> [--variant <student|answer|both>]
                                         Merge saved clinic papers & existing papers with section badges and layout options
   pdf vm-start | vm-stop                Explicitly start or stop Tier 2 GCP Seoul Windows VM (15m idle auto-stop)
+
+Lesson Run & Printing (gated):
+  lesson plan <student> [--out f]       Read-only S0-S3, S7 plan with gates G1 (clinics) and G2 (print list)
+  lesson apply --plan f --gate G1 --approve <sha>
+                                        Clinic saves (gated write path) + merged clinic PDF + DT/ZT originals per paper
+  print plan --file <pdf>...            Rasterized print batch -> planSha256 (defaults two-sided-long-edge, color)
+  print apply --plan f --approve <sha>  Host print queue (one job at a time, busy backoff, resume, no resend)
+  print status [--printer]              Queue rows and printer jobs (read-only IPP)
 
 Key Refusal Codes (structured JSON with causeClass/reasonCode/checked/nextAction; never auto-retry unchanged):
   alimtalk_already_sent      Duplicate StudyReport dispatch blocked unless --allow-resend is explicitly approved
@@ -1214,6 +1301,7 @@ export async function runCli(
             'teacher',
             'student-key',
             'student-name',
+            'out',
           ]),
         });
         format = resolveOutputFormat(parsed.flags);
@@ -1233,6 +1321,13 @@ export async function runCli(
           includeAnswers: boolFlag(parsed.flags, 'answers'),
           includeItems: boolFlag(parsed.flags, 'items'),
         });
+        const assessOut = strFlag(parsed.flags, 'out');
+        if (assessOut) {
+          // Large answers (--items is often > 200 KB) go to a new 0600 file; stdout carries a short receipt.
+          const body = JSON.stringify({ ok: true, status: 'ok', schemaVersion: SCHEMA_VERSION, command: 'assessments', cache: res.cache, data: res.data }, null, 2) + '\n';
+          writeNewFile(assessOut, body);
+          return finish('assessments', { out: assessOut, bytes: Buffer.byteLength(body), totalCount: res.data.totalCount ?? null }, res.cache);
+        }
         return finish('assessments', res.data, res.cache);
       }
 
@@ -1788,6 +1883,195 @@ export async function runCli(
         return finish(`pdf ${sub}`, data);
       }
 
+      // ---- lesson plan|apply|apply-lms ----
+      if (cmd === 'lesson') {
+        const sub = rest[0];
+        const lessonOpts: ClinicServiceOptions = {
+          ...(overrides.lesson && 'ledgerPath' in overrides.lesson ? { ledgerPath: overrides.lesson.ledgerPath } : {}),
+          ...(overrides.lesson && 'reprintRoot' in overrides.lesson ? { reprintRoot: overrides.lesson.reprintRoot } : {}),
+          ...(overrides.lesson && 'evidenceRoot' in overrides.lesson ? { evidenceRoot: overrides.lesson.evidenceRoot } : {}),
+          ...(overrides.lesson?.clinicBackend ? { backend: overrides.lesson.clinicBackend } : {}),
+          ...(overrides.now ? { now: overrides.now } : {}),
+        };
+        if (sub === 'plan') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['date', 'since', 'clinic-items', 'dt-max-reads', 'out', 'student-key', 'student-name']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 1, 'lesson plan');
+          const sel = parseStudentSelectorArg(parsed.positionals[0]);
+          if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+          if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+          if (!sel.studentKey && !sel.studentName) {
+            refuse('invalid_input', 'student_selector_required', ['lesson plan'], 'Pass <student> key or name.');
+          }
+          const since = strFlag(parsed.flags, 'since');
+          if (since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(since)) refuse('invalid_input', 'since_invalid', ['--since'], 'Use --since YYYY-MM-DD.');
+          const rangeRaw = strFlag(parsed.flags, 'clinic-items');
+          let range: { min: number; max: number } | undefined;
+          if (rangeRaw !== undefined) {
+            const m = /^(\d{1,3})-(\d{1,3})$/.exec(rangeRaw);
+            if (!m || Number(m[1]) < 1 || Number(m[1]) > Number(m[2])) refuse('invalid_input', 'clinic_items_invalid', ['--clinic-items'], 'Use --clinic-items <min>-<max>, e.g. 10-15.');
+            range = { min: Number(m[1]), max: Number(m[2]) };
+          }
+          const out = strFlag(parsed.flags, 'out');
+          const plan = await runLessonPlan(buildRuntime(parsed.flags), {
+            ...sel,
+            date: strFlag(parsed.flags, 'date'),
+            since,
+            range,
+            dtMaxReads: intFlag(parsed.flags, 'dt-max-reads'),
+            ...('ledgerPath' in lessonOpts ? { ledgerPath: lessonOpts.ledgerPath } : {}),
+            ...('reprintRoot' in lessonOpts ? { reprintRoot: lessonOpts.reprintRoot } : {}),
+          });
+          if (out) {
+            writeNewFile(out, JSON.stringify(plan, null, 2) + '\n');
+            return finish('lesson plan', {
+              out,
+              date: plan.date,
+              studentKey: plan.student.studentKey,
+              previousLesson: plan.s0.previousLesson ?? null,
+              prestudyWaiting: plan.s1.waitingCount,
+              clinics: plan.gates.G1.clinics.map((c) => ({ testingNo: c.testingNo, label: c.label, predictedItems: c.predictedItems, wrongOrdinals: c.wrongOrdinals })),
+              dtPapers: plan.s7.papers.map((p) => ({ paperNo: p.paperNo, paperCode: p.paperCode, section: p.section, variant: p.variant })),
+              dtNotFound: plan.s7.notFound,
+              G1: { planSha256: plan.gates.G1.planSha256, expiresAt: plan.gates.G1.expiresAt },
+              G2: { planSha256: plan.gates.G2.planSha256, docs: plan.gates.G2.docs.length },
+              lmsCalls: plan.lmsCalls,
+            });
+          }
+          return finish('lesson plan', plan as unknown as Record<string, unknown>);
+        }
+        if (sub === 'apply' || sub === 'apply-lms') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(['no-render', 'no-fallback-on-busy']),
+            values: new Set(['plan', 'gate', 'approve', 'only', 'out', 'out-dir', 'dispose', 'target', 'backend']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, `lesson ${sub}`);
+          const planPath = strFlag(parsed.flags, 'plan');
+          if (!planPath) refuse('invalid_input', 'lesson_plan_required', ['--plan'], 'Pass --plan <lesson plan file>.');
+          const plan = loadLessonPlan(planPath);
+          const onlyRaw = strFlag(parsed.flags, 'only');
+          const only = onlyRaw ? onlyRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+          const gate = strFlag(parsed.flags, 'gate') ?? '';
+          const approve = strFlag(parsed.flags, 'approve') ?? '';
+          const nowMs = (overrides.now ?? Date.now)();
+          // Every refusal from the plan, the gate and the approval comes before any LMS request or worker launch.
+          const clinics = approvedClinics(plan, gate, approve, only, nowMs);
+          if (sub === 'apply-lms') {
+            const stage = await applyLessonLms(buildRuntime(parsed.flags), plan, clinics, lessonOpts);
+            const out = strFlag(parsed.flags, 'out');
+            if (out) writeNewFile(out, JSON.stringify(stage) + '\n');
+            return finishWrite('lesson apply-lms', { ...(stage as unknown as Record<string, unknown>), ...(out ? { out } : {}) }, stage.uncertain ? 'clinic_save_unverified' : null);
+          }
+          const euidLesson = overrides.euid ?? process.getuid?.() ?? -1;
+          const rootLesson = euidLesson === 0 && !overrides.transport && !overrides.credential && !overrides.lesson?.clinicBackend;
+          let stage: LessonStage;
+          if (rootLesson) {
+            // As root the LMS part runs in the uid 10000 worker (account lock, owner session, ledger of uid 10000);
+            // the lock is released before any PC render, which root runs credential-free like pdf merge.
+            const stagePath = `${overrides.lesson?.stageDir ?? WORKER_FILES_DIR}/lesson-stage-${plan.gates.G1.planSha256.slice(0, 12)}-${nowMs}.json`;
+            const workerArgs = ['lesson', 'apply-lms', '--plan', planPath, '--gate', gate, '--approve', approve, ...(onlyRaw ? ['--only', onlyRaw] : []), '--out', stagePath, '--json'];
+            const res = (overrides.isolatedWorker ?? delegateToIsolatedWorker)(workerArgs, env, { storeDir: DEFAULT_WORKER_STORE_DIR });
+            if (res.exitCode !== 0) return { exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr };
+            try {
+              stage = JSON.parse(readFileSync(stagePath, 'utf8')) as LessonStage;
+            } catch {
+              return refuse('system_error', 'lesson_stage_unreadable', [stagePath], 'The worker answered but its stage file cannot be read; inspect it before any retry (never re-run the saves).');
+            }
+            if (stage.schema !== LESSON_STAGE_SCHEMA || stage.planG1 !== plan.gates.G1.planSha256) {
+              refuse('parser_drift', 'lesson_stage_unreadable', [stagePath], 'The stage file does not belong to this plan.');
+            }
+          } else {
+            stage = await applyLessonLms(buildRuntime(parsed.flags), plan, clinics, lessonOpts);
+          }
+          let outputs = null;
+          if (!boolFlag(parsed.flags, 'no-render') && !stage.uncertain) {
+            const routerFlags: Record<string, string | boolean> = {};
+            for (const k of ['target', 'backend'] as const) if (strFlag(parsed.flags, k)) routerFlags[k] = strFlag(parsed.flags, k)!;
+            if (boolFlag(parsed.flags, 'no-fallback-on-busy')) routerFlags['no-fallback-on-busy'] = true;
+            outputs = await renderLessonOutputs(stage, {
+              outDir: strFlag(parsed.flags, 'out-dir') ?? defaultLessonOutDir(planPath, plan),
+              ...(overrides.env !== undefined ? { env: overrides.env } : {}),
+              pdfDeps: overrides.pdfDeps,
+              routerFlags,
+              reprintRoot: 'reprintRoot' in lessonOpts ? lessonOpts.reprintRoot : undefined,
+              dispose: strFlag(parsed.flags, 'dispose'),
+              allowHostPrincipalDefault: overrides.env === undefined,
+            });
+          }
+          return finishWrite('lesson apply', lessonApplyAnswer(plan, stage, outputs), stage.uncertain ? 'clinic_save_unverified' : null);
+        }
+        refuse('invalid_input', 'unknown_subcommand', ['lesson'], 'Use "edu-ops lesson plan <student>" or "edu-ops lesson apply --plan <f> --gate G1 --approve <sha>".');
+      }
+
+      // ---- print plan|apply|status ----
+      if (cmd === 'print') {
+        const sub = rest[0];
+        const parsed = parseFlagsStrict(rest.slice(1), {
+          booleans: new Set(['printer', 'resend-uncertain']),
+          values: new Set(['file', 'sides', 'color', 'copies', 'plan-out', 'plan', 'approve', 'batch', 'printer-host', 'printer-port', 'printer-path']),
+          repeatable: new Set(['file']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 0, `print ${sub ?? ''}`.trim());
+        // The print queue is the host's (root's) store, never the academy_read SQLite file.
+        const printStore = strFlag(parsed.flags, 'store-dir') ?? overrides.storeDir ?? env.EDU_OPS_STORE_DIR ?? DEFAULT_STORE_DIR;
+        const cfg = () =>
+          resolvePrintConfig(
+            { printerHost: strFlag(parsed.flags, 'printer-host'), printerPort: strFlag(parsed.flags, 'printer-port'), printerPath: strFlag(parsed.flags, 'printer-path') },
+            env,
+            {
+              ...(overrides.print && 'envFilePath' in overrides.print ? { envFilePath: overrides.print.envFilePath } : {}),
+              ...(overrides.print?.usePdfEnvFile !== undefined ? { usePdfEnvFile: overrides.print.usePdfEnvFile } : {}),
+            },
+          );
+        const deps = {
+          ...(overrides.print?.transport ? { transport: overrides.print.transport } : {}),
+          ...(overrides.print?.sleep ? { sleep: overrides.print.sleep } : {}),
+          ...(overrides.print?.run ? { run: overrides.print.run } : {}),
+          ...(overrides.print?.skipPrinterState ? { skipPrinterState: true } : {}),
+          ...(overrides.now ? { now: overrides.now } : {}),
+        };
+        if (sub === 'plan') {
+          const files = Array.isArray(parsed.flags.file) ? (parsed.flags.file as string[]) : [];
+          const config = cfg();
+          let transport = deps.transport;
+          if (!transport && config.pc && !deps.skipPrinterState) transport = createPcIppTransport(config);
+          const data = await runPrintPlan(
+            { files, sides: strFlag(parsed.flags, 'sides'), color: strFlag(parsed.flags, 'color'), copies: intFlag(parsed.flags, 'copies'), planOut: strFlag(parsed.flags, 'plan-out'), storeDir: printStore, config },
+            { ...deps, ...(transport ? { transport } : {}) },
+          );
+          return finish('print plan', data);
+        }
+        if (sub === 'apply') {
+          const planPath = strFlag(parsed.flags, 'plan');
+          if (!planPath) refuse('invalid_input', 'print_plan_required', ['--plan'], 'Pass --plan <print plan file>.');
+          const data = await runPrintApply(
+            {
+              planPath,
+              approve: strFlag(parsed.flags, 'approve') ?? '',
+              storeDir: printStore,
+              config: cfg(),
+              resendUncertain: boolFlag(parsed.flags, 'resend-uncertain'),
+              ...(overrides.print?.busyBackoffMs ? { busyBackoffMs: overrides.print.busyBackoffMs } : {}),
+              ...(overrides.print?.pollIntervalMs !== undefined ? { pollIntervalMs: overrides.print.pollIntervalMs } : {}),
+              ...(overrides.print?.pollTimeoutMs !== undefined ? { pollTimeoutMs: overrides.print.pollTimeoutMs } : {}),
+            },
+            deps,
+          );
+          return finish('print apply', data);
+        }
+        if (sub === 'status') {
+          const wantPrinter = boolFlag(parsed.flags, 'printer');
+          const data = await runPrintStatus({ storeDir: printStore, batch: strFlag(parsed.flags, 'batch'), config: wantPrinter ? cfg() : null, printer: wantPrinter }, deps);
+          return finish('print status', data);
+        }
+        refuse('invalid_input', 'unknown_subcommand', ['print'], 'Use "edu-ops print plan|apply|status".');
+      }
+
       // ---- report book|official ----
       if (cmd === 'report') {
         const sub = rest[0];
@@ -2010,7 +2294,8 @@ if (import.meta.main) {
   } else {
     result = await runCli(argv);
   }
-  if (result.stdout) process.stdout.write(result.stdout);
-  if (result.stderr) process.stderr.write(result.stderr);
+  // Synchronous whole writes: process.exit right after process.stdout.write cut piped output at 64 KiB.
+  if (result.stdout) writeAllSync(1, result.stdout);
+  if (result.stderr) writeAllSync(2, result.stderr);
   process.exit(result.exitCode);
 }

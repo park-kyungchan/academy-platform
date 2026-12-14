@@ -1592,6 +1592,17 @@ export class AcademyReadCache {
     tx(rows);
   }
 
+  /** Lesson rows of one student before a date, newest first (Tier 1 rows written by `dailyrecord get`). */
+  queryLessonRecordsBefore(studentId: string, beforeDate: string, limit = 20): LessonRecordRow[] {
+    return this.#db
+      .query(
+        `SELECT source_namespace, student_id, lesson_date, row_ordinal, course_id, course_label, membership_key, record_key,
+                attendance, attendance_label, progress, homework, lesson_memo, daily_test_assessment, previous_homework_assessment, cut_fields
+         FROM object_lesson_record WHERE student_id = ? AND lesson_date < ? ORDER BY lesson_date DESC, row_ordinal ASC LIMIT ?`,
+      )
+      .all(studentId, beforeDate, limit) as LessonRecordRow[];
+  }
+
   upsertCismWeeklyRecords(rows: readonly CismWeeklyRecordRow[]): void {
     const observedAt = formatIsoTimestamp(this.#now());
     const stmt = this.#db.query(

@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -571,6 +571,25 @@ describe('edu_ops_r3b_r6a_item_level_attempt_results_and_audit_tables', () => {
       wrong_ordinals: '2',
       wrong_lecture_keys: ['140002'],
     });
+
+    // edu_ops_r5_large_output_never_cut_when_piped: --out writes the whole answer to a new 0600 file, stdout a receipt.
+    const outFile = join(storeDir, 'assessments-items.json');
+    const rOut = await runCli(
+      ['assessments', '77001', '--since', '2026-10-01', '--end-date', '2026-10-16', '--items', '--out', outFile, '--store-dir', storeDir],
+      o,
+    );
+    expect(rOut.exitCode).toBe(EXIT_OK);
+    const receipt = JSON.parse(rOut.stdout).data;
+    expect(receipt.out).toBe(outFile);
+    const written = JSON.parse(readFileSync(outFile, 'utf8'));
+    expect(written.data.results).toHaveLength(4);
+    expect(receipt.bytes).toBe(Buffer.byteLength(readFileSync(outFile, 'utf8')));
+    expect(statSync(outFile).mode & 0o777).toBe(0o600);
+    const rOutAgain = await runCli(
+      ['assessments', '77001', '--since', '2026-10-01', '--end-date', '2026-10-16', '--out', outFile, '--store-dir', storeDir],
+      o,
+    );
+    expect(JSON.parse(rOutAgain.stdout).reasonCode).toBe('output_exists');
 
     // Subsequent plain `assessments 77001` (WITHOUT --items) hits Tier 1 cache with 0 LMS calls AND carries verified items!
     const beforeWarm = calls.length;
