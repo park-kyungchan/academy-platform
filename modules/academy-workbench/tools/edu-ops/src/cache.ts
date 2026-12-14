@@ -14,6 +14,16 @@ import {
   writeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import {
+  parsePaperItems,
+  toPaperItemRows,
+  type AttemptItemResult,
+  type AttemptItemRow,
+  type AttemptItemSourceCall,
+  type AttemptItemType,
+  type PaperItemMeta,
+  type PaperItemRow,
+} from './attempt-items.ts';
 import { ONT_BIN } from './runner.ts';
 import {
   ACADEMY_READ_SCHEMA_VERSION,
@@ -88,6 +98,27 @@ export interface StudentWrongBankRow {
   paper_no: string;
   paper_title: string;
   wrong_ordinals: string;
+}
+
+export interface StudentWrongItemRow {
+  taken_date: string;
+  ass_no: string;
+  testing_no: string;
+  paper_no: string;
+  paper_title: string;
+  ordinal: number;
+  lecture_key: string | null;
+  outer_lecture_key: string | null;
+  pat_no: string | null;
+  pat_name: string | null;
+  item_type: AttemptItemType | null;
+  difficulty: number | null;
+  max_score: number | null;
+  score: number | null;
+  result: AttemptItemResult;
+  source_call: AttemptItemSourceCall;
+  observed_at: string;
+  has_item_text: boolean;
 }
 
 export interface AlimtalkDedupRow {
@@ -598,6 +629,48 @@ export class AcademyReadCache {
         synced_at_ms INTEGER NOT NULL,
         watermark_value TEXT
       );
+
+      CREATE TABLE IF NOT EXISTS object_paper_item (
+        pk TEXT PRIMARY KEY,
+        paper_no TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        lecture_key TEXT,
+        outer_lecture_key TEXT,
+        pat_no TEXT,
+        pat_name TEXT,
+        item_type TEXT,
+        difficulty INTEGER,
+        unit_name TEXT,
+        max_score REAL,
+        observed_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_paper_item_paper ON object_paper_item(paper_no);
+      CREATE INDEX IF NOT EXISTS idx_paper_item_lecture ON object_paper_item(lecture_key);
+
+      CREATE TABLE IF NOT EXISTS object_attempt_item (
+        pk TEXT PRIMARY KEY,
+        student_id TEXT NOT NULL,
+        testing_no TEXT NOT NULL,
+        paper_no TEXT,
+        ass_no TEXT,
+        ordinal INTEGER NOT NULL,
+        lecture_key TEXT,
+        outer_lecture_key TEXT,
+        pat_no TEXT,
+        pat_name TEXT,
+        item_type TEXT,
+        difficulty INTEGER,
+        max_score REAL,
+        score REAL,
+        result TEXT NOT NULL,
+        source_call TEXT NOT NULL,
+        observed_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_attempt_item_student_testing ON object_attempt_item(student_id, testing_no);
+      CREATE INDEX IF NOT EXISTS idx_attempt_item_testing ON object_attempt_item(testing_no);
+      CREATE INDEX IF NOT EXISTS idx_attempt_item_lecture ON object_attempt_item(lecture_key);
+      CREATE INDEX IF NOT EXISTS idx_attempt_item_student_result ON object_attempt_item(student_id, result, lecture_key);
+      CREATE INDEX IF NOT EXISTS idx_attempt_item_student_pat ON object_attempt_item(student_id, pat_no, result);
     `);
 
     this.#db
@@ -641,16 +714,139 @@ export class AcademyReadCache {
   sqlStudentWrongBank(studentId: string, since: string | null = null): StudentWrongBankRow[] {
     return this.#db
       .query(
-        `SELECT taken_date AS taken_date, ass_no AS ass_no, testing_no AS testing_no,
-                coalesce(paper_no, '') AS paper_no, paper_title AS paper_title,
-                wrong_ordinals AS wrong_ordinals
-         FROM object_assessment_result
-         WHERE student_id = ? AND coalesce(wrong_ordinals, '') != ''
-           AND (? IS NULL OR taken_date >= ?)
-         ORDER BY taken_date DESC, testing_no DESC
+        `WITH item_wrongs AS (
+           SELECT student_id, testing_no,
+                  group_concat(ordinal, ', ') AS wrong_ordinals
+           FROM (
+             SELECT student_id, testing_no, ordinal
+             FROM object_attempt_item
+             WHERE student_id = ? AND result = 'X'
+             ORDER BY testing_no ASC, ordinal ASC
+           )
+           GROUP BY student_id, testing_no
+         )
+         SELECT r.taken_date AS taken_date,
+                r.ass_no AS ass_no,
+                r.testing_no AS testing_no,
+                coalesce(r.paper_no, '') AS paper_no,
+                r.paper_title AS paper_title,
+                coalesce(iw.wrong_ordinals, r.wrong_ordinals, '') AS wrong_ordinals
+         FROM object_assessment_result r
+         LEFT JOIN item_wrongs iw
+           ON iw.student_id = r.student_id AND iw.testing_no = r.testing_no
+         WHERE r.student_id = ?
+           AND coalesce(iw.wrong_ordinals, r.wrong_ordinals, '') != ''
+           AND (? IS NULL OR r.taken_date >= ?)
+         ORDER BY r.taken_date DESC, r.testing_no DESC
          LIMIT 100`,
       )
-      .all(studentId, since, since) as StudentWrongBankRow[];
+      .all(studentId, studentId, since, since) as StudentWrongBankRow[];
+  }
+
+  /** Item-level wrong history joined with assessment metadata, Tier 0 paper/item-bank labels, and Tier 0 item_bank_text presence. */
+  sqlStudentWrongItems(studentId: string, since: string | null = null, limit = 200): StudentWrongItemRow[] {
+    return this.queryStudentItemAudit({
+      studentId,
+      result: 'X',
+      since,
+      limit,
+    });
+  }
+
+  /** Item-label audit query across all cached attempt × item rows for one student (with retroactive Tier 0 enrichment). */
+  queryStudentItemAudit(filter: {
+    studentId: string;
+    lectureKey?: string | null;
+    patNo?: string | null;
+    result?: AttemptItemResult | null;
+    since?: string | null;
+    limit?: number;
+  }): StudentWrongItemRow[] {
+    const where: string[] = ['ai.student_id = ?'];
+    const args: Array<string | number | null> = [filter.studentId];
+    if (filter.result) {
+      where.push('ai.result = ?');
+      args.push(filter.result);
+    }
+    if (filter.lectureKey) {
+      where.push('ai.lecture_key = ?');
+      args.push(filter.lectureKey);
+    }
+    if (filter.patNo) {
+      where.push('coalesce(ai.pat_no, pi.pat_no, ib.type_code) = ?');
+      args.push(filter.patNo);
+    }
+    if (filter.since) {
+      where.push("coalesce(ar.taken_date, substr(ai.observed_at, 1, 10)) >= ?");
+      args.push(filter.since);
+    }
+    const cap = Math.max(1, Math.min(500, filter.limit ?? 200));
+    args.push(cap);
+
+    const rows = this.#db
+      .query(
+        `WITH ar_one AS (
+           SELECT student_id, testing_no,
+                  max(taken_date) AS taken_date,
+                  max(ass_no) AS ass_no,
+                  max(paper_no) AS paper_no,
+                  max(paper_title) AS paper_title
+           FROM object_assessment_result
+           WHERE student_id = ?
+           GROUP BY student_id, testing_no
+         ),
+         ib_one AS (
+           SELECT lecture_key,
+                  min(nullif(type_code, '')) AS type_code,
+                  min(nullif(type_name, '')) AS type_name
+           FROM object_item_bank_entry
+           WHERE lecture_key IS NOT NULL
+           GROUP BY lecture_key
+         )
+         SELECT coalesce(ar.taken_date, substr(ai.observed_at, 1, 10)) AS taken_date,
+                coalesce(ar.ass_no, ai.ass_no, '') AS ass_no,
+                ai.testing_no AS testing_no,
+                coalesce(ai.paper_no, ar.paper_no, '') AS paper_no,
+                coalesce(ar.paper_title, '') AS paper_title,
+                ai.ordinal AS ordinal,
+                ai.lecture_key AS lecture_key,
+                coalesce(ai.outer_lecture_key, pi.outer_lecture_key) AS outer_lecture_key,
+                coalesce(ai.pat_no, pi.pat_no, ib.type_code) AS pat_no,
+                coalesce(ai.pat_name, pi.pat_name, ib.type_name) AS pat_name,
+                coalesce(ai.item_type, pi.item_type) AS item_type,
+                coalesce(ai.difficulty, pi.difficulty) AS difficulty,
+                coalesce(ai.max_score, pi.max_score) AS max_score,
+                coalesce(
+                  ai.score,
+                  CASE
+                    WHEN coalesce(ai.max_score, pi.max_score) IS NOT NULL AND ai.result = 'O' THEN coalesce(ai.max_score, pi.max_score)
+                    WHEN coalesce(ai.max_score, pi.max_score) IS NOT NULL AND ai.result = 'X' THEN 0
+                    ELSE NULL
+                  END
+                ) AS score,
+                ai.result AS result,
+                ai.source_call AS source_call,
+                ai.observed_at AS observed_at,
+                EXISTS (
+                  SELECT 1 FROM cache_payload_envelope env
+                  WHERE env.entity_kind = 'item_bank_text'
+                    AND ai.lecture_key IS NOT NULL
+                    AND env.cache_key = ('item_bank:text:v4:' || ai.lecture_key || ':' || coalesce(ai.item_type, pi.item_type, 'obj'))
+                ) AS has_item_text
+         FROM object_attempt_item ai
+         LEFT JOIN ar_one ar
+           ON ar.student_id = ai.student_id AND ar.testing_no = ai.testing_no
+         LEFT JOIN object_paper_item pi
+           ON pi.paper_no = coalesce(ai.paper_no, ar.paper_no) AND pi.ordinal = ai.ordinal
+         LEFT JOIN ib_one ib
+           ON ib.lecture_key = ai.lecture_key
+         WHERE ${where.join(' AND ')}
+         ORDER BY taken_date DESC, ai.testing_no DESC, ai.ordinal ASC
+         LIMIT ?`,
+      )
+      .all(filter.studentId, ...args) as Array<Omit<StudentWrongItemRow, 'has_item_text'> & { has_item_text: number }>;
+
+    return rows.map((r) => ({ ...r, has_item_text: Boolean(r.has_item_text) }));
   }
 
   /** `sql_alimtalk_dedup_check(student_id, report_date, report_seq?)` */
@@ -977,15 +1173,332 @@ export class AcademyReadCache {
   }
 
   queryAssessmentResults(studentId: string, startDate: string, endDate: string): AssessmentResultRow[] {
+    // Only report correct_count when backed by verified object_attempt_item rows; legacy unverified
+    // object_assessment_result.correct_count values (e.g. pre-fix o_questions) stay NULL.
     return this.#db
       .query(
-        `SELECT student_id, ass_no, test_gubun, testing_no, paper_no, paper_title,
-                taken_date, score, NULL AS correct_count, item_count, wrong_ordinals, teacher_id
-         FROM object_assessment_result
-         WHERE student_id = ? AND taken_date >= ? AND taken_date <= ?
-         ORDER BY taken_date DESC, testing_no DESC`,
+        `WITH item_agg AS (
+           SELECT student_id,
+                  testing_no,
+                  count(*) AS item_count,
+                  sum(CASE WHEN result = 'O' THEN 1 ELSE 0 END) AS correct_count
+           FROM object_attempt_item
+           WHERE student_id = ?
+           GROUP BY student_id, testing_no
+         ),
+         item_wrongs AS (
+           SELECT student_id,
+                  testing_no,
+                  group_concat(ordinal, ', ') AS wrong_ordinals
+           FROM (
+             SELECT student_id, testing_no, ordinal
+             FROM object_attempt_item
+             WHERE student_id = ? AND result = 'X'
+             ORDER BY testing_no ASC, ordinal ASC
+           )
+           GROUP BY student_id, testing_no
+         )
+         SELECT r.student_id,
+                r.ass_no,
+                r.test_gubun,
+                r.testing_no,
+                r.paper_no,
+                r.paper_title,
+                r.taken_date,
+                r.score,
+                CASE WHEN ia.item_count IS NOT NULL THEN ia.correct_count ELSE NULL END AS correct_count,
+                coalesce(ia.item_count, r.item_count) AS item_count,
+                CASE
+                  WHEN ia.item_count IS NOT NULL THEN coalesce(iw.wrong_ordinals, '')
+                  ELSE r.wrong_ordinals
+                END AS wrong_ordinals,
+                r.teacher_id
+         FROM object_assessment_result r
+         LEFT JOIN item_agg ia
+           ON ia.student_id = r.student_id AND ia.testing_no = r.testing_no
+         LEFT JOIN item_wrongs iw
+           ON iw.student_id = r.student_id AND iw.testing_no = r.testing_no
+         WHERE r.student_id = ? AND r.taken_date >= ? AND r.taken_date <= ?
+         ORDER BY r.taken_date DESC, r.testing_no DESC`,
       )
-      .all(studentId, startDate, endDate) as AssessmentResultRow[];
+      .all(studentId, studentId, studentId, startDate, endDate) as AssessmentResultRow[];
+  }
+
+  // ---- Tier 0 Paper Items & Tier 1 Attempt Items (item-label audit) ----
+
+  upsertPaperItems(rows: readonly PaperItemRow[]): void {
+    if (rows.length === 0) return;
+    const stmt = this.#db.query(
+      `INSERT OR REPLACE INTO object_paper_item
+       (pk, paper_no, ordinal, lecture_key, outer_lecture_key, pat_no, pat_name, item_type, difficulty, unit_name, max_score, observed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const tx = this.#db.transaction((list: readonly PaperItemRow[]) => {
+      for (const r of list) {
+        stmt.run(
+          `${r.paper_no}|${r.ordinal}`,
+          r.paper_no,
+          r.ordinal,
+          r.lecture_key,
+          r.outer_lecture_key,
+          r.pat_no,
+          r.pat_name,
+          r.item_type,
+          r.difficulty,
+          r.unit_name,
+          r.max_score,
+          r.observed_at,
+        );
+      }
+    });
+    tx(rows);
+  }
+
+  /**
+   * Reads Tier 0 paper item metadata (`patNo`, `maxScore`, `lectureKey`, `type`).
+   * Falls back to existing Tier 0 `paper:<paperNo>:*` envelopes and lazily backfills `object_paper_item`.
+   */
+  queryPaperItems(paperNo: string): PaperItemMeta[] {
+    const rows = this.#db
+      .query(
+        `SELECT paper_no, ordinal, lecture_key, outer_lecture_key, pat_no, pat_name, item_type, difficulty, unit_name, max_score
+         FROM object_paper_item
+         WHERE paper_no = ?
+         ORDER BY ordinal ASC`,
+      )
+      .all(paperNo) as Array<{
+      paper_no: string;
+      ordinal: number;
+      lecture_key: string | null;
+      outer_lecture_key: string | null;
+      pat_no: string | null;
+      pat_name: string | null;
+      item_type: AttemptItemType | null;
+      difficulty: number | null;
+      unit_name: string | null;
+      max_score: number | null;
+    }>;
+    if (rows.length > 0) {
+      return rows.map((r) => ({
+        paperNo: r.paper_no,
+        ordinal: r.ordinal,
+        lectureKey: r.lecture_key,
+        outerLectureKey: r.outer_lecture_key,
+        patNo: r.pat_no,
+        patName: r.pat_name,
+        type: r.item_type,
+        difficulty: r.difficulty,
+        unitName: r.unit_name,
+        maxScore: r.max_score,
+      }));
+    }
+
+    // Fallback to previously cached Tier 0 paper envelopes (any optionType) and backfill.
+    const envRow = this.#db
+      .query(
+        `SELECT payload_json, synced_at_ms
+         FROM cache_payload_envelope
+         WHERE entity_kind = 'item_bank_entry' AND cache_key LIKE ?
+         ORDER BY synced_at_ms DESC
+         LIMIT 1`,
+      )
+      .get(`paper:${paperNo}:%`) as { payload_json: string; synced_at_ms: number } | null;
+    if (!envRow) return [];
+    try {
+      const payload = JSON.parse(envRow.payload_json) as {
+        examList?: Record<string, unknown>[];
+        scoreList?: Record<string, unknown>[];
+        observedAt?: string;
+      };
+      if (!Array.isArray(payload.examList) || payload.examList.length === 0) return [];
+      const parsed = parsePaperItems(paperNo, payload.examList, Array.isArray(payload.scoreList) ? payload.scoreList : []);
+      if (parsed.length > 0) {
+        this.upsertPaperItems(toPaperItemRows(parsed, payload.observedAt ?? formatIsoTimestamp(envRow.synced_at_ms)));
+      }
+      return parsed;
+    } catch {
+      return [];
+    }
+  }
+
+  /** Looks up known Tier 0 `pat_no` values by `lecture_key` from `object_paper_item` and `object_item_bank_entry`. */
+  lookupItemBankPatNos(lectureKeys: readonly string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    const unique = [...new Set(lectureKeys.filter(Boolean))];
+    if (unique.length === 0) return out;
+    const placeholders = unique.map(() => '?').join(', ');
+    const paperRows = this.#db
+      .query(
+        `SELECT lecture_key, pat_no FROM object_paper_item
+         WHERE lecture_key IN (${placeholders}) AND pat_no IS NOT NULL AND pat_no != ''`,
+      )
+      .all(...unique) as Array<{ lecture_key: string; pat_no: string }>;
+    for (const r of paperRows) {
+      if (!out.has(r.lecture_key)) out.set(r.lecture_key, r.pat_no);
+    }
+    const ibRows = this.#db
+      .query(
+        `SELECT lecture_key, type_code FROM object_item_bank_entry
+         WHERE lecture_key IN (${placeholders}) AND type_code IS NOT NULL AND type_code != ''`,
+      )
+      .all(...unique) as Array<{ lecture_key: string; type_code: string }>;
+    for (const r of ibRows) {
+      if (!out.has(r.lecture_key)) out.set(r.lecture_key, r.type_code);
+    }
+    return out;
+  }
+
+  upsertAttemptItems(rows: readonly AttemptItemRow[]): void {
+    if (rows.length === 0) return;
+    const stmt = this.#db.query(
+      `INSERT OR REPLACE INTO object_attempt_item
+       (pk, student_id, testing_no, paper_no, ass_no, ordinal, lecture_key, outer_lecture_key,
+        pat_no, pat_name, item_type, difficulty, max_score, score, result, source_call, observed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const tx = this.#db.transaction((list: readonly AttemptItemRow[]) => {
+      for (const r of list) {
+        const sid = r.student_id || '';
+        stmt.run(
+          `${sid || 'single'}|${r.testing_no}|${r.ordinal}`,
+          sid,
+          r.testing_no,
+          r.paper_no,
+          r.ass_no,
+          r.ordinal,
+          r.lecture_key,
+          r.outer_lecture_key,
+          r.pat_no,
+          r.pat_name,
+          r.item_type,
+          r.difficulty,
+          r.max_score,
+          r.score,
+          r.result,
+          r.source_call,
+          r.observed_at,
+        );
+      }
+    });
+    tx(rows);
+  }
+
+  /** Queries cached attempt items for one `(studentId, testingNo)` with retroactive Tier 0 `pat_no` and `max_score` joins. */
+  queryAttemptItems(params: { studentId?: string | null; testingNo: string }): AttemptItemRow[] {
+    const sid = params.studentId ?? '';
+    return this.#db
+      .query(
+        `WITH ib_one AS (
+           SELECT lecture_key,
+                  min(nullif(type_code, '')) AS type_code,
+                  min(nullif(type_name, '')) AS type_name
+           FROM object_item_bank_entry
+           WHERE lecture_key IS NOT NULL
+           GROUP BY lecture_key
+         )
+         SELECT ai.student_id,
+                ai.testing_no,
+                ai.paper_no,
+                ai.ass_no,
+                ai.ordinal,
+                ai.lecture_key,
+                coalesce(ai.outer_lecture_key, pi.outer_lecture_key) AS outer_lecture_key,
+                coalesce(ai.pat_no, pi.pat_no, ib.type_code) AS pat_no,
+                coalesce(ai.pat_name, pi.pat_name, ib.type_name) AS pat_name,
+                coalesce(ai.item_type, pi.item_type) AS item_type,
+                coalesce(ai.difficulty, pi.difficulty) AS difficulty,
+                coalesce(ai.max_score, pi.max_score) AS max_score,
+                coalesce(
+                  ai.score,
+                  CASE
+                    WHEN coalesce(ai.max_score, pi.max_score) IS NOT NULL AND ai.result = 'O' THEN coalesce(ai.max_score, pi.max_score)
+                    WHEN coalesce(ai.max_score, pi.max_score) IS NOT NULL AND ai.result = 'X' THEN 0
+                    ELSE NULL
+                  END
+                ) AS score,
+                ai.result,
+                ai.source_call,
+                ai.observed_at
+         FROM object_attempt_item ai
+         LEFT JOIN object_paper_item pi
+           ON pi.paper_no = ai.paper_no AND pi.ordinal = ai.ordinal
+         LEFT JOIN ib_one ib
+           ON ib.lecture_key = ai.lecture_key
+         WHERE ai.student_id = ? AND ai.testing_no = ?
+         ORDER BY ai.ordinal ASC`,
+      )
+      .all(sid, params.testingNo) as AttemptItemRow[];
+  }
+
+  /** Batch-queries cached attempt items for one student across many `testing_no`s in a single SQL statement. */
+  queryAttemptItemsBatch(studentId: string, testingNos: readonly string[]): Map<string, AttemptItemRow[]> {
+    const out = new Map<string, AttemptItemRow[]>();
+    const unique = [...new Set(testingNos.filter(Boolean))];
+    if (unique.length === 0) return out;
+    const placeholders = unique.map(() => '?').join(', ');
+    const rows = this.#db
+      .query(
+        `WITH ib_one AS (
+           SELECT lecture_key,
+                  min(nullif(type_code, '')) AS type_code,
+                  min(nullif(type_name, '')) AS type_name
+           FROM object_item_bank_entry
+           WHERE lecture_key IS NOT NULL
+           GROUP BY lecture_key
+         )
+         SELECT ai.student_id,
+                ai.testing_no,
+                ai.paper_no,
+                ai.ass_no,
+                ai.ordinal,
+                ai.lecture_key,
+                coalesce(ai.outer_lecture_key, pi.outer_lecture_key) AS outer_lecture_key,
+                coalesce(ai.pat_no, pi.pat_no, ib.type_code) AS pat_no,
+                coalesce(ai.pat_name, pi.pat_name, ib.type_name) AS pat_name,
+                coalesce(ai.item_type, pi.item_type) AS item_type,
+                coalesce(ai.difficulty, pi.difficulty) AS difficulty,
+                coalesce(ai.max_score, pi.max_score) AS max_score,
+                coalesce(
+                  ai.score,
+                  CASE
+                    WHEN coalesce(ai.max_score, pi.max_score) IS NOT NULL AND ai.result = 'O' THEN coalesce(ai.max_score, pi.max_score)
+                    WHEN coalesce(ai.max_score, pi.max_score) IS NOT NULL AND ai.result = 'X' THEN 0
+                    ELSE NULL
+                  END
+                ) AS score,
+                ai.result,
+                ai.source_call,
+                ai.observed_at
+         FROM object_attempt_item ai
+         LEFT JOIN object_paper_item pi
+           ON pi.paper_no = ai.paper_no AND pi.ordinal = ai.ordinal
+         LEFT JOIN ib_one ib
+           ON ib.lecture_key = ai.lecture_key
+         WHERE ai.student_id = ? AND ai.testing_no IN (${placeholders})
+         ORDER BY ai.testing_no ASC, ai.ordinal ASC`,
+      )
+      .all(studentId, ...unique) as AttemptItemRow[];
+    for (const r of rows) {
+      const bucket = out.get(r.testing_no);
+      if (bucket) bucket.push(r);
+      else out.set(r.testing_no, [r]);
+    }
+    return out;
+  }
+
+  /** Updates cached `object_assessment_result` summary columns from verified item-level observations. */
+  updateAssessmentItemSummary(
+    studentId: string,
+    testingNo: string,
+    summary: { correctCount: number; itemCount: number; wrongOrdinals: string },
+  ): void {
+    this.#db
+      .query(
+        `UPDATE object_assessment_result
+         SET correct_count = ?, item_count = ?, wrong_ordinals = ?
+         WHERE student_id = ? AND testing_no = ?`,
+      )
+      .run(summary.correctCount, summary.itemCount, summary.wrongOrdinals, studentId, testingNo);
   }
 
   upsertAlimtalkDispatches(rows: readonly AlimtalkDispatchRow[]): void {

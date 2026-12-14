@@ -64,6 +64,19 @@ import {
   type TextbookUnitCatalogRow,
 } from './cache.ts';
 import {
+  buildAttemptFromStudyResult,
+  buildAttemptFromTestingDetail,
+  buildSummaryFromCachedRows,
+  correlateBatchStudyResults,
+  countPaperTypesForTestingDetail,
+  formatWrongOrdinalsCsv,
+  parsePaperItems,
+  toAttemptItemRows,
+  toPaperItemRows,
+  type AttemptItemSummary,
+  type PaperItemMeta,
+} from './attempt-items.ts';
+import {
   computeItemCardPreviews,
   computeItemCardUrl,
   readItemBankCategories,
@@ -181,6 +194,187 @@ async function directPost(
     );
   }
   return answer;
+}
+
+const MAX_STUDY_RESULT_BATCH = 10;
+const MAX_ASSESSMENT_ITEMS_HYDRATE = 50;
+const MAX_PAPER_META_FETCH = 20;
+
+function isAuthOrWriteGuardError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : '';
+  const name = error instanceof Error ? error.constructor.name : '';
+  return (
+    name === 'StaleSessionError' ||
+    msg === 'authentication_required' ||
+    /^direct_(stale_session|http_auth_failure|session_result_code)$/.test(msg) ||
+    msg === 'write_forbidden' ||
+    msg === 'write_forbidden_direct_read' ||
+    msg === 'direct_mobile_redirect_forbidden' ||
+    msg === 'drive_read_forbidden'
+  );
+}
+
+async function fetchSingleStudyResultPrint(
+  client: AcademyHttpClient,
+  studentKey: string,
+  studentName: string | null,
+  testingNo: string,
+): Promise<Record<string, unknown> | undefined> {
+  // The score view of one attempt (`score.create` 1 asks for the score view and creates nothing; every other create is 0).
+  const singleCond = JSON.stringify({
+    testing_no: Number(testingNo),
+    pri_no: Number(studentKey),
+    ...(studentName ? { student_name: studentName } : { student_name: '' }),
+    score: { create: 1 },
+    incorrect: { create: 0 },
+    similar: { create: 0 },
+    advance: { create: 0 },
+    report: { create: 0 },
+  });
+  const detailAns = await directPost(
+    client,
+    TESTPAGE_SELECT_EX_PATH,
+    'p_process',
+    'getStudyResultSingleTestingSingleUser',
+    { condition: singleCond },
+  );
+  return arr(detailAns.print_list)[0];
+}
+
+async function fetchStudyResultPrintsBatched(
+  client: AcademyHttpClient,
+  params: {
+    studentKey: string;
+    studentName: string | null;
+    requests: readonly { testingNo: string; title: string }[];
+  },
+): Promise<{
+  prints: Map<string, { print: Record<string, unknown> | undefined; sourceCall: 'getStudyResultSingleTestingSingleUser' | 'getStudyResultMultiTestingMultiUser' }>;
+  fallbacks: string[];
+}> {
+  const prints = new Map<
+    string,
+    { print: Record<string, unknown> | undefined; sourceCall: 'getStudyResultSingleTestingSingleUser' | 'getStudyResultMultiTestingMultiUser' }
+  >();
+  const fallbacks: string[] = [];
+
+  for (let chunkIdx = 0; chunkIdx * MAX_STUDY_RESULT_BATCH < params.requests.length; chunkIdx++) {
+    const chunk = params.requests.slice(chunkIdx * MAX_STUDY_RESULT_BATCH, (chunkIdx + 1) * MAX_STUDY_RESULT_BATCH);
+    if (chunk.length === 1) {
+      const req = chunk[0]!;
+      const p = await fetchSingleStudyResultPrint(client, params.studentKey, params.studentName, req.testingNo);
+      prints.set(req.testingNo, { print: p, sourceCall: 'getStudyResultSingleTestingSingleUser' });
+      continue;
+    }
+
+    let fallbackReason: string | null = null;
+    try {
+      const condition = JSON.stringify({
+        score: { create: 1 },
+        incorrect: { create: 0 },
+        similar: { create: 0 },
+        advance: { create: 0 },
+        report: { create: 0 },
+        user_list: [
+          {
+            pri_no: Number(params.studentKey),
+            student_name: '',
+            testing_list: chunk.map((r) => ({ testing_no: Number(r.testingNo) })),
+          },
+        ],
+      });
+      const detail = await directPost(
+        client,
+        TESTPAGE_SELECT_EX_PATH,
+        'p_process',
+        'getStudyResultMultiTestingMultiUser',
+        { condition },
+      );
+      const corr = correlateBatchStudyResults({
+        studentKey: params.studentKey,
+        studentName: params.studentName,
+        requested: chunk,
+        prints: arr(detail.print_list),
+      });
+      if ('fallbackReason' in corr) {
+        fallbackReason = corr.fallbackReason;
+      } else {
+        for (const req of chunk) {
+          prints.set(req.testingNo, {
+            print: corr.matched.get(req.testingNo),
+            sourceCall: 'getStudyResultMultiTestingMultiUser',
+          });
+        }
+      }
+    } catch (error) {
+      if (isAuthOrWriteGuardError(error)) throw error;
+      fallbackReason = 'batch_error';
+    }
+
+    if (fallbackReason) {
+      fallbacks.push(`batch_ox_fallback:${fallbackReason}:chunk_${chunkIdx}`);
+      for (const req of chunk) {
+        const p = await fetchSingleStudyResultPrint(client, params.studentKey, params.studentName, req.testingNo);
+        prints.set(req.testingNo, { print: p, sourceCall: 'getStudyResultSingleTestingSingleUser' });
+      }
+    }
+  }
+
+  return { prints, fallbacks };
+}
+
+/**
+ * Resolves Tier 0 paper item metadata (`patNo`, `maxScore`, `lectureKey`, `type`).
+ * Reads from `object_paper_item` (or legacy `paper:*` Tier 0 envelopes) first; fetches live only if
+ * `fetchIfMissing` is true, and persists the result into both `object_paper_item` and the Tier 0 envelope.
+ */
+async function resolvePaperItemsTier0(
+  client: AcademyHttpClient | null,
+  cache: AcademyReadCache,
+  paperNo: string | null,
+  observedAt: string,
+  fetchIfMissing: boolean,
+): Promise<PaperItemMeta[]> {
+  if (!paperNo || !paperNoQualified(paperNo)) return [];
+  const cached = cache.queryPaperItems(paperNo);
+  if (cached.length > 0 || !fetchIfMissing || !client) return cached;
+
+  try {
+    const list = await directPost(client, TESTPAGE_SELECT_EX_PATH, 'p_process', 'getTestExamList', {
+      p_no: paperNo,
+      p_option_type: '2',
+    });
+    const exams = arr(list.exam_list).map(redactSensitive);
+    if (exams.length === 0) return [];
+    const scoreAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'actExamofScoreList', {
+      p_no: paperNo,
+    });
+    const scoreList = arr(scoreAns.score_list).map(redactSensitive);
+    const { exam_list: _e, result: _r, ...header } = list;
+
+    const parsed = parsePaperItems(paperNo, exams, scoreList);
+    cache.upsertPaperItems(toPaperItemRows(parsed, observedAt));
+    cache.putEnvelope({
+      cacheKey: `paper:${paperNo}:2`,
+      tier: 'tier0_immutable',
+      entityKind: 'item_bank_entry',
+      scopeKey: `paper_${paperNo}`,
+      payload: {
+        paperNo,
+        paperCode: encodePaperCode(paperNo),
+        printCase: '2',
+        header: redactSensitive(header),
+        examList: exams,
+        scoreList,
+        totalCount: exams.length,
+        observedAt,
+      },
+    });
+    return parsed;
+  } catch (error) {
+    if (isAuthOrWriteGuardError(error)) throw error;
+    return [];
+  }
 }
 
 export interface StudentSelector {
@@ -489,6 +683,7 @@ export interface TextbookResultsInput extends StudentSelector {
   unitCode?: string;
   sectionKind?: string;
   teacherKey?: string;
+  includeItems?: boolean;
 }
 
 export async function readTextbookResults(
@@ -509,8 +704,8 @@ export async function readTextbookResults(
     refuse('invalid_input', 'teacher_key_invalid', ['teacherKey'], 'teacherKey must be decimal digits.');
   }
 
-  const scopeKey = `${input.studentKey ?? input.studentName ?? ''}:${input.teacherKey ?? ''}:${input.courseKey ?? ''}:${input.bookNo ?? input.bookLabel ?? ''}:${input.unitCode ?? ''}:${input.sectionKind ?? ''}`;
-  const cacheKey = `textbook_results:${scopeKey}`;
+  const scopeKey = `${input.studentKey ?? input.studentName ?? ''}:${input.teacherKey ?? ''}:${input.courseKey ?? ''}:${input.bookNo ?? input.bookLabel ?? ''}:${input.unitCode ?? ''}:${input.sectionKind ?? ''}:${input.includeItems ? 'items' : 'base'}`;
+  const cacheKey = `textbook_results:v2:${scopeKey}`;
   const today = seoulDateString(rt.cache.nowMs());
 
   if (!rt.fresh) {
@@ -594,40 +789,74 @@ export async function readTextbookResults(
         return true;
       });
 
-      for (const [idx, row] of filteredRows.slice(0, 20).entries()) {
+      const observedAt = new Date(rt.cache.nowMs()).toISOString();
+      const targetRows = filteredRows.slice(0, 20);
+      const batchRequests = targetRows
+        .map((row) => ({
+          testingNo: keyStr(row.testing_no),
+          title: String(row.title ?? row.testing_name ?? ''),
+        }))
+        .filter((r): r is { testingNo: string; title: string } => r.testingNo !== null);
+
+      const { prints: studyPrints } = await fetchStudyResultPrintsBatched(client, {
+        studentKey: sk,
+        studentName: student.studentName,
+        requests: batchRequests,
+      });
+
+      const fetchedPaperNos = new Set<string>();
+      for (const [idx, row] of targetRows.entries()) {
         const testingNo = keyStr(row.testing_no);
+        const paperNo = keyStr(row.p_no ?? row.paper_no);
         let correctCount = typeof row.correct_count === 'number' ? row.correct_count : null;
         let itemCount = typeof row.item_count === 'number' ? row.item_count : null;
         let wrongOrdinals: string[] = [];
+        let summary: AttemptItemSummary | null = null;
 
         if (testingNo) {
-          // The score view of one attempt, in the form dc-gang-a sends (numbers, the student's name,
-          // `score.create` 1 asks for the score view and creates nothing; every other create is 0).
-          const singleCond = JSON.stringify({
-            testing_no: Number(testingNo),
-            pri_no: Number(sk),
-            ...(student.studentName ? { student_name: student.studentName } : {}),
-            score: { create: 1 },
-            incorrect: { create: 0 },
-            similar: { create: 0 },
-            advance: { create: 0 },
-            report: { create: 0 },
+          const hit = studyPrints.get(testingNo);
+          const printed = hit?.print;
+          const canFetchMeta =
+            input.includeItems === true &&
+            paperNo !== null &&
+            !fetchedPaperNos.has(paperNo) &&
+            fetchedPaperNos.size < MAX_PAPER_META_FETCH;
+          const paperItems = await resolvePaperItemsTier0(client, rt.cache, paperNo, observedAt, canFetchMeta);
+          if (canFetchMeta && paperItems.length > 0) fetchedPaperNos.add(paperNo!);
+
+          const rawItems = arr(
+            rec(printed).exam_list ?? rec(printed).item_list,
+          );
+          const rawLectureKeys = rawItems
+            .map((it) => keyStr(it.lecture_key))
+            .filter((k): k is string => k !== null);
+          const patLookup = rt.cache.lookupItemBankPatNos(rawLectureKeys);
+
+          summary = buildAttemptFromStudyResult({
+            testingNo,
+            paperNo,
+            studentKey: sk,
+            print: printed,
+            paperItems,
+            itemBankPatLookup: patLookup,
+            sourceCall: hit?.sourceCall ?? 'getStudyResultSingleTestingSingleUser',
+            observedAt,
           });
-          const detailAns = await directPost(
-            client,
-            TESTPAGE_SELECT_EX_PATH,
-            'p_process',
-            'getStudyResultSingleTestingSingleUser',
-            { condition: singleCond },
-          );
-          const printed = arr(detailAns.print_list)[0];
-          const items = arr(
-            rec(printed).exam_list ?? detailAns.item_list ?? detailAns.exam_list ?? rec(detailAns.data).item_list,
-          );
-          if (items.length > 0) {
-            itemCount = items.length;
-            correctCount = items.filter((it) => it.scoring_result === 'O').length;
-            wrongOrdinals = items
+
+          if (summary && summary.itemCount > 0) {
+            itemCount = summary.itemCount;
+            correctCount = summary.correctCount;
+            wrongOrdinals = summary.wrongOrdinals.map(String);
+            rt.cache.upsertAttemptItems(toAttemptItemRows(summary, '1002'));
+            rt.cache.updateAssessmentItemSummary(sk, testingNo, {
+              correctCount: summary.correctCount,
+              itemCount: summary.itemCount,
+              wrongOrdinals: formatWrongOrdinalsCsv(summary.wrongOrdinals),
+            });
+          } else if (rawItems.length > 0) {
+            itemCount = rawItems.length;
+            correctCount = rawItems.filter((it) => it.scoring_result === 'O').length;
+            wrongOrdinals = rawItems
               .filter((it) => it.scoring_result === 'X')
               .map((it, i) => String(it.ordinal ?? it.exam_no ?? i + 1));
           }
@@ -636,11 +865,17 @@ export async function readTextbookResults(
         sections.push({
           indexOrdinal: idx + 1,
           testingNo,
+          paperNo,
           sourceTitle: String(row.title ?? row.testing_name ?? ''),
           applyDate: String(row.apply_date ?? ''),
+          score: summary?.totalScore ?? null,
           correctCount,
           itemCount,
           wrongOrdinals,
+          wrongLectureKeys: summary?.wrongLectureKeys ?? [],
+          unscoredCount: summary?.unscoredCount ?? 0,
+          items: summary?.items ?? [],
+          ...(summary ? { sourceCall: summary.sourceCall, observedAt: summary.observedAt } : {}),
           graded: itemCount !== null && itemCount > 0,
         });
       }
@@ -730,6 +965,7 @@ export interface AssessmentsInput extends StudentSelector {
   unitCode?: string;
   teacherKey?: string;
   includeAnswers?: boolean;
+  includeItems?: boolean;
 }
 
 export async function readAssessments(
@@ -738,6 +974,7 @@ export async function readAssessments(
 ): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
   const started = performance.now();
   const nowMs = rt.cache.nowMs();
+  const observedAt = new Date(nowMs).toISOString();
   const testType: AssessmentType = input.testType ?? 'all';
   if (!(ASSESSMENT_TYPES as readonly string[]).includes(testType)) {
     refuse(
@@ -750,6 +987,20 @@ export async function readAssessments(
   if (input.teacherKey !== undefined && !KEY_DIGITS.test(input.teacherKey)) {
     refuse('invalid_input', 'teacher_key_invalid', ['teacherKey'], 'teacherKey must be decimal digits.');
   }
+  if (input.testingNo !== undefined && !KEY_DIGITS.test(input.testingNo)) {
+    refuse('invalid_input', 'testing_no_invalid', ['testingNo'], 'testingNo must be decimal digits.');
+  }
+  if (input.paperNo !== undefined && !KEY_DIGITS.test(input.paperNo)) {
+    refuse('invalid_input', 'paper_no_invalid', ['paperNo'], 'paperNo must be decimal digits.');
+  }
+  if (input.includeItems && !input.studentKey && !input.studentName) {
+    refuse(
+      'invalid_input',
+      'student_selector_required',
+      ['student', 'items'],
+      'Pass <student> key or name with --items.',
+    );
+  }
   const endDate = resolveDateInput(input.endDate, nowMs, 'today');
   const startDate = resolveDateInput(input.startDate, nowMs, addDays(endDate, -90));
   if (startDate > endDate) {
@@ -757,37 +1008,151 @@ export async function readAssessments(
   }
   const targetTeacher = input.teacherKey ?? rt.principal.teacherKey;
   const studentId = input.studentKey;
+
+  const filterRows = (rows: AssessmentResultRow[]): AssessmentResultRow[] =>
+    rows.filter((r) => {
+      if (testType === 'da' || testType === 'fa' || testType === 'na') {
+        if (r.ass_no !== ASS_NO_BY_TYPE[testType]) return false;
+      } else if (testType === 'dailytest') {
+        if (r.ass_no !== '1005') return false;
+      }
+      if (input.testingNo && r.testing_no !== input.testingNo) return false;
+      if (input.paperNo && r.paper_no !== input.paperNo) return false;
+      if (input.unitCode && !r.paper_title.includes(input.unitCode)) return false;
+      return true;
+    });
+
+  const enrichRowsWithCachedItems = (
+    rows: readonly AssessmentResultRow[],
+    sid: string | undefined,
+  ): Array<Record<string, unknown>> => {
+    if (!sid || rows.length === 0) return rows.map((r) => ({ ...r }));
+    const itemMap = rt.cache.queryAttemptItemsBatch(
+      sid,
+      rows.map((r) => r.testing_no),
+    );
+    return rows.map((r) => {
+      const cachedItems = itemMap.get(r.testing_no);
+      if (!cachedItems || cachedItems.length === 0) return { ...r };
+      const summary = buildSummaryFromCachedRows(cachedItems, r.score);
+      if (!summary) return { ...r };
+      return {
+        ...r,
+        correct_count: summary.correctCount,
+        item_count: summary.itemCount,
+        wrong_ordinals: formatWrongOrdinalsCsv(summary.wrongOrdinals),
+        items: summary.items,
+        wrong_lecture_keys: summary.wrongLectureKeys,
+        item_source_call: summary.sourceCall,
+        item_observed_at: summary.observedAt,
+      };
+    });
+  };
+
+  const hydrateAttemptRowsLive = async (
+    client: AcademyHttpClient,
+    student: ResolvedStudent,
+    rows: readonly AssessmentResultRow[],
+  ): Promise<{ omissions: string[] }> => {
+    const omissions: string[] = [];
+    const existingMap = rt.fresh
+      ? new Map<string, ReturnType<AcademyReadCache['queryAttemptItems']>>()
+      : rt.cache.queryAttemptItemsBatch(
+          student.studentKey,
+          rows.map((r) => r.testing_no),
+        );
+    const missing = rows.filter((r) => !existingMap.has(r.testing_no) || existingMap.get(r.testing_no)!.length === 0);
+    if (missing.length === 0) return { omissions };
+
+    const targets = missing.slice(0, MAX_ASSESSMENT_ITEMS_HYDRATE);
+    if (missing.length > MAX_ASSESSMENT_ITEMS_HYDRATE) {
+      omissions.push(
+        `item_hydration_capped:${MAX_ASSESSMENT_ITEMS_HYDRATE}_of_${missing.length}; narrow --since/--end-date or pass --testing-no`,
+      );
+    }
+
+    const { prints } = await fetchStudyResultPrintsBatched(client, {
+      studentKey: student.studentKey,
+      studentName: student.studentName,
+      requests: targets.map((r) => ({ testingNo: r.testing_no, title: r.paper_title })),
+    });
+
+    const fetchedPaperNos = new Set<string>();
+    const skippedPaperNos = new Set<string>();
+    for (const r of targets) {
+      const hit = prints.get(r.testing_no);
+      const paperNo = r.paper_no;
+      let paperItems: PaperItemMeta[] = [];
+      if (paperNo && paperNoQualified(paperNo)) {
+        const cachedPaper = rt.cache.queryPaperItems(paperNo);
+        if (cachedPaper.length > 0) {
+          paperItems = cachedPaper;
+        } else if (fetchedPaperNos.has(paperNo) || fetchedPaperNos.size < MAX_PAPER_META_FETCH) {
+          paperItems = await resolvePaperItemsTier0(client, rt.cache, paperNo, observedAt, true);
+          fetchedPaperNos.add(paperNo);
+        } else {
+          skippedPaperNos.add(paperNo);
+        }
+      }
+
+      const rawExamList = arr(rec(hit?.print).exam_list);
+      const rawLectureKeys = rawExamList
+        .map((it) => keyStr(it.lecture_key))
+        .filter((k): k is string => k !== null);
+      const patLookup = rt.cache.lookupItemBankPatNos(rawLectureKeys);
+
+      const summary = buildAttemptFromStudyResult({
+        testingNo: r.testing_no,
+        paperNo,
+        studentKey: student.studentKey,
+        print: hit?.print,
+        paperItems,
+        itemBankPatLookup: patLookup,
+        sourceCall: hit?.sourceCall ?? 'getStudyResultSingleTestingSingleUser',
+        observedAt,
+      });
+
+      if (summary && summary.itemCount > 0) {
+        rt.cache.upsertAttemptItems(toAttemptItemRows(summary, r.ass_no));
+        rt.cache.updateAssessmentItemSummary(student.studentKey, r.testing_no, {
+          correctCount: summary.correctCount,
+          itemCount: summary.itemCount,
+          wrongOrdinals: formatWrongOrdinalsCsv(summary.wrongOrdinals),
+        });
+      }
+    }
+    if (skippedPaperNos.size > 0) {
+      omissions.push(`paper_meta_capped:${skippedPaperNos.size}_distinct_papers_unfetched`);
+    }
+    return { omissions };
+  };
+
   const canUseIncrementalCache =
     Boolean(studentId) &&
     !input.includeAnswers &&
     !input.testingNo &&
     !input.paperNo &&
     !input.unitCode &&
+    !input.includeItems &&
     testType !== 'new_diag';
 
   const wmScope = `${studentId ?? 'all'}|${testType}|${targetTeacher}`;
-  const existingWm = canUseIncrementalCache
-    ? rt.cache.getWatermark('tier1_watermark', 'assessment_result', wmScope)
-    : null;
+  const existingWm =
+    Boolean(studentId) && testType !== 'new_diag'
+      ? rt.cache.getWatermark('tier1_watermark', 'assessment_result', wmScope)
+      : null;
 
-  // Tier 1 Watermark Hit: requested endDate <= watermark and not --fresh -> 0 LMS calls, <10ms!
+  // Fast Path A: standard Tier 1 watermark hit (0 LMS calls, <10ms), enriched with any cached attempt items!
   if (canUseIncrementalCache && !rt.fresh && existingWm && endDate <= existingWm.watermark_value) {
-    const cachedRows = rt.cache
-      .queryAssessmentResults(studentId!, startDate, endDate)
-      .filter((r) => {
-        if (testType === 'da' || testType === 'fa' || testType === 'na') {
-          return r.ass_no === ASS_NO_BY_TYPE[testType];
-        }
-        if (testType === 'dailytest') return r.ass_no === '1005';
-        return true;
-      });
+    const cachedRows = filterRows(rt.cache.queryAssessmentResults(studentId!, startDate, endDate));
+    const enriched = enrichRowsWithCachedItems(cachedRows, studentId!);
     return {
       data: {
         student: { studentKey: studentId! },
         period: { startDate, endDate },
         testType,
-        results: cachedRows,
-        totalCount: cachedRows.length,
+        results: enriched,
+        totalCount: enriched.length,
         incrementalDelta: null,
       },
       cache: {
@@ -801,17 +1166,131 @@ export async function readAssessments(
     };
   }
 
+  // Fast Path B: single-attempt --testing-no hit from object_attempt_item cache (0 LMS calls, <10ms)
+  if (input.testingNo && studentId && !input.includeAnswers && !rt.fresh) {
+    const cachedAttemptRows = rt.cache.queryAttemptItems({ studentId, testingNo: input.testingNo });
+    if (cachedAttemptRows.length > 0) {
+      const matchingAssess = filterRows(rt.cache.queryAssessmentResults(studentId, startDate, endDate));
+      const enriched = enrichRowsWithCachedItems(matchingAssess, studentId);
+      const attemptDetail = buildSummaryFromCachedRows(
+        cachedAttemptRows,
+        matchingAssess[0]?.score ?? null,
+      );
+      return {
+        data: {
+          student: { studentKey: studentId },
+          period: { startDate, endDate },
+          testType,
+          results: enriched,
+          totalCount: enriched.length,
+          attemptDetail,
+          incrementalDelta: null,
+        },
+        cache: {
+          tier: 'tier1_watermark',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          watermark: existingWm?.watermark_value ?? null,
+        },
+      };
+    }
+  }
+
+  // Fast Path C: --items with warm assessment watermark -> check if all rows already have cached items,
+  // or hydrate ONLY missing attempts without re-fetching the assessment list!
+  if (
+    input.includeItems &&
+    studentId &&
+    !input.includeAnswers &&
+    !input.testingNo &&
+    !rt.fresh &&
+    existingWm &&
+    endDate <= existingWm.watermark_value
+  ) {
+    const cachedRows = filterRows(rt.cache.queryAssessmentResults(studentId, startDate, endDate));
+    const itemMap = rt.cache.queryAttemptItemsBatch(
+      studentId,
+      cachedRows.map((r) => r.testing_no),
+    );
+    const missingCount = cachedRows.filter((r) => !itemMap.has(r.testing_no)).length;
+    if (missingCount === 0 || rt.cacheOnly) {
+      const enriched = enrichRowsWithCachedItems(cachedRows, studentId);
+      return {
+        data: {
+          student: { studentKey: studentId },
+          period: { startDate, endDate },
+          testType,
+          results: enriched,
+          totalCount: enriched.length,
+          incrementalDelta: null,
+        },
+        cache: {
+          tier: 'tier1_watermark',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          watermark: existingWm.watermark_value,
+          ...(missingCount > 0 ? { stale: true } : {}),
+        },
+      };
+    }
+
+    const { value: hydVal, lmsCalls: hydCalls } = await withReadOnlyLmsClient(rt, async (client) => {
+      const student: ResolvedStudent = {
+        studentKey: studentId,
+        studentName: input.studentName ?? null,
+        onRoster: true,
+        source: 'explicit_key',
+      };
+      const { omissions } = await hydrateAttemptRowsLive(client, student, cachedRows);
+      const refreshedRows = filterRows(rt.cache.queryAssessmentResults(studentId, startDate, endDate));
+      const enriched = enrichRowsWithCachedItems(refreshedRows, studentId);
+      return {
+        student,
+        period: { startDate, endDate },
+        testType,
+        results: enriched,
+        totalCount: enriched.length,
+        incrementalDelta: true,
+        ...(omissions.length > 0 ? { itemsHydrationOmissions: omissions } : {}),
+        observedAt,
+      };
+    });
+    return {
+      data: hydVal,
+      cache: {
+        tier: 'tier1_watermark',
+        hit: false,
+        source: 'hybrid_incremental',
+        lmsCalls: hydCalls,
+        latencyMs: Math.round((performance.now() - started) * 100) / 100,
+        watermark: existingWm.watermark_value,
+      },
+    };
+  }
+
   if (rt.cacheOnly) {
     if (studentId) {
-      const cachedRows = rt.cache.queryAssessmentResults(studentId, startDate, endDate);
-      if (cachedRows.length > 0 || existingWm) {
+      const cachedRows = filterRows(rt.cache.queryAssessmentResults(studentId, startDate, endDate));
+      const cachedAttempt = input.testingNo
+        ? buildSummaryFromCachedRows(
+            rt.cache.queryAttemptItems({ studentId, testingNo: input.testingNo }),
+            cachedRows[0]?.score ?? null,
+          )
+        : null;
+      if (cachedRows.length > 0 || existingWm || cachedAttempt) {
+        const enriched = enrichRowsWithCachedItems(cachedRows, studentId);
         return {
           data: {
             student: { studentKey: studentId },
             period: { startDate, endDate },
             testType,
-            results: cachedRows,
-            totalCount: cachedRows.length,
+            results: enriched,
+            totalCount: enriched.length,
+            ...(input.testingNo ? { attemptDetail: cachedAttempt } : {}),
           },
           cache: {
             tier: 'tier1_watermark',
@@ -877,7 +1356,7 @@ export async function readAssessments(
             taken_date: takenDate,
             score: typeof clean.score === 'number' ? Math.round(clean.score) : null,
             // o_questions is the count of objective items (with s_questions, d_questions), not of correct answers;
-            // getStudentExamResult carries no correct count, so it stays null (textbook-results gives it per section).
+            // getStudentExamResult carries no correct count, so it stays null until hydrated from item-level results.
             correct_count: null,
             item_count: typeof clean.questions === 'number' ? clean.questions : null,
             wrong_ordinals: typeof clean.wrong_ordinals === 'string' ? clean.wrong_ordinals : null,
@@ -921,17 +1400,6 @@ export async function readAssessments(
       }
     }
 
-    let answerInfo: unknown;
-    if (input.includeAnswers && student && input.testingNo && input.paperNo) {
-      answerInfo = redactSensitive(
-        await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'appTestingAnswerInfo', {
-          pri_no: student.studentKey,
-          p_no: input.paperNo,
-          testing_no: input.testingNo,
-        }),
-      );
-    }
-
     const fetchedRows = [...merged.values()];
     if (student && fetchedRows.length >= 0) {
       rt.cache.upsertAssessmentResults(fetchedRows);
@@ -949,18 +1417,155 @@ export async function readAssessments(
     }
 
     const combinedRows = student
-      ? rt.cache.queryAssessmentResults(student.studentKey, startDate, endDate).filter((r) => {
-          if (testType === 'da' || testType === 'fa' || testType === 'na') {
-            return r.ass_no === ASS_NO_BY_TYPE[testType];
-          }
-          if (testType === 'dailytest') return r.ass_no === '1005';
-          return true;
-        })
+      ? rt.cache.queryAssessmentResults(student.studentKey, startDate, endDate)
       : fetchedRows;
+    const filteredRows = filterRows(combinedRows);
 
-    const filteredRows = input.unitCode
-      ? combinedRows.filter((r) => r.paper_title.includes(input.unitCode!))
-      : combinedRows;
+    const itemsHydrationOmissions: string[] = [];
+    if (input.includeItems && student && !input.testingNo) {
+      const hyd = await hydrateAttemptRowsLive(client, student, filteredRows);
+      itemsHydrationOmissions.push(...hyd.omissions);
+    }
+
+    let attemptDetail: AttemptItemSummary | null | undefined;
+    let attemptDetailNote: string | undefined;
+    let multiStudentAttemptCount: number | undefined;
+    let resolvedPaperNoForAnswers = input.paperNo;
+
+    if (input.testingNo) {
+      const matchedRow = filteredRows.find((r) => r.testing_no === input.testingNo);
+      const resolvedPaperNo = input.paperNo ?? matchedRow?.paper_no ?? null;
+      if (resolvedPaperNo) resolvedPaperNoForAnswers = resolvedPaperNo;
+
+      if (student) {
+        const paperItems = await resolvePaperItemsTier0(client, rt.cache, resolvedPaperNo, observedAt, true);
+        const print = await fetchSingleStudyResultPrint(
+          client,
+          student.studentKey,
+          student.studentName,
+          input.testingNo,
+        );
+        const rawExamList = arr(rec(print).exam_list);
+        const patLookup = rt.cache.lookupItemBankPatNos(
+          rawExamList.map((e) => keyStr(e.lecture_key)).filter((k): k is string => k !== null),
+        );
+        let summary = buildAttemptFromStudyResult({
+          testingNo: input.testingNo,
+          paperNo: resolvedPaperNo,
+          studentKey: student.studentKey,
+          print,
+          paperItems,
+          itemBankPatLookup: patLookup,
+          sourceCall: 'getStudyResultSingleTestingSingleUser',
+          observedAt,
+        });
+
+        // Fallback to actTestingResultDetail when study-result print is empty and paperNo is known.
+        if (!summary && resolvedPaperNo) {
+          const list = await directPost(client, TESTPAGE_SELECT_EX_PATH, 'p_process', 'getTestExamList', {
+            p_no: resolvedPaperNo,
+            p_option_type: '2',
+          });
+          const exams = arr(list.exam_list).map(redactSensitive);
+          const scoreAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'actExamofScoreList', {
+            p_no: resolvedPaperNo,
+          });
+          const scoreList = arr(scoreAns.score_list).map(redactSensitive);
+          if (exams.length > 0) {
+            rt.cache.upsertPaperItems(toPaperItemRows(parsePaperItems(resolvedPaperNo, exams, scoreList), observedAt));
+          }
+          const { multipleCount, subjectiveCount } = countPaperTypesForTestingDetail(exams);
+          const detailAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'actTestingResultDetail', {
+            p_no: resolvedPaperNo,
+            testing_no: input.testingNo,
+            multiple_count: String(multipleCount),
+            subjective_count: String(subjectiveCount),
+          });
+          const built = buildAttemptFromTestingDetail({
+            testingNo: input.testingNo,
+            paperNo: resolvedPaperNo,
+            studentKey: student.studentKey,
+            studentName: student.studentName,
+            detail: redactSensitive(detailAns),
+            examList: exams,
+            scoreList,
+            observedAt,
+          });
+          summary = built.attempt;
+          attemptDetailNote = built.note;
+          multiStudentAttemptCount = built.multiStudentCount;
+        }
+
+        attemptDetail = summary ?? null;
+        if (summary && summary.itemCount > 0) {
+          rt.cache.upsertAttemptItems(toAttemptItemRows(summary, matchedRow?.ass_no ?? null));
+          rt.cache.updateAssessmentItemSummary(student.studentKey, input.testingNo, {
+            correctCount: summary.correctCount,
+            itemCount: summary.itemCount,
+            wrongOrdinals: formatWrongOrdinalsCsv(summary.wrongOrdinals),
+          });
+        }
+      } else {
+        if (!resolvedPaperNo) {
+          refuse(
+            'invalid_input',
+            'paper_no_required_without_student',
+            ['testingNo', 'paperNo'],
+            'Pass --paper-no together with --testing-no when no <student> is supplied.',
+          );
+        }
+        const list = await directPost(client, TESTPAGE_SELECT_EX_PATH, 'p_process', 'getTestExamList', {
+          p_no: resolvedPaperNo,
+          p_option_type: '2',
+        });
+        const exams = arr(list.exam_list).map(redactSensitive);
+        const scoreAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'actExamofScoreList', {
+          p_no: resolvedPaperNo,
+        });
+        const scoreList = arr(scoreAns.score_list).map(redactSensitive);
+        if (exams.length > 0) {
+          rt.cache.upsertPaperItems(toPaperItemRows(parsePaperItems(resolvedPaperNo, exams, scoreList), observedAt));
+        }
+        const { multipleCount, subjectiveCount } = countPaperTypesForTestingDetail(exams);
+        const detailAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'actTestingResultDetail', {
+          p_no: resolvedPaperNo,
+          testing_no: input.testingNo,
+          multiple_count: String(multipleCount),
+          subjective_count: String(subjectiveCount),
+        });
+        const built = buildAttemptFromTestingDetail({
+          testingNo: input.testingNo,
+          paperNo: resolvedPaperNo,
+          studentKey: null,
+          detail: redactSensitive(detailAns),
+          examList: exams,
+          scoreList,
+          observedAt,
+        });
+        attemptDetail = built.attempt;
+        attemptDetailNote = built.note;
+        multiStudentAttemptCount = built.multiStudentCount;
+        if (built.attempt && built.attempt.itemCount > 0) {
+          rt.cache.upsertAttemptItems(toAttemptItemRows(built.attempt, null));
+        }
+      }
+    }
+
+    let answerInfo: unknown;
+    if (input.includeAnswers && student && input.testingNo && resolvedPaperNoForAnswers) {
+      answerInfo = redactSensitive(
+        await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'appTestingAnswerInfo', {
+          pri_no: student.studentKey,
+          p_no: resolvedPaperNoForAnswers,
+          testing_no: input.testingNo,
+        }),
+      );
+    }
+
+    const finalRows = student
+      ? filterRows(rt.cache.queryAssessmentResults(student.studentKey, startDate, endDate))
+      : filteredRows;
+    const enrichedResults = enrichRowsWithCachedItems(finalRows, student?.studentKey);
 
     return {
       student: student ?? null,
@@ -968,10 +1573,14 @@ export async function readAssessments(
       queriedLmsWindow: { startDate: queryStartDate, endDate },
       incrementalDelta: isIncrementalDelta,
       testType,
-      results: filteredRows,
-      totalCount: filteredRows.length,
+      results: enrichedResults,
+      totalCount: enrichedResults.length,
+      ...(attemptDetail !== undefined ? { attemptDetail } : {}),
+      ...(multiStudentAttemptCount !== undefined ? { multiStudentAttemptCount } : {}),
+      ...(attemptDetailNote !== undefined ? { attemptDetailNote } : {}),
+      ...(itemsHydrationOmissions.length > 0 ? { itemsHydrationOmissions } : {}),
       ...(answerInfo !== undefined ? { answerInfo } : {}),
-      observedAt: new Date(nowMs).toISOString(),
+      observedAt,
     };
   });
 
@@ -1011,6 +1620,7 @@ export async function readPaper(
   input: PaperReadInput,
 ): Promise<{ data: Record<string, unknown>; cache: CacheMeta }> {
   const started = performance.now();
+  const observedAt = new Date(rt.cache.nowMs()).toISOString();
   let paperNo = input.paperNo;
   if (input.paperCode !== undefined) {
     let decoded: string;
@@ -1030,19 +1640,35 @@ export async function readPaper(
   if (!paperNoQualified(paperNo)) {
     refuse('invalid_input', 'paper_no_invalid', ['paperNo'], 'paperNo must be 1..999999999.');
   }
+  if (input.testingNo !== undefined && !KEY_DIGITS.test(input.testingNo)) {
+    refuse('invalid_input', 'testing_no_invalid', ['testingNo'], 'testingNo must be decimal digits.');
+  }
+  if (input.studentKey !== undefined && !KEY_DIGITS.test(input.studentKey)) {
+    refuse('invalid_input', 'student_key_invalid', ['studentKey'], 'studentKey must be decimal digits.');
+  }
   const printCase = input.printCase ?? '2';
   if (!Object.hasOwn(PRINT_CASE_MAP, printCase)) {
     refuse('invalid_input', 'print_case_invalid', ['printCase'], 'Use teacher_paper, student_paper, answer_paper, or 1..3.');
   }
   const optionType = PRINT_CASE_MAP[printCase]!;
-  const cacheKey = `paper:${paperNo}:${optionType}:${input.testingNo ?? ''}`;
+  // Base paper metadata is Tier 0 immutable and shared across calls with/without --testing-no.
+  const baseCacheKey = `paper:${paperNo}:${optionType}`;
+  const legacyBaseCacheKey = `paper:${paperNo}:${optionType}:`;
 
-  if (!rt.fresh) {
-    const cached = rt.cache.getEnvelope<Record<string, unknown>>(cacheKey);
-    if (cached) {
-      // paperCode is always the printed form of paperNo, so an entry cached by an older release (null or as typed) answers the same.
+  const readCachedBasePaper = (): Record<string, unknown> | null => {
+    const hit =
+      rt.cache.getEnvelope<Record<string, unknown>>(baseCacheKey) ??
+      rt.cache.getEnvelope<Record<string, unknown>>(legacyBaseCacheKey);
+    return hit ? { ...hit.payload, paperCode: encodePaperCode(paperNo!) } : null;
+  };
+
+  let cachedBase = !rt.fresh ? readCachedBasePaper() : null;
+
+  // Fast path: no --testing-no -> Tier 0 paper hit
+  if (!input.testingNo) {
+    if (cachedBase) {
       return {
-        data: { ...cached.payload, paperCode: encodePaperCode(paperNo!) },
+        data: cachedBase,
         cache: {
           tier: 'tier0_immutable',
           hit: true,
@@ -1052,52 +1678,200 @@ export async function readPaper(
         },
       };
     }
-  }
-  if (rt.cacheOnly) {
-    refuse('invalid_input', 'cache_miss', ['academy_read', cacheKey], 'Paper is not cached locally.');
+    if (rt.cacheOnly) {
+      refuse('invalid_input', 'cache_miss', ['academy_read', baseCacheKey], 'Paper is not cached locally.');
+    }
+  } else {
+    // With --testing-no: check if both Tier 0 base paper and Tier 1 attempt items are already cached!
+    const canLookupAttemptByKey = !input.studentName || Boolean(input.studentKey);
+    const cachedAttemptRows =
+      !rt.fresh && canLookupAttemptByKey
+        ? rt.cache.queryAttemptItems({ studentId: input.studentKey ?? '', testingNo: input.testingNo })
+        : [];
+    const cachedAttempt = buildSummaryFromCachedRows(cachedAttemptRows);
+    if (cachedBase && cachedAttempt) {
+      return {
+        data: {
+          ...cachedBase,
+          testingNo: input.testingNo,
+          ...(input.studentKey ? { student: { studentKey: input.studentKey } } : {}),
+          attemptDetail: cachedAttempt,
+        },
+        cache: {
+          tier: 'tier1_watermark',
+          hit: true,
+          source: 'local_cache',
+          lmsCalls: 0,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+        },
+      };
+    }
+    if (rt.cacheOnly) {
+      refuse(
+        'invalid_input',
+        'cache_miss',
+        ['academy_read', `attempt:${input.testingNo}`],
+        'Paper or attempt item detail is not cached locally.',
+      );
+    }
   }
 
   const { value, lmsCalls } = await withReadOnlyLmsClient(rt, async (client) => {
-    const list = await directPost(client, TESTPAGE_SELECT_EX_PATH, 'p_process', 'getTestExamList', {
-      p_no: paperNo!,
-      p_option_type: optionType,
-    });
-    const exams = arr(list.exam_list).map(redactSensitive);
-    if (exams.length === 0) {
-      refuse('no_data', 'paper_not_found', ['getTestExamList'], 'No exam rows found for this paper.');
-    }
-    const scoreAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'actExamofScoreList', {
-      p_no: paperNo!,
-    });
-    const scoreList = arr(scoreAns.score_list).map(redactSensitive);
-    const { exam_list: _e, result: _r, ...header } = list;
+    let basePaper = cachedBase;
+    if (!basePaper) {
+      const list = await directPost(client, TESTPAGE_SELECT_EX_PATH, 'p_process', 'getTestExamList', {
+        p_no: paperNo!,
+        p_option_type: optionType,
+      });
+      const exams = arr(list.exam_list).map(redactSensitive);
+      if (exams.length === 0) {
+        refuse('no_data', 'paper_not_found', ['getTestExamList'], 'No exam rows found for this paper.');
+      }
+      const scoreAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'actExamofScoreList', {
+        p_no: paperNo!,
+      });
+      const scoreList = arr(scoreAns.score_list).map(redactSensitive);
+      const { exam_list: _e, result: _r, ...header } = list;
 
-    return {
-      paperNo,
-      paperCode: encodePaperCode(paperNo!),
-      printCase,
-      header: redactSensitive(header),
+      const parsedItems = parsePaperItems(paperNo!, exams, scoreList);
+      rt.cache.upsertPaperItems(toPaperItemRows(parsedItems, observedAt));
+
+      basePaper = {
+        paperNo,
+        paperCode: encodePaperCode(paperNo!),
+        printCase,
+        header: redactSensitive(header),
+        examList: exams,
+        scoreList,
+        totalCount: exams.length,
+        observedAt,
+      };
+      rt.cache.putEnvelope({
+        cacheKey: baseCacheKey,
+        tier: 'tier0_immutable',
+        entityKind: 'item_bank_entry',
+        scopeKey: `paper_${paperNo}`,
+        payload: basePaper,
+      });
+    } else {
+      // Ensure object_paper_item is populated even if basePaper came from an older envelope.
+      const exams = arr(basePaper.examList);
+      const scoreList = arr(basePaper.scoreList);
+      if (exams.length > 0 && rt.cache.queryPaperItems(paperNo!).length === 0) {
+        rt.cache.upsertPaperItems(toPaperItemRows(parsePaperItems(paperNo!, exams, scoreList), observedAt));
+      }
+    }
+
+    if (!input.testingNo) {
+      return basePaper;
+    }
+
+    const exams = arr(basePaper.examList);
+    const scoreList = arr(basePaper.scoreList);
+    const paperItems = parsePaperItems(paperNo!, exams, scoreList);
+
+    if (input.studentKey || input.studentName) {
+      const student = await resolveStudentLive(client, rt.principal, input);
+      const print = await fetchSingleStudyResultPrint(
+        client,
+        student.studentKey,
+        student.studentName,
+        input.testingNo,
+      );
+      const patLookup = rt.cache.lookupItemBankPatNos(
+        paperItems.map((p) => p.lectureKey).filter((k): k is string => k !== null),
+      );
+      let attemptDetail = buildAttemptFromStudyResult({
+        testingNo: input.testingNo,
+        paperNo: paperNo!,
+        studentKey: student.studentKey,
+        print,
+        paperItems,
+        itemBankPatLookup: patLookup,
+        sourceCall: 'getStudyResultSingleTestingSingleUser',
+        observedAt,
+      });
+      let note: string | undefined;
+      let multiStudentCount: number | undefined;
+
+      if (!attemptDetail) {
+        const { multipleCount, subjectiveCount } = countPaperTypesForTestingDetail(exams);
+        const detailAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'actTestingResultDetail', {
+          p_no: paperNo!,
+          testing_no: input.testingNo,
+          multiple_count: String(multipleCount),
+          subjective_count: String(subjectiveCount),
+        });
+        const built = buildAttemptFromTestingDetail({
+          testingNo: input.testingNo,
+          paperNo: paperNo!,
+          studentKey: student.studentKey,
+          studentName: student.studentName,
+          detail: redactSensitive(detailAns),
+          examList: exams,
+          scoreList,
+          observedAt,
+        });
+        attemptDetail = built.attempt;
+        note = built.note;
+        multiStudentCount = built.multiStudentCount;
+      }
+
+      if (attemptDetail && attemptDetail.itemCount > 0) {
+        rt.cache.upsertAttemptItems(toAttemptItemRows(attemptDetail, null));
+        rt.cache.updateAssessmentItemSummary(student.studentKey, input.testingNo, {
+          correctCount: attemptDetail.correctCount,
+          itemCount: attemptDetail.itemCount,
+          wrongOrdinals: formatWrongOrdinalsCsv(attemptDetail.wrongOrdinals),
+        });
+      }
+
+      return {
+        ...basePaper,
+        testingNo: input.testingNo,
+        student,
+        attemptDetail,
+        ...(multiStudentCount !== undefined ? { multiStudentAttemptCount: multiStudentCount } : {}),
+        ...(note !== undefined ? { attemptDetailNote: note } : {}),
+      };
+    }
+
+    const { multipleCount, subjectiveCount } = countPaperTypesForTestingDetail(exams);
+    const detailAns = await directPost(client, REG_APP_COMMAND_PATH, 'reqCmd', 'actTestingResultDetail', {
+      p_no: paperNo!,
+      testing_no: input.testingNo,
+      multiple_count: String(multipleCount),
+      subjective_count: String(subjectiveCount),
+    });
+    const built = buildAttemptFromTestingDetail({
+      testingNo: input.testingNo,
+      paperNo: paperNo!,
+      studentKey: null,
+      detail: redactSensitive(detailAns),
       examList: exams,
       scoreList,
-      totalCount: exams.length,
-      observedAt: new Date(rt.cache.nowMs()).toISOString(),
+      observedAt,
+    });
+    if (built.attempt && built.attempt.itemCount > 0) {
+      rt.cache.upsertAttemptItems(toAttemptItemRows(built.attempt, null));
+    }
+
+    return {
+      ...basePaper,
+      testingNo: input.testingNo,
+      attemptDetail: built.attempt,
+      ...(built.multiStudentCount !== undefined ? { multiStudentAttemptCount: built.multiStudentCount } : {}),
+      ...(built.note !== undefined ? { attemptDetailNote: built.note } : {}),
     };
   });
 
-  rt.cache.putEnvelope({
-    cacheKey,
-    tier: 'tier0_immutable',
-    entityKind: 'item_bank_entry',
-    scopeKey: `paper_${paperNo}`,
-    payload: value,
-  });
-
+  const tier = input.testingNo ? 'tier1_watermark' : 'tier0_immutable';
   return {
     data: value,
     cache: {
-      tier: 'tier0_immutable',
+      tier,
       hit: false,
-      source: 'lms_live',
+      source: cachedBase && input.testingNo ? 'hybrid_incremental' : 'lms_live',
       lmsCalls,
       latencyMs: Math.round((performance.now() - started) * 100) / 100,
     },
@@ -2294,7 +3068,9 @@ export async function readBrief(
       if (totalCached === 0 && rt.cacheOnly) {
         refuse('invalid_input', 'cache_miss', ['sql_student_cache_brief'], 'No cached records for student.');
       }
-      const wrongBank = rt.cache.sqlStudentWrongBank(input.studentKey, addDays(date, -(assessmentDays - 1)));
+      const sinceDate = addDays(date, -(assessmentDays - 1));
+      const wrongBank = rt.cache.sqlStudentWrongBank(input.studentKey, sinceDate);
+      const wrongItems = rt.cache.sqlStudentWrongItems(input.studentKey, sinceDate);
       return {
         data: {
           student: { studentKey: input.studentKey },
@@ -2302,6 +3078,7 @@ export async function readBrief(
           assessmentDays,
           cacheBrief: sqlBrief,
           wrongBank,
+          wrongItems,
         },
         cache: {
           tier: 'tier1_watermark',
@@ -2347,6 +3124,7 @@ export async function readBrief(
 
   const sqlBrief = KEY_DIGITS.test(sk) ? rt.cache.sqlStudentCacheBrief(sk) : null;
   const wrongBank = KEY_DIGITS.test(sk) ? rt.cache.sqlStudentWrongBank(sk, startDate) : [];
+  const wrongItems = KEY_DIGITS.test(sk) ? rt.cache.sqlStudentWrongItems(sk, startDate) : [];
 
   return {
     data: {
@@ -2355,6 +3133,7 @@ export async function readBrief(
       assessmentDays,
       cacheBrief: sqlBrief,
       wrongBank,
+      wrongItems,
       courses: studentRes.data.courses ?? [],
       dailyRecord: drRes.data,
       prestudy: psRes.data,
@@ -2572,6 +3351,7 @@ export interface SyncInput {
   cl2?: number;
   cl3?: number;
   patNo?: string;
+  includeItems?: boolean;
 }
 
 export async function runSync(
@@ -2621,9 +3401,10 @@ export async function runSync(
       studentKey: input.studentKey,
       startDate: input.since,
       endDate: input.date,
+      includeItems: input.includeItems,
     });
     totalLmsCalls += assess.cache.lmsCalls;
-    synced.push(`tier1:assessment_result:${input.studentKey}`);
+    synced.push(`tier1:assessment_result:${input.studentKey}${input.includeItems ? ':items' : ''}`);
 
     const alim = await readAlimtalkList(rt, {
       studentKey: input.studentKey,

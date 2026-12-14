@@ -4,6 +4,7 @@ import { closeSync, constants, openSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import {
   MAX_CP949_PAYLOAD_BYTES,
+  MAX_PAPER_PDFS_PER_ITEM,
   MAX_PDF_BYTES,
   PC_EXE_DIR_RE,
   PC_PDF_NAME_RE,
@@ -14,6 +15,7 @@ import {
   buildReportInfo,
   decodeCp949,
   encodeCp949,
+  subOutputPath,
   type PcCleanup,
   type PcReportType,
   type PdfExecutorKind,
@@ -88,8 +90,20 @@ export interface PaperRenderRequest {
   fromExamList: boolean;
   principal: PrintPrincipal;
   outputPath: string;
+  maxPdfs?: number;
   stampIdleMinutes?: number;
   executor?: PdfExecutorKind;
+}
+
+export interface TransportPdfArtifact {
+  /** In-memory PDF bytes (commonly returned by offline/fake transports). */
+  pdfBytes?: Uint8Array;
+  /** Streamed `.pc-executor-<hex>.tmp` path on disk (returned by streaming SSH transport). */
+  tempFilePath?: string;
+  /** SHA-256 reported by the remote Windows executor (`__ACADEMY_END__:<sha256>`). */
+  expectedSha256: string;
+  pages: number;
+  paperType?: string;
 }
 
 export interface TransportRenderResult {
@@ -101,6 +115,8 @@ export interface TransportRenderResult {
   expectedSha256: string;
   pages: number;
   paperType?: string;
+  /** All PDFs produced by a multi-PDF paper render (e.g. `create_answer: 1` yielding `similar` + `answer`). */
+  pdfs?: TransportPdfArtifact[];
   pcCleanup: PcCleanup;
   escapedCharacters: number;
   sshCallCount: number;
@@ -279,12 +295,16 @@ export function buildReportPowerShellScript(
 
 export function buildPaperPowerShellScript(
   exeDir: string,
-  options: { exeWaitMs?: number; idleMinutes?: number } = {},
+  options: { exeWaitMs?: number; idleMinutes?: number; maxPdfs?: number } = {},
 ): string {
   const root = studyqInstallRoot(exeDir);
   if (!root) throw new PdfRouterError('pc_executor_arguments_invalid');
   const wait = Math.max(1000, Math.floor(options.exeWaitMs ?? EXE_WAIT_MS_DEFAULT));
   const idleMinutes = Math.max(0, Math.floor(options.idleMinutes ?? 0));
+  const maxCount = Math.max(
+    1,
+    Math.min(MAX_PAPER_PDFS_PER_ITEM, Math.floor(options.maxPdfs ?? MAX_PAPER_PDFS_PER_ITEM)),
+  );
   const sd = `${root}\\studylink`;
   const id = `${root}\\ipm`;
   return [
@@ -300,28 +320,35 @@ export function buildPaperPowerShellScript(
     '[IO.File]::WriteAllBytes($i,$raw);',
     "AcaOut '__ACADEMY_SENT__';",
     "$s=(Get-Date).ToUniversalTime();$p=Start-Process -FilePath ($sd+'\\StudyQPdfManager.exe') -WorkingDirectory $sd -PassThru;",
+    "$pStart=try{(Get-Process -Id $p.Id -ErrorAction Stop).StartTime.ToUniversalTime()}catch{try{$p.StartTime.ToUniversalTime()}catch{$s}};",
     `$w=[Diagnostics.Stopwatch]::StartNew();$ok=$false;`,
-    `while($w.ElapsedMilliseconds -lt ${wait}){if([IO.File]::Exists($e) -and (Get-Item -LiteralPath $e).LastWriteTimeUtc -gt $s){try{$h=[IO.File]::Open($e,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None);$h.Close();$ok=$true;break}catch{}};if($p.HasExited){break};Start-Sleep -Milliseconds 100}`,
-    "Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id)|ForEach-Object{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue;Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue};",
-    'if(-not $p.HasExited){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue}',
+    `while($w.ElapsedMilliseconds -lt ${wait}){if([IO.File]::Exists($e) -and (Get-Item -LiteralPath $e).LastWriteTimeUtc -gt $s){try{$h=[IO.File]::Open($e,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None);$h.Close();$ok=$true;break}catch{}};if($p.HasExited){break};Start-Sleep -Milliseconds 25}`,
+    // Stop StudyQPdfManager.exe FIRST so it cannot spawn ETestMaker.exe during WMI enumeration, then stop newly created descendants.
+    'Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue;',
+    "$seen=@{$p.Id=$true};$starts=@{$p.Id=$pStart};$qids=@();Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$p.Id) -ErrorAction SilentlyContinue|ForEach-Object{$cid=[int]$_.ProcessId;if(-not $seen.ContainsKey($cid) -and $_.CreationDate -ne $null){$ct=$_.CreationDate.ToUniversalTime();if($ct -ge $pStart -and $ct -ge $starts[$p.Id]){$seen[$cid]=$true;$starts[$cid]=$ct;Stop-Process -Id $cid -Force -ErrorAction SilentlyContinue;Wait-Process -Id $cid -Timeout 10 -ErrorAction SilentlyContinue;$qids+=$cid}}};",
+    "while($qids.Count -gt 0){$nxt=@();foreach($pid0 in $qids){$pCut=$starts[$pid0];Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$pid0) -ErrorAction SilentlyContinue|ForEach-Object{$cid=[int]$_.ProcessId;if(-not $seen.ContainsKey($cid) -and $_.CreationDate -ne $null){$ct=$_.CreationDate.ToUniversalTime();if($ct -ge $pStart -and $ct -ge $pCut){$seen[$cid]=$true;$starts[$cid]=$ct;Stop-Process -Id $cid -Force -ErrorAction SilentlyContinue;Wait-Process -Id $cid -Timeout 10 -ErrorAction SilentlyContinue;$nxt+=$cid}}}};$qids=$nxt};",
     `if(-not $ok){if([IO.File]::Exists($i)){Remove-Item -LiteralPath $i -Force -ErrorAction SilentlyContinue};AcaOut '__ACADEMY_CLEANUP__:done';if($w.ElapsedMilliseconds -ge ${wait}){AcaOut 'pc-executor-timeout';exit ${EXE_TIMEOUT_EXIT}};exit 3}`,
     "$bp=@(Get-ChildItem -LiteralPath $x -File|Where-Object{$_.Name -like '*.pdf'}|ForEach-Object{$_.Name});",
     "$bm=AcaMeta $r;$bj=$e8.GetBytes((@{pdfs=$bp;result=$bm}|ConvertTo-Json -Compress -Depth 4));AcaStream '__ACADEMY_BEFORE' $bj;",
     `$p=Start-Process -FilePath ($id+'\\ETestMaker.exe') -WorkingDirectory $id -PassThru;$to=-not $p.WaitForExit(${wait});`,
-    `if($to){Stop-Process -Id $p.Id -Force;AcaOut 'pc-executor-timeout';Start-Sleep -Milliseconds 5000}`,
+    `if($to){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue;AcaOut 'pc-executor-timeout';Start-Sleep -Milliseconds 5000}`,
     '$rm=AcaReadMeta $r;$rb=$null;$rNew=$false;',
     "if($rm.exists -and -not($bm.exists -and $rm.size -eq $bm.size -and $rm.mtime -eq $bm.mtime -and $rm.sha256 -eq $bm.sha256)){$rNew=$true;$rb=$rm.bytes;AcaStream '__ACADEMY_RESULT' $rb}else{AcaOut '__ACADEMY_RESULT__:-'}",
     '$rj=$null;if($rb){try{$rj=$e9.GetString($rb)|ConvertFrom-Json}catch{}}',
-    "$np=$null;if($rj -and $rj.pdf_list -ne $null -and @($rj.pdf_list).Count -eq 1){$c=@($rj.pdf_list)[0].pdf_file;if($c -is [string] -and $c -cmatch '^[0-9]{17}\\.pdf$' -and ($bp -notcontains $c)){$np=$c}}",
-    "$okPdf=$false;$pf=$null;if(-not $to -and $np -and $rj.result -eq 'ok' -and (@($rj.pdf_list)[0].page_cnt -is [int] -or @($rj.pdf_list)[0].page_cnt -is [long]) -and @($rj.pdf_list)[0].page_cnt -ge 1){$pf=Join-Path $x $np;if([IO.File]::Exists($pf)){if((Get-Item -LiteralPath $pf).Length -le 67108864){$okPdf=$true}else{AcaOut '__ACADEMY_SIZE_EXCEEDED__'}}}",
-    "$psh='';",
-    'if($okPdf){',
-    `  $sha=[Security.Cryptography.SHA256]::Create();$buf=New-Object byte[] ${STREAM_CHUNK_BYTES};$fs=[IO.File]::Open($pf,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);`,
-    `  try{while(($n=$fs.Read($buf,0,${STREAM_CHUNK_BYTES})) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);AcaOut ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}`,
-    "  [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();$sha.Dispose();",
-    "  AcaOut ('__ACADEMY_END__:'+$psh);",
+    "$q=@();$unid=$false;if($rj -and $rj.pdf_list -ne $null -and ($rj.pdf_list -is [Array] -or $rj.pdf_list -is [PSCustomObject])){foreach($it in @($rj.pdf_list)){$c=$null;if($it -is [PSCustomObject]){$c=$it.pdf_file};if($c -is [string] -and $c -cmatch '^[0-9]{17}\\.pdf$' -and ($bp -notcontains $c)){if($q -notcontains $c){$q+=$c}else{$unid=$true}}else{$unid=$true}}}",
+    `$okList=@();if(-not $to -and -not $unid -and $rj -and $rj.result -eq 'ok' -and $q.Count -ge 1 -and $q.Count -le ${maxCount} -and $q.Count -eq @($rj.pdf_list).Count){$allOk=$true;foreach($it in @($rj.pdf_list)){if(-not (($it.page_cnt -is [int] -or $it.page_cnt -is [long]) -and $it.page_cnt -ge 1)){$allOk=$false;break};$fp=Join-Path $x $it.pdf_file;if(-not [IO.File]::Exists($fp)){$allOk=$false;break};if((Get-Item -LiteralPath $fp).Length -gt 67108864){AcaOut '__ACADEMY_SIZE_EXCEEDED__';$allOk=$false;break}};if($allOk){$okList=$q}}`,
+    'if($okList.Count -gt 0){',
+    '  foreach($nm in $okList){',
+    '    $pf=Join-Path $x $nm;',
+    `    $sha=[Security.Cryptography.SHA256]::Create();$buf=New-Object byte[] ${STREAM_CHUNK_BYTES};$fs=[IO.File]::Open($pf,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);`,
+    `    try{while(($n=$fs.Read($buf,0,${STREAM_CHUNK_BYTES})) -gt 0){[void]$sha.TransformBlock($buf,0,$n,$buf,0);AcaOut ('__ACADEMY_CHUNK__:'+[Convert]::ToBase64String($buf,0,$n))}}finally{$fs.Close()}`,
+    "    [void]$sha.TransformFinalBlock($buf,0,0);$psh=[BitConverter]::ToString($sha.Hash).Replace('-','').ToLowerInvariant();$sha.Dispose();",
+    "    AcaOut ('__ACADEMY_END__:'+$psh);",
+    '  }',
     '}',
-    "if($np){$pf=Join-Path $x $np;if([IO.File]::Exists($pf)){Remove-Item -LiteralPath $pf -Force -ErrorAction SilentlyContinue}};if($rNew -and [IO.File]::Exists($r)){Remove-Item -LiteralPath $r -Force -ErrorAction SilentlyContinue};if([IO.File]::Exists($e)){Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue};if([IO.File]::Exists($i)){Remove-Item -LiteralPath $i -Force -ErrorAction SilentlyContinue};AcaOut ('__ACADEMY_CLEANUP__:'+$(if($np){'done'}else{'incomplete'}));",
+    "foreach($nm in $q){$pf=Join-Path $x $nm;if([IO.File]::Exists($pf)){Remove-Item -LiteralPath $pf -Force -ErrorAction SilentlyContinue}};if($rNew -and [IO.File]::Exists($r)){Remove-Item -LiteralPath $r -Force -ErrorAction SilentlyContinue};if([IO.File]::Exists($e)){Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue};if([IO.File]::Exists($i)){Remove-Item -LiteralPath $i -Force -ErrorAction SilentlyContinue};",
+    "$nw=@(Get-ChildItem -LiteralPath $x -File|Where-Object{$_.Name -like '*.pdf' -and ($bp -notcontains $_.Name)});$left=($rNew -and [IO.File]::Exists($r)) -or [IO.File]::Exists($e) -or [IO.File]::Exists($i) -or $nw.Count -gt 0;",
+    "AcaOut ('__ACADEMY_CLEANUP__:'+$(if($left -or $unid){'incomplete'}else{'done'}));",
     `AcaStampIdle ${idleMinutes};`,
     `exit $(if($to){${EXE_TIMEOUT_EXIT}}else{0})`,
     '}finally{if($lf){try{$lf.Close()}catch{}}}',
@@ -584,6 +611,7 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
       payloadBytes: Buffer;
       escapedCharacters: number;
       outputPath: string;
+      maxPdfs?: number;
       executor?: PdfExecutorKind;
     },
   ): Promise<TransportRenderResult> {
@@ -594,6 +622,11 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
     if (params.script.includes('__ACADEMY_SCRIPT_END__')) {
       throw new PdfRouterError('pc_executor_arguments_invalid', { executor: params.executor });
     }
+
+    const maxPdfs =
+      params.kind === 'paper'
+        ? Math.max(1, Math.min(MAX_PAPER_PDFS_PER_ITEM, Math.floor(params.maxPdfs ?? MAX_PAPER_PDFS_PER_ITEM)))
+        : 1;
 
     const sshArgs = [
       ...buildSshArgv({
@@ -610,35 +643,33 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
     const payloadLine = JSON.stringify({ b64: params.payloadBytes.toString('base64') });
     const stdinFrame = `${params.script}\n__ACADEMY_SCRIPT_END__\n${payloadLine}\n__ACADEMY_PAYLOAD_END__\n`;
 
-    const tempPath = join(
-      dirname(params.outputPath),
-      `.pc-executor-${randomBytes(8).toString('hex')}.tmp`,
-    );
     const state: {
+      currentTempPath: string | null;
       tempFd: number | null;
       streamedBytes: number;
+      streamedPdfs: Array<{ tempFilePath: string; expectedSha256: string }>;
       streamOversized: boolean;
       streamBadChunk: boolean;
       busySeen: boolean;
       timeoutSeen: boolean;
-      expectedSha256: string;
       cleanupState: PcCleanup;
       idleDeadlineIso?: string;
       resultObj: Record<string, unknown> | null;
     } = {
+      currentTempPath: null,
       tempFd: null,
       streamedBytes: 0,
+      streamedPdfs: [],
       streamOversized: false,
       streamBadChunk: false,
       busySeen: false,
       timeoutSeen: false,
-      expectedSha256: '',
       cleanupState: 'uncertain',
       resultObj: null,
     };
     const resultAcc = createBase64Accumulator();
 
-    const closeAndUnlinkTemp = () => {
+    const closeCurrentTemp = () => {
       if (state.tempFd !== null) {
         try {
           closeSync(state.tempFd);
@@ -647,11 +678,26 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
         }
         state.tempFd = null;
       }
-      try {
-        unlinkSync(tempPath);
-      } catch {
-        // ignore
+    };
+
+    const closeAndUnlinkAllTemps = () => {
+      closeCurrentTemp();
+      if (state.currentTempPath) {
+        try {
+          unlinkSync(state.currentTempPath);
+        } catch {
+          // ignore
+        }
+        state.currentTempPath = null;
       }
+      for (const pdf of state.streamedPdfs) {
+        try {
+          unlinkSync(pdf.tempFilePath);
+        } catch {
+          // ignore
+        }
+      }
+      state.streamedPdfs.length = 0;
     };
 
     let sshCallCount = 1;
@@ -701,6 +747,11 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
         }
         if (line.startsWith('__ACADEMY_CHUNK__:')) {
           if (state.streamOversized || state.streamBadChunk) return;
+          if (state.streamedPdfs.length >= maxPdfs) {
+            state.streamBadChunk = true;
+            closeAndUnlinkAllTemps();
+            return;
+          }
           const b64 = line.slice('__ACADEMY_CHUNK__:'.length);
           if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
             state.streamBadChunk = true;
@@ -710,12 +761,17 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
           state.streamedBytes += chunk.length;
           if (state.streamedBytes > MAX_PDF_BYTES) {
             state.streamOversized = true;
-            closeAndUnlinkTemp();
+            closeAndUnlinkAllTemps();
             return;
           }
           if (state.tempFd === null) {
+            const targetForIdx = subOutputPath(params.outputPath, state.streamedPdfs.length);
+            state.currentTempPath = join(
+              dirname(targetForIdx),
+              `.pc-executor-${randomBytes(8).toString('hex')}.tmp`,
+            );
             state.tempFd = openSync(
-              tempPath,
+              state.currentTempPath,
               constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
               0o600,
             );
@@ -724,14 +780,22 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
           return;
         }
         if (line.startsWith('__ACADEMY_END__:')) {
-          state.expectedSha256 = line.slice('__ACADEMY_END__:'.length).trim().toLowerCase();
-          if (state.tempFd !== null) {
-            try {
-              closeSync(state.tempFd);
-            } catch {
-              // ignore
-            }
-            state.tempFd = null;
+          const expectedSha256 = line.slice('__ACADEMY_END__:'.length).trim().toLowerCase();
+          closeCurrentTemp();
+          if (state.streamedPdfs.length >= maxPdfs) {
+            state.streamBadChunk = true;
+            closeAndUnlinkAllTemps();
+            return;
+          }
+          if (state.currentTempPath !== null) {
+            state.streamedPdfs.push({
+              tempFilePath: state.currentTempPath,
+              expectedSha256,
+            });
+            state.currentTempPath = null;
+            state.streamedBytes = 0;
+          } else {
+            state.streamBadChunk = true;
           }
           return;
         }
@@ -744,14 +808,7 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
       },
     });
 
-    if (state.tempFd !== null) {
-      try {
-        closeSync(state.tempFd);
-      } catch {
-        // ignore
-      }
-      state.tempFd = null;
-    }
+    closeCurrentTemp();
 
     // Invocation #2 (<= 2 SSH calls total): stop-proof check ONLY if cleanup was not confirmed on failure/timeout.
     if (state.cleanupState !== 'done' && !ran.failedToStart && !HOST_KEY_RE.test(ran.stderr)) {
@@ -771,32 +828,32 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
     }
 
     if (HOST_KEY_RE.test(ran.stderr)) {
-      closeAndUnlinkTemp();
+      closeAndUnlinkAllTemps();
       throw new PdfRouterError('pc_host_key_mismatch', {
         executor: params.executor,
         pcCleanup: state.cleanupState,
       });
     }
     if (state.busySeen || ran.code === 4) {
-      closeAndUnlinkTemp();
+      closeAndUnlinkAllTemps();
       throw new PdfRouterError('pc_busy', { executor: params.executor, pcCleanup: state.cleanupState });
     }
     if (ran.timedOut || state.timeoutSeen || ran.code === EXE_TIMEOUT_EXIT) {
-      closeAndUnlinkTemp();
+      closeAndUnlinkAllTemps();
       throw new PdfRouterError('pc_executor_timeout', {
         executor: params.executor,
         pcCleanup: state.cleanupState,
       });
     }
     if (ran.failedToStart || ran.code === 255 || (CONNECT_ERR_RE.test(ran.stderr) && ran.code !== 0)) {
-      closeAndUnlinkTemp();
+      closeAndUnlinkAllTemps();
       throw new PdfRouterError('pc_unreachable', {
         executor: params.executor,
         pcCleanup: state.cleanupState,
       });
     }
     if (state.streamOversized) {
-      closeAndUnlinkTemp();
+      closeAndUnlinkAllTemps();
       throw new PdfRouterError('pc_output_invalid', {
         executor: params.executor,
         pcCleanup: state.cleanupState,
@@ -804,7 +861,7 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
       });
     }
     if (state.streamBadChunk || ran.code !== 0) {
-      closeAndUnlinkTemp();
+      closeAndUnlinkAllTemps();
       // Same detail codes as academy-mcp (pc-executor.ts render): a broken stream, or a run that ended without a result.
       const res = state.resultObj as { result?: unknown; pdf_list?: unknown } | null;
       const resList = res && Array.isArray(res.pdf_list) ? (res.pdf_list as Array<{ pdf_type?: unknown }>) : null;
@@ -825,7 +882,6 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
       pdf_list?: Array<{ pdf_type?: unknown; pdf_file?: unknown; page_cnt?: unknown }>;
     } | null;
     const list = parsedResult && Array.isArray(parsedResult.pdf_list) ? parsedResult.pdf_list : null;
-    const first = list && list.length === 1 ? list[0] : null;
     const diagnosticBase = (detailCode: PdfOutputDiagnostic['detailCode']): PdfOutputDiagnostic => ({
       detailCode,
       resultStatus: parsedResult ? pcResultWord(parsedResult.result) : 'absent',
@@ -834,35 +890,73 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
     });
 
     if (!parsedResult || parsedResult.result !== 'ok') {
-      closeAndUnlinkTemp();
+      closeAndUnlinkAllTemps();
       throw new PdfRouterError('pc_output_invalid', {
         executor: params.executor,
         pcCleanup: state.cleanupState,
         pcDiagnostic: diagnosticBase('pc_result_not_ok'),
       });
     }
-    if (!first || typeof first.pdf_file !== 'string' || !PC_PDF_NAME_RE.test(first.pdf_file)) {
-      closeAndUnlinkTemp();
+    const seenNames = new Set<string>();
+    const namesValid =
+      list !== null &&
+      list.length >= 1 &&
+      list.length <= maxPdfs &&
+      list.every((entry) => {
+        if (
+          !entry ||
+          typeof entry !== 'object' ||
+          typeof entry.pdf_file !== 'string' ||
+          !PC_PDF_NAME_RE.test(entry.pdf_file) ||
+          seenNames.has(entry.pdf_file)
+        ) {
+          return false;
+        }
+        seenNames.add(entry.pdf_file);
+        return true;
+      });
+    if (!namesValid) {
+      closeAndUnlinkAllTemps();
       throw new PdfRouterError('pc_output_invalid', {
         executor: params.executor,
         pcCleanup: state.cleanupState,
         pcDiagnostic: diagnosticBase('pc_pdf_not_named'),
       });
     }
-    if (typeof first.page_cnt !== 'number' || !Number.isInteger(first.page_cnt) || first.page_cnt < 1) {
-      closeAndUnlinkTemp();
+    const pagesValid = list!.every(
+      (entry) => typeof entry.page_cnt === 'number' && Number.isInteger(entry.page_cnt) && entry.page_cnt >= 1,
+    );
+    if (!pagesValid) {
+      closeAndUnlinkAllTemps();
       throw new PdfRouterError('pc_output_invalid', {
         executor: params.executor,
         pcCleanup: state.cleanupState,
         pcDiagnostic: diagnosticBase('pc_page_count_invalid'),
       });
     }
+    if (state.streamedPdfs.length !== list!.length) {
+      closeAndUnlinkAllTemps();
+      throw new PdfRouterError('pc_executor_failed', {
+        executor: params.executor,
+        pcCleanup: state.cleanupState,
+        pcDiagnostic: diagnosticBase('pc_stream_invalid'),
+      });
+    }
+
+    const artifacts: TransportPdfArtifact[] = list!.map((entry, idx) => ({
+      tempFilePath: state.streamedPdfs[idx]!.tempFilePath,
+      expectedSha256: state.streamedPdfs[idx]!.expectedSha256,
+      pages: entry.page_cnt as number,
+      paperType: typeof entry.pdf_type === 'string' ? entry.pdf_type : undefined,
+    }));
+    const first = artifacts[0]!;
 
     return {
-      tempFilePath: tempPath,
-      expectedSha256: state.expectedSha256,
-      pages: first.page_cnt,
-      paperType: typeof first.pdf_type === 'string' ? first.pdf_type : undefined,
+      tempFilePath: first.tempFilePath,
+      expectedSha256: first.expectedSha256,
+      pages: first.pages,
+      paperType: first.paperType,
+      ...(artifacts.length > 1 ? { pdfs: artifacts } : {}),
       pcCleanup: state.cleanupState,
       escapedCharacters: params.escapedCharacters,
       sshCallCount,
@@ -894,6 +988,10 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
     endpoint: PdfEndpointConfig,
     request: PaperRenderRequest,
   ): Promise<TransportRenderResult> {
+    const maxPdfs = Math.max(
+      1,
+      Math.min(MAX_PAPER_PDFS_PER_ITEM, Math.floor(request.maxPdfs ?? MAX_PAPER_PDFS_PER_ITEM)),
+    );
     const info = buildPdfInfo(request.item, request.principal, String(Date.now()), {
       fromExamList: request.fromExamList,
     });
@@ -901,6 +999,7 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
     const script = buildPaperPowerShellScript(endpoint.exeDir, {
       exeWaitMs,
       idleMinutes: request.stampIdleMinutes,
+      maxPdfs,
     });
     return executeStreamingRender(endpoint, {
       kind: 'paper',
@@ -908,6 +1007,7 @@ export function createSshPdfTransport(options: SshPdfTransportOptions = {}): Pdf
       payloadBytes,
       escapedCharacters: info.escaped,
       outputPath: request.outputPath,
+      maxPdfs,
       executor: request.executor,
     });
   }

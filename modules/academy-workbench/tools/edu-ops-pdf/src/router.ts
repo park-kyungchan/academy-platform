@@ -1,3 +1,4 @@
+import { unlinkSync } from 'node:fs';
 import {
   DEFAULT_IDLE_SHUTDOWN_MINUTES,
   DEFAULT_VM_POLL_INTERVAL_MS,
@@ -13,6 +14,7 @@ import {
   assertValidNewOutputPath,
   buildReportInfo,
   commitVerifiedTempPdfAtomically,
+  subOutputPath,
   writeVerifiedPdfAtomically,
   type PcCleanup,
   type PcReportType,
@@ -27,6 +29,7 @@ import {
   type PdfEndpointConfig,
   type PdfTransport,
   type ProbeResult,
+  type TransportPdfArtifact,
   type TransportRenderResult,
 } from './transport.ts';
 
@@ -87,6 +90,15 @@ export interface RouterPaperRequest {
   noFallbackOnBusy?: boolean;
 }
 
+export interface RouterRenderedPdf {
+  outputPath: string;
+  sha256: string;
+  bytes: number;
+  pages: number;
+  paperType?: string;
+  producer: string;
+}
+
 export interface RouterRenderResult {
   status: 'rendered';
   kind: 'report' | 'paper';
@@ -98,6 +110,8 @@ export interface RouterRenderResult {
   pages: number;
   paperType?: string;
   producer: string;
+  /** Present when a single paper render produces multiple PDFs (e.g. `create_answer: 1` yielding `similar` + `answer`). */
+  pdfs?: RouterRenderedPdf[];
   pcCleanup: PcCleanup;
   escapedCharacters: number;
   sshCallCount: number;
@@ -311,16 +325,42 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
     };
   }
 
-  function finalizeOutput(
+  function finalizeOutputs(
     outputPath: string,
     transportResult: TransportRenderResult,
     executor: PdfExecutorKind,
-  ): { sha256: string; bytes: number; producer: string } {
+  ): RouterRenderedPdf[] {
+    const artifacts: TransportPdfArtifact[] =
+      transportResult.pdfs && transportResult.pdfs.length > 0
+        ? transportResult.pdfs
+        : [
+            {
+              pdfBytes: transportResult.pdfBytes,
+              tempFilePath: transportResult.tempFilePath,
+              expectedSha256: transportResult.expectedSha256,
+              pages: transportResult.pages,
+              paperType: transportResult.paperType,
+            },
+          ];
+
+    const cleanupRemainingTemps = () => {
+      for (const art of artifacts) {
+        if (art.tempFilePath) {
+          try {
+            unlinkSync(art.tempFilePath);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+
     if (
       !Number.isInteger(transportResult.sshCallCount) ||
       transportResult.sshCallCount < 1 ||
       transportResult.sshCallCount > MAX_SSH_CALLS_PER_PDF
     ) {
+      cleanupRemainingTemps();
       throw new PdfRouterError('pc_executor_failed', {
         executor,
         pcCleanup: transportResult.pcCleanup,
@@ -331,6 +371,7 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
       try {
         return commit();
       } catch (err) {
+        cleanupRemainingTemps();
         if (err instanceof PdfRouterError && err.pcCleanup === undefined && transportResult.pcCleanup !== undefined) {
           throw new PdfRouterError(err.reasonCode, {
             executor: err.executor ?? executor,
@@ -343,24 +384,54 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
         throw err;
       }
     };
-    if (transportResult.pdfBytes !== undefined) {
-      const pdfBytes = transportResult.pdfBytes;
-      return withCleanup(() => writeVerifiedPdfAtomically(outputPath, pdfBytes, {
-        expectedSha256: transportResult.expectedSha256,
-        executor,
-      }));
-    }
-    if (transportResult.tempFilePath !== undefined) {
-      const tempFilePath = transportResult.tempFilePath;
-      return withCleanup(() => commitVerifiedTempPdfAtomically(tempFilePath, outputPath, {
-        expectedSha256: transportResult.expectedSha256,
-        executor,
-      }));
-    }
-    throw new PdfRouterError('pc_output_invalid', {
-      executor,
-      pcCleanup: transportResult.pcCleanup,
-      pcDiagnostic: { detailCode: 'pc_pdf_not_named' },
+
+    return withCleanup(() => {
+      // Fail closed before linking anything if any destination already exists.
+      const targets = artifacts.map((_, idx) => subOutputPath(outputPath, idx));
+      for (const target of targets) {
+        assertValidNewOutputPath(target);
+      }
+      const committed: RouterRenderedPdf[] = [];
+      for (let idx = 0; idx < artifacts.length; idx++) {
+        const art = artifacts[idx]!;
+        const target = targets[idx]!;
+        if (art.pdfBytes !== undefined) {
+          const verified = writeVerifiedPdfAtomically(target, art.pdfBytes, {
+            expectedSha256: art.expectedSha256,
+            executor,
+          });
+          committed.push({
+            outputPath: target,
+            sha256: verified.sha256,
+            bytes: verified.bytes,
+            pages: art.pages,
+            paperType: art.paperType,
+            producer: verified.producer,
+          });
+          continue;
+        }
+        if (art.tempFilePath !== undefined) {
+          const verified = commitVerifiedTempPdfAtomically(art.tempFilePath, target, {
+            expectedSha256: art.expectedSha256,
+            executor,
+          });
+          committed.push({
+            outputPath: target,
+            sha256: verified.sha256,
+            bytes: verified.bytes,
+            pages: art.pages,
+            paperType: art.paperType,
+            producer: verified.producer,
+          });
+          continue;
+        }
+        throw new PdfRouterError('pc_output_invalid', {
+          executor,
+          pcCleanup: transportResult.pcCleanup,
+          pcDiagnostic: { detailCode: 'pc_pdf_not_named' },
+        });
+      }
+      return committed;
     });
   }
 
@@ -382,7 +453,8 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
       stampIdleMinutes,
       executor: selected.executor,
     });
-    const verified = finalizeOutput(request.outputPath, tr, selected.executor);
+    const committed = finalizeOutputs(request.outputPath, tr, selected.executor);
+    const verified = committed[0]!;
     const renderMs = Math.max(0, nowFn() - renderStart);
 
     const idleDeadlineIso =
@@ -417,6 +489,9 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
 
   async function renderPaper(request: RouterPaperRequest): Promise<RouterRenderResult> {
     assertValidNewOutputPath(request.outputPath);
+    if (request.item.create_answer === 1 || request.item.create_answer === '1') {
+      assertValidNewOutputPath(subOutputPath(request.outputPath, 1));
+    }
     const target: PdfTarget = request.target ?? 'auto';
     const noFallbackOnBusy = request.noFallbackOnBusy ?? config.noFallbackOnBusy ?? false;
     const selected = await selectTier(target, noFallbackOnBusy);
@@ -431,7 +506,8 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
       stampIdleMinutes,
       executor: selected.executor,
     });
-    const verified = finalizeOutput(request.outputPath, tr, selected.executor);
+    const committed = finalizeOutputs(request.outputPath, tr, selected.executor);
+    const first = committed[0]!;
     const renderMs = Math.max(0, nowFn() - renderStart);
 
     const idleDeadlineIso =
@@ -445,12 +521,13 @@ export function createPdfRouter(config: PdfRouterConfig, deps: PdfRouterDeps = {
       kind: 'paper',
       executor: selected.executor,
       targetRequested: target,
-      outputPath: request.outputPath,
-      sha256: verified.sha256,
-      bytes: verified.bytes,
-      pages: tr.pages,
-      paperType: tr.paperType,
-      producer: verified.producer,
+      outputPath: first.outputPath,
+      sha256: first.sha256,
+      bytes: first.bytes,
+      pages: first.pages,
+      paperType: first.paperType,
+      producer: first.producer,
+      ...(committed.length > 1 ? { pdfs: committed } : {}),
       pcCleanup: tr.pcCleanup,
       escapedCharacters: tr.escapedCharacters,
       sshCallCount: tr.sshCallCount,

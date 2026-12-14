@@ -8,9 +8,13 @@ import {
   type GcpVmController,
 } from './gcp-vm.ts';
 import {
+  EXAM_DISPOSE_TYPES,
   PC_REPORT_TYPES,
   PdfRouterError,
+  applyPrintOptionOverrides,
+  type ExamDisposeType,
   type PcReportType,
+  type PrintOptionOverrides,
   type ReportInfoKeys,
 } from './pdf-verify.ts';
 import {
@@ -167,6 +171,46 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 1) throw new PdfRouterError('invalid_arguments');
   return n;
+}
+
+function parseBinaryFlagValue(raw: string | boolean | undefined): 0 | 1 | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === true || raw === '1' || raw === 'true') return 1;
+  if (raw === false || raw === '0' || raw === 'false') return 0;
+  throw new PdfRouterError('invalid_arguments');
+}
+
+function parsePrintOptionOverrides(flags: Record<string, string | boolean>): PrintOptionOverrides {
+  const out: PrintOptionOverrides = {};
+  const dispose = strFlag(flags, 'dispose', 'exam-dispose-type');
+  if (dispose !== undefined) {
+    if (!(EXAM_DISPOSE_TYPES as readonly string[]).includes(dispose)) {
+      throw new PdfRouterError('invalid_arguments');
+    }
+    out.examDisposeType = dispose as ExamDisposeType;
+  }
+  const spacerRaw = strFlag(flags, 'spacer', 'exam-spacer');
+  if (spacerRaw !== undefined) {
+    if (!/^[0-9]+$/.test(spacerRaw)) throw new PdfRouterError('invalid_arguments');
+    const n = Number(spacerRaw);
+    if (!Number.isInteger(n) || n < 0 || n > 20) throw new PdfRouterError('invalid_arguments');
+    out.examSpacer = n;
+  }
+  const addAnswer = parseBinaryFlagValue(flags['add-answer']);
+  if (addAnswer !== undefined) out.addAnswer = addAnswer;
+  const addExplain = parseBinaryFlagValue(flags['add-explain']);
+  if (addExplain !== undefined) out.addExplain = addExplain;
+  const addPat = parseBinaryFlagValue(flags['add-pat']);
+  if (addPat !== undefined) out.addPat = addPat;
+  const addCode = parseBinaryFlagValue(flags['add-code']);
+  if (addCode !== undefined) out.addCode = addCode;
+  const addDifficulty = parseBinaryFlagValue(flags['add-difficulty']);
+  if (addDifficulty !== undefined) out.addDifficulty = addDifficulty;
+  const addPart = parseBinaryFlagValue(flags['add-part']);
+  if (addPart !== undefined) out.addPart = addPart;
+  const createAnswer = parseBinaryFlagValue(flags['create-answer']);
+  if (createAnswer !== undefined) out.createAnswer = createAnswer;
+  return out;
 }
 
 function buildConfigFromFlagsAndEnv(
@@ -382,11 +426,13 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
         (typeof principalObj.teacherKey === 'string' ? principalObj.teacherKey : undefined);
       if (!schoolKey || !teacherKey) throw new PdfRouterError('invalid_arguments');
 
-      const item = (
+      const rawItem = (
         payload.item && typeof payload.item === 'object' && !Array.isArray(payload.item)
           ? payload.item
           : payload
       ) as Record<string, unknown>;
+      const overrides = parsePrintOptionOverrides(flags);
+      const item = Object.keys(overrides).length > 0 ? applyPrintOptionOverrides(rawItem, overrides) : rawItem;
       const fromExamList =
         boolFlag(flags, 'from-exam-list') || payload.fromExamList === true;
 

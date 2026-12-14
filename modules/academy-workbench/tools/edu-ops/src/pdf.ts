@@ -1,7 +1,28 @@
+import { closeSync, constants, fsyncSync, openSync, readFileSync, writeSync } from 'node:fs';
 import {
+  assertValidNewOutputPath,
   runCli as runPdfRouterCli,
+  subOutputPath,
   type CliDeps as PdfCliDeps,
+  type ExamDisposeType,
 } from '../../edu-ops-pdf/src/index.ts';
+import type { AcademyReadCache } from './cache.ts';
+import {
+  DEFAULT_CLINIC_REPRINT_ROOT,
+  MERGE_VERSIONS,
+  SECTION_STAMP_MODES,
+  extractPrintItemsFromPaperRecord,
+  extractPrintItemsFromPayload,
+  findClinicReprintByScopeReadOnly,
+  loadClinicReprintReadOnly,
+  mergePrintSources,
+  previewClinicCountFromAttempt,
+  type AttemptClinicCountPreview,
+  type MergeSourceInput,
+  type MergeVersion,
+  type SectionStampMode,
+} from './paper-merge.ts';
+import { loadPrincipalFromEnv } from './runner.ts';
 import {
   EXIT_REFUSED,
   EXIT_UNAVAILABLE,
@@ -13,8 +34,8 @@ import {
 
 export type { PdfCliDeps };
 
-export const PDF_SUBCOMMANDS = new Set(['status', 'report', 'paper', 'vm-start', 'vm-stop'] as const);
-export type PdfSubcommand = 'status' | 'report' | 'paper' | 'vm-start' | 'vm-stop';
+export const PDF_SUBCOMMANDS = new Set(['status', 'report', 'paper', 'merge', 'vm-start', 'vm-stop'] as const);
+export type PdfSubcommand = 'status' | 'report' | 'paper' | 'merge' | 'vm-start' | 'vm-stop';
 
 const PDF_INVALID_INPUT_CODES = new Set([
   'invalid_arguments',
@@ -38,6 +59,17 @@ const PDF_ALLOWED_VALUES = new Set([
   'output-path',
   'school-key',
   'teacher-key',
+  'dispose',
+  'exam-dispose-type',
+  'spacer',
+  'exam-spacer',
+  'add-answer',
+  'add-explain',
+  'add-pat',
+  'add-code',
+  'add-difficulty',
+  'add-part',
+  'create-answer',
   'pc-target',
   'pc-identity',
   'pc-known-hosts',
@@ -61,12 +93,152 @@ export const PDF_FLAG_SPEC = {
   values: PDF_ALLOWED_VALUES,
 } as const;
 
+export const PDF_MERGE_FLAG_SPEC = {
+  booleans: new Set(['dry-run', 'preview', 'no-fallback-on-busy']),
+  values: new Set([
+    'source',
+    'clinic',
+    'scope',
+    'paper-no',
+    'input',
+    'preview-testing',
+    'multiply',
+    'student-key',
+    'reprint-dir',
+    'variant',
+    'dispose',
+    'exam-dispose-type',
+    'answer-dispose',
+    'spacer',
+    'exam-spacer',
+    'answer-spacer',
+    'add-answer',
+    'add-explain',
+    'add-pat',
+    'add-code',
+    'add-difficulty',
+    'add-part',
+    'create-answer',
+    'section-stamp',
+    'title',
+    'sub-title',
+    'answer-title',
+    'student-name',
+    'output',
+    'output-path',
+    'answer-output',
+    'out-json',
+    'out',
+    'school-key',
+    'teacher-key',
+    'target',
+    'backend',
+    'pc-target',
+    'pc-identity',
+    'pc-known-hosts',
+    'pc-exe-dir',
+    'pc-probe-timeout',
+    'gcp-project',
+    'project',
+    'gcp-zone',
+    'zone',
+    'gcp-instance',
+    'instance',
+    'gcp-target',
+    'gcp-identity',
+    'gcp-known-hosts',
+    'gcp-exe-dir',
+    'idle-minutes',
+  ]),
+  repeatable: new Set(['source', 'clinic', 'scope', 'paper-no', 'input', 'preview-testing']),
+} as const;
+
+export interface OrderedMergeSourceSpec {
+  kind: 'clinic_attempt' | 'clinic_scope' | 'paper' | 'file';
+  value: string;
+}
+
+/**
+ * Extracts merge source specifications from raw subcommand argv in exact caller order,
+ * preserving relative ordering across mixed `--source`, `--clinic`, `--scope`, `--paper-no`, and `--input` flags.
+ */
+export function extractOrderedMergeSources(argv: readonly string[]): OrderedMergeSourceSpec[] {
+  const specs: OrderedMergeSourceSpec[] = [];
+  const pushPrefixed = (raw: string) => {
+    const idx = raw.indexOf(':');
+    if (idx <= 0) {
+      refuse(
+        'invalid_input',
+        'invalid_arguments',
+        ['--source'],
+        'Use --source clinic:<attemptId> | scope:<testingNo> | paper:<paperNo> | file:<path>.',
+      );
+    }
+    const prefix = raw.slice(0, idx).trim();
+    const val = raw.slice(idx + 1).trim();
+    if (!val) {
+      refuse('invalid_input', 'invalid_arguments', ['--source'], 'Empty value in --source.');
+    }
+    if (prefix === 'clinic' || prefix === 'attempt') {
+      specs.push({ kind: 'clinic_attempt', value: val });
+    } else if (prefix === 'scope' || prefix === 'testing') {
+      specs.push({ kind: 'clinic_scope', value: val });
+    } else if (prefix === 'paper') {
+      specs.push({ kind: 'paper', value: val });
+    } else if (prefix === 'file') {
+      specs.push({ kind: 'file', value: val });
+    } else {
+      refuse(
+        'invalid_input',
+        'invalid_arguments',
+        ['--source'],
+        `Unknown --source prefix "${prefix}". Use clinic:, scope:, paper:, or file:.`,
+      );
+    }
+  };
+  const pushFlag = (name: string, val: string) => {
+    if (name === 'source') {
+      pushPrefixed(val);
+      return;
+    }
+    if (name === 'input') {
+      specs.push({ kind: 'file', value: val });
+      return;
+    }
+    const parts = val
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const part of parts) {
+      if (name === 'clinic') specs.push({ kind: 'clinic_attempt', value: part });
+      else if (name === 'scope') specs.push({ kind: 'clinic_scope', value: part });
+      else if (name === 'paper-no') specs.push({ kind: 'paper', value: part });
+    }
+  };
+
+  const SOURCE_FLAGS = new Set(['source', 'clinic', 'scope', 'paper-no', 'input']);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--') break;
+    if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    const name = eq > 2 ? arg.slice(2, eq) : arg.slice(2);
+    if (!SOURCE_FLAGS.has(name)) continue;
+    const val = eq > 2 ? arg.slice(eq + 1) : argv[++i];
+    if (val === undefined || val.startsWith('--')) {
+      refuse('invalid_input', 'missing_flag_value', [`--${name}`], `Flag --${name} requires a value.`);
+    }
+    pushFlag(name, val);
+  }
+  return specs;
+}
+
 /**
  * Reconstructs clean argv tokens for `edu-ops-pdf` after strict validation in `edu-ops`,
  * stripping `edu-ops`-only global flags (`--json`, `--format`, `--store-dir`, etc.).
  */
 export function buildPdfForwardArgv(
-  subcommand: PdfSubcommand,
+  subcommand: Exclude<PdfSubcommand, 'merge'>,
   flags: Record<string, string | boolean | string[]>,
 ): string[] {
   const out: string[] = [subcommand];
@@ -83,12 +255,6 @@ export function buildPdfForwardArgv(
 }
 
 /**
- * Delegates `edu-ops pdf status|report|paper|vm-start|vm-stop` directly to the
- * 2-tier exact vendor `.exe` router (`modules/academy-workbench/tools/edu-ops-pdf/`).
- * When `deps.env` is omitted, `edu-ops-pdf` automatically loads unset `EDU_OPS_PDF_*`
- * defaults from `/etc/agent-platform/edu-ops-pdf.env` (explicit env/CLI flags win).
- */
-/**
  * The router's `pcDiagnostic` reduced to its known members, each a fixed word or a count (spec monthly-exam-and-pdf R10):
  * `detailCode`, `resultStatus` and each of at most 8 `pdfTypes` match `^[A-Za-z0-9_]{1,40}$` (else the word is the value's type),
  * `pdfListCount` and `bytes` are non-negative integers or null; any other member is dropped. Undefined without a `detailCode`.
@@ -96,8 +262,10 @@ export function buildPdfForwardArgv(
 export function pcDiagnosticOf(v: unknown): Record<string, unknown> | undefined {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined;
   const d = v as Record<string, unknown>;
-  const fixed = (x: unknown) => (typeof x === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(x) ? x : x === null ? 'null' : typeof x);
-  const count = (x: unknown) => (x === null ? null : Number.isSafeInteger(x) && (x as number) >= 0 ? (x as number) : undefined);
+  const fixed = (x: unknown) =>
+    typeof x === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(x) ? x : x === null ? 'null' : typeof x;
+  const count = (x: unknown) =>
+    x === null ? null : Number.isSafeInteger(x) && (x as number) >= 0 ? (x as number) : undefined;
   if (typeof d.detailCode !== 'string' || !/^[A-Za-z0-9_]{1,40}$/.test(d.detailCode)) return undefined;
   const out: Record<string, unknown> = { detailCode: d.detailCode };
   if ('resultStatus' in d) out.resultStatus = fixed(d.resultStatus);
@@ -107,30 +275,13 @@ export function pcDiagnosticOf(v: unknown): Record<string, unknown> | undefined 
   return out;
 }
 
-export async function runPdfSubcommand(
-  subcommand: string | undefined,
-  flags: Record<string, string | boolean | string[]>,
-  deps: PdfCliDeps = {},
-): Promise<Record<string, unknown>> {
-  if (!subcommand || !PDF_SUBCOMMANDS.has(subcommand as PdfSubcommand)) {
-    refuse(
-      'invalid_input',
-      'unknown_subcommand',
-      ['pdf'],
-      'Use "edu-ops pdf status|report|paper|vm-start|vm-stop".',
-    );
-  }
-  const sub = subcommand as PdfSubcommand;
-  const forwardArgv = buildPdfForwardArgv(sub, flags);
-  const res = await runPdfRouterCli(forwardArgv, deps);
-
-  if (res.exitCode === 0) {
-    return redactSensitive(res.output);
-  }
-
+function throwFromPdfCliFailure(
+  sub: string,
+  resOutput: Record<string, unknown>,
+): never {
   const reasonCode =
-    typeof res.output.reasonCode === 'string' && res.output.reasonCode.length > 0
-      ? res.output.reasonCode
+    typeof resOutput.reasonCode === 'string' && resOutput.reasonCode.length > 0
+      ? resOutput.reasonCode
       : 'pc_executor_failed';
 
   let causeClass: CauseClass = 'system_error';
@@ -155,19 +306,555 @@ export async function runPdfSubcommand(
           ? 'SSH host key mismatch detected; verify known_hosts pinning before retrying.'
           : reasonCode === 'formative_source_incomplete'
             ? 'The formative input lacks parts StudyQReport draws (FaView answers none for them); the PC was not used. Read it with "edu-ops report official --view FaView" instead.'
-          : reasonCode === 'output_exists'
-            ? 'Refused to overwrite existing PDF file; pass a new --output path.'
-            : `PDF router failed (${reasonCode}); inspect "edu-ops pdf status" before retrying.`;
+            : reasonCode === 'output_exists'
+              ? 'Refused to overwrite existing PDF file; pass a new --output path.'
+              : `PDF router failed (${reasonCode}); inspect "edu-ops pdf status" before retrying.`;
 
-  // The router's structural detail goes through unchanged (fixed words and counts only), like academy-mcp's pcDiagnostic and
-  // failure.evidenceLocator; anything else in its answer is dropped.
-  const o = res.output;
   const word = (v: unknown) => (typeof v === 'string' && /^[A-Za-z0-9_./:-]{1,120}$/.test(v) ? v : undefined);
   const detail: ConstructorParameters<typeof EduOpsError>[5] = {
-    ...(word(o.executor) ? { executor: word(o.executor) } : {}),
-    ...(word(o.pcCleanup) ? { pcCleanup: word(o.pcCleanup) } : {}),
-    ...(pcDiagnosticOf(o.pcDiagnostic) ? { pcDiagnostic: pcDiagnosticOf(o.pcDiagnostic) } : {}),
-    ...(word(o.evidenceLocator) ? { evidenceLocator: word(o.evidenceLocator) } : {}),
+    ...(word(resOutput.executor) ? { executor: word(resOutput.executor) } : {}),
+    ...(word(resOutput.pcCleanup) ? { pcCleanup: word(resOutput.pcCleanup) } : {}),
+    ...(pcDiagnosticOf(resOutput.pcDiagnostic) ? { pcDiagnostic: pcDiagnosticOf(resOutput.pcDiagnostic) } : {}),
+    ...(word(resOutput.evidenceLocator) ? { evidenceLocator: word(resOutput.evidenceLocator) } : {}),
   };
   throw new EduOpsError(exitCode, causeClass, reasonCode, [`pdf ${sub}`], nextAction, detail);
+}
+
+/**
+ * Delegates `edu-ops pdf status|report|paper|vm-start|vm-stop` directly to the
+ * 2-tier exact vendor `.exe` router (`modules/academy-workbench/tools/edu-ops-pdf/`).
+ */
+export async function runPdfSubcommand(
+  subcommand: string | undefined,
+  flags: Record<string, string | boolean | string[]>,
+  deps: PdfCliDeps = {},
+): Promise<Record<string, unknown>> {
+  if (!subcommand || subcommand === 'merge' || !PDF_SUBCOMMANDS.has(subcommand as PdfSubcommand)) {
+    refuse(
+      'invalid_input',
+      'unknown_subcommand',
+      ['pdf'],
+      'Use "edu-ops pdf status|report|paper|merge|vm-start|vm-stop".',
+    );
+  }
+  const sub = subcommand as Exclude<PdfSubcommand, 'merge'>;
+  const forwardArgv = buildPdfForwardArgv(sub, flags);
+  const res = await runPdfRouterCli(forwardArgv, deps);
+
+  if (res.exitCode === 0) {
+    return redactSensitive(res.output);
+  }
+  throwFromPdfCliFailure(sub, res.output);
+}
+
+function parseBinaryOpt(raw: unknown, flagName: string): 0 | 1 | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === '1' || raw === 'true' || raw === true) return 1;
+  if (raw === '0' || raw === 'false' || raw === false) return 0;
+  refuse('invalid_input', 'invalid_arguments', [`--${flagName}`], `Flag --${flagName} must be 0 or 1.`);
+}
+
+function parseIntOpt(raw: unknown, flagName: string, min: number, max: number): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !/^[0-9]+$/.test(raw)) {
+    refuse('invalid_input', 'invalid_arguments', [`--${flagName}`], `Flag --${flagName} must be an integer ${min}..${max}.`);
+  }
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    refuse('invalid_input', 'invalid_arguments', [`--${flagName}`], `Flag --${flagName} must be an integer ${min}..${max}.`);
+  }
+  return n;
+}
+
+function writeNewJsonFile(filePath: string, value: unknown): void {
+  let fd: number;
+  try {
+    fd = openSync(filePath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      refuse('invalid_input', 'output_exists', [filePath], 'Refused to overwrite existing JSON file; pass a new --out-json path.');
+    }
+    refuse('invalid_input', 'output_path_invalid', [filePath], 'Cannot create --out-json file.');
+  }
+  try {
+    const body = Buffer.from(JSON.stringify(value, null, 2) + '\n', 'utf8');
+    let offset = 0;
+    while (offset < body.length) {
+      const n = writeSync(fd, body, offset, body.length - offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export interface PdfMergeRuntimeDeps {
+  pdfDeps?: PdfCliDeps;
+  env?: NodeJS.ProcessEnv;
+  getCache?: () => AcademyReadCache;
+  /** Optional read-only paper fetcher for `--paper-no` cache misses (must release LMS lock before returning). */
+  fetchPaper?: (paperNo: string) => Promise<Record<string, unknown>>;
+  cacheOnly?: boolean;
+  fresh?: boolean;
+  allowHostPrincipalDefault?: boolean;
+}
+
+/**
+ * Runs `edu-ops pdf merge`:
+ * 1. Resolves ordered clinic reprint / existing paper / local JSON sources (0 LMS writes; any LMS paper read finishes before PC render).
+ * 2. Stamps per-item section labels across ALL books using native `exam_part` + `add_part` (with `pat_name` fallback on `des` items).
+ * 3. Computes count preview (including `multiply` x1 pattern-count rule) and optional `--preview-testing` pre-creation preview.
+ * 4. Emits preview JSON (`--dry-run` / `--out-json`) or renders student and/or answer/explanation PDFs via the 2-tier router.
+ */
+export async function runPdfMerge(
+  orderedSpecs: readonly OrderedMergeSourceSpec[],
+  flags: Record<string, string | boolean | string[]>,
+  deps: PdfMergeRuntimeDeps = {},
+): Promise<Record<string, unknown>> {
+  const str = (...names: string[]): string | undefined => {
+    for (const name of names) {
+      const v = flags[name];
+      if (typeof v === 'string' && v.length > 0) return v;
+    }
+    return undefined;
+  };
+  const env = deps.env ?? process.env;
+  const reprintRoot = str('reprint-dir') ?? DEFAULT_CLINIC_REPRINT_ROOT;
+  const studentKeyFilter = str('student-key');
+  const dryRun = flags['dry-run'] === true || flags.preview === true;
+  const outputPath = str('output', 'output-path');
+  const answerOutputPath = str('answer-output');
+  const outJsonPath = str('out-json', 'out');
+
+  const rawVariant = str('variant');
+  let variant: MergeVersion;
+  if (rawVariant !== undefined) {
+    if (!(MERGE_VERSIONS as readonly string[]).includes(rawVariant)) {
+      refuse('invalid_input', 'invalid_arguments', ['--variant'], `Use --variant ${MERGE_VERSIONS.join('|')}.`);
+    }
+    variant = rawVariant as MergeVersion;
+  } else if (answerOutputPath && outputPath) {
+    variant = 'both';
+  } else if (answerOutputPath && !outputPath) {
+    variant = 'answer';
+  } else {
+    variant = 'student';
+  }
+
+  const rawStamp = str('section-stamp') ?? 'auto';
+  if (!(SECTION_STAMP_MODES as readonly string[]).includes(rawStamp)) {
+    refuse(
+      'invalid_input',
+      'invalid_arguments',
+      ['--section-stamp'],
+      `Use --section-stamp ${SECTION_STAMP_MODES.join('|')}.`,
+    );
+  }
+  const sectionStamp = rawStamp as SectionStampMode;
+
+  const dispose = str('dispose', 'exam-dispose-type') as ExamDisposeType | undefined;
+  const answerDispose = str('answer-dispose') as ExamDisposeType | undefined;
+  const spacer = parseIntOpt(str('spacer', 'exam-spacer'), 'spacer', 0, 20);
+  const answerSpacer = parseIntOpt(str('answer-spacer'), 'answer-spacer', 0, 20);
+  const addAnswer = parseBinaryOpt(flags['add-answer'], 'add-answer');
+  const addExplain = parseBinaryOpt(flags['add-explain'], 'add-explain');
+  const addPat = parseBinaryOpt(flags['add-pat'], 'add-pat');
+  const addCode = parseBinaryOpt(flags['add-code'], 'add-code');
+  const addDifficulty = parseBinaryOpt(flags['add-difficulty'], 'add-difficulty');
+  const addPart = parseBinaryOpt(flags['add-part'], 'add-part');
+  const createAnswer = parseBinaryOpt(flags['create-answer'], 'create-answer');
+  const multiply = parseIntOpt(str('multiply'), 'multiply', 1, 20) ?? 1;
+
+  // Optional standalone or accompanying pre-creation clinic count preview from cached attempt items.
+  const previewTestings = Array.isArray(flags['preview-testing'])
+    ? (flags['preview-testing'] as string[]).flatMap((s) => s.split(',').map((x) => x.trim()).filter(Boolean))
+    : [];
+  const clinicCountPreviews: AttemptClinicCountPreview[] = [];
+  if (previewTestings.length > 0) {
+    if (!deps.getCache) {
+      refuse('system_error', 'cache_unavailable', ['preview-testing'], 'Local cache is unavailable for --preview-testing.');
+    }
+    const cache = deps.getCache();
+    for (const tno of previewTestings) {
+      if (!/^[1-9][0-9]{0,15}$/.test(tno)) {
+        refuse('invalid_input', 'testing_no_invalid', ['--preview-testing'], 'testingNo must be positive decimal digits.');
+      }
+      const rows = cache.queryAttemptItems({ studentId: studentKeyFilter ?? '', testingNo: tno });
+      if (rows.length === 0) {
+        refuse(
+          'no_data',
+          'cache_miss',
+          ['object_attempt_item', tno],
+          `Attempt ${tno} is not hydrated in local cache; run "edu-ops paper <paperNo> --testing-no ${tno}" or "edu-ops assessments <student> --testing-no ${tno}" first.`,
+        );
+      }
+      clinicCountPreviews.push(
+        previewClinicCountFromAttempt(
+          tno,
+          rows.map((r) => ({ result: r.result, patNo: r.pat_no, patName: r.pat_name })),
+          multiply,
+        ),
+      );
+    }
+    if (orderedSpecs.length === 0) {
+      return {
+        status: 'preview',
+        clinicCountPreviews,
+      };
+    }
+  }
+
+  if (orderedSpecs.length === 0) {
+    refuse(
+      'invalid_input',
+      'paper_merge_sources_required',
+      ['pdf merge'],
+      'Pass one or more sources via --clinic <attemptId>, --scope <testingNo>, --paper-no <n>, --input <file>, or --source <spec>.',
+    );
+  }
+
+  // Lazy cache helper ONLY invoked when `--paper-no` or attempt stats enrichment is needed.
+  let cachedInstance: AcademyReadCache | null = null;
+  const tryOpenCache = (): AcademyReadCache | null => {
+    if (!deps.getCache) return null;
+    if (cachedInstance) return cachedInstance;
+    try {
+      cachedInstance = deps.getCache();
+      return cachedInstance;
+    } catch {
+      return null;
+    }
+  };
+
+  const lookupSourceAttemptStats = (
+    studentKey: string | undefined,
+    testingNo: string | undefined,
+  ): { wrongItemCount: number; distinctWrongPatCount: number } | undefined => {
+    if (!testingNo || !/^[1-9][0-9]{0,15}$/.test(testingNo)) return undefined;
+    const cache = tryOpenCache();
+    if (!cache) return undefined;
+    try {
+      const rows = cache.queryAttemptItems({ studentId: studentKey ?? '', testingNo });
+      if (rows.length === 0) return undefined;
+      const p = previewClinicCountFromAttempt(
+        testingNo,
+        rows.map((r) => ({ result: r.result, patNo: r.pat_no, patName: r.pat_name })),
+        1,
+      );
+      return {
+        wrongItemCount: p.wrongItemCount,
+        distinctWrongPatCount: p.distinctWrongPatCount,
+      };
+    } catch {
+      return undefined;
+    }
+  };
+
+  let principalFromInput: { schoolKey?: string; teacherKey?: string } = {};
+  const resolvedSources: MergeSourceInput[] = [];
+
+  for (const spec of orderedSpecs) {
+    if (spec.kind === 'clinic_attempt') {
+      const entry = loadClinicReprintReadOnly(reprintRoot, spec.value);
+      const sourceTestingNo = entry.scopeKey.startsWith('clinic:') ? entry.scopeKey.slice(7) : undefined;
+      resolvedSources.push({
+        kind: 'clinic_attempt',
+        ref: `clinic:${entry.attemptId}`,
+        sourceTestingNo,
+        studentKey: entry.studentKey,
+        printItems: entry.printList,
+        sourceAttemptStats: lookupSourceAttemptStats(entry.studentKey, sourceTestingNo),
+      });
+      continue;
+    }
+
+    if (spec.kind === 'clinic_scope') {
+      const entry = findClinicReprintByScopeReadOnly(reprintRoot, {
+        testingNo: spec.value,
+        studentKey: studentKeyFilter,
+      });
+      resolvedSources.push({
+        kind: 'clinic_scope',
+        ref: `scope:${spec.value}`,
+        sourceTestingNo: spec.value,
+        studentKey: entry.studentKey,
+        printItems: entry.printList,
+        sourceAttemptStats: lookupSourceAttemptStats(entry.studentKey, spec.value),
+      });
+      continue;
+    }
+
+    if (spec.kind === 'file') {
+      let rawText: string;
+      try {
+        rawText = readFileSync(spec.value, 'utf8');
+      } catch {
+        refuse('invalid_input', 'input_file_unreadable', [spec.value], `Cannot read input file: ${spec.value}`);
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        refuse('invalid_input', 'paper_merge_source_invalid', [spec.value], `Invalid JSON in ${spec.value}`);
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        refuse('invalid_input', 'paper_merge_source_invalid', [spec.value], `Expected JSON object in ${spec.value}`);
+      }
+      const obj = parsed as Record<string, unknown>;
+      if (obj.principal && typeof obj.principal === 'object' && !Array.isArray(obj.principal)) {
+        const p = obj.principal as Record<string, unknown>;
+        if (!principalFromInput.schoolKey && typeof p.schoolKey === 'string') principalFromInput.schoolKey = p.schoolKey;
+        if (!principalFromInput.teacherKey && typeof p.teacherKey === 'string') principalFromInput.teacherKey = p.teacherKey;
+      }
+      const extracted = extractPrintItemsFromPayload(obj);
+      resolvedSources.push({
+        kind: 'file',
+        ref: `file:${spec.value}`,
+        sourceTestingNo: extracted.sourceTestingNo,
+        paperNo: extracted.paperNo,
+        studentKey: extracted.studentKey,
+        printItems: extracted.items,
+        testingName: extracted.testingName,
+        sourceAttemptStats: lookupSourceAttemptStats(extracted.studentKey, extracted.sourceTestingNo),
+      });
+      continue;
+    }
+
+    // spec.kind === 'paper'
+    const paperNo = spec.value;
+    if (!/^[1-9][0-9]{0,8}$/.test(paperNo)) {
+      refuse('invalid_input', 'paper_no_invalid', ['--paper-no'], `Invalid paperNo: ${paperNo}`);
+    }
+    let paperRec: Record<string, unknown> | null = null;
+    if (!deps.fresh) {
+      const cache = tryOpenCache();
+      if (cache) {
+        for (const key of [
+          `paper:${paperNo}:student_paper`,
+          `paper:${paperNo}:teacher_paper`,
+          `paper:${paperNo}:2`,
+          `paper:${paperNo}:2:`,
+        ]) {
+          const hit = cache.getEnvelope<Record<string, unknown>>(key);
+          if (hit) {
+            paperRec = hit.payload;
+            break;
+          }
+        }
+      }
+    }
+    if (!paperRec) {
+      if (deps.cacheOnly) {
+        refuse('no_data', 'cache_miss', ['paper', paperNo], `Paper ${paperNo} is not in local Tier 0 cache.`);
+      }
+      if (!deps.fetchPaper) {
+        refuse(
+          'system_error',
+          'paper_source_unavailable',
+          ['paper', paperNo],
+          `Paper ${paperNo} is not cached and no read-only paper fetcher is configured.`,
+        );
+      }
+      paperRec = await deps.fetchPaper(paperNo);
+    }
+    const extracted = extractPrintItemsFromPaperRecord(paperRec);
+    resolvedSources.push({
+      kind: 'paper',
+      ref: `paper:${paperNo}`,
+      paperNo,
+      printItems: extracted.items,
+      testingName: extracted.testingName,
+    });
+  }
+
+  // Resolve principal (explicit flags > input JSON > env > host owner-identity.json when allowed).
+  const loadedPrincipal =
+    deps.allowHostPrincipalDefault === false
+      ? (env.EDU_OPS_COLLEGE_KEY && env.EDU_OPS_TEACHER_KEY
+          ? { collegeKey: env.EDU_OPS_COLLEGE_KEY.trim(), teacherKey: env.EDU_OPS_TEACHER_KEY.trim() }
+          : null)
+      : loadPrincipalFromEnv(env);
+  const schoolKey =
+    str('school-key') ??
+    principalFromInput.schoolKey ??
+    loadedPrincipal?.collegeKey ??
+    (dryRun || (outJsonPath && !outputPath && !answerOutputPath) ? '1' : undefined);
+  const teacherKey =
+    str('teacher-key') ??
+    principalFromInput.teacherKey ??
+    loadedPrincipal?.teacherKey ??
+    (dryRun || (outJsonPath && !outputPath && !answerOutputPath) ? '1' : undefined);
+  if (!schoolKey || !teacherKey) {
+    refuse(
+      'invalid_input',
+      'invalid_arguments',
+      ['school-key', 'teacher-key'],
+      'Pass --school-key and --teacher-key (or configure EDU_OPS_COLLEGE_KEY / EDU_OPS_TEACHER_KEY).',
+    );
+  }
+
+  const bundle = mergePrintSources(resolvedSources, {
+    schoolKey,
+    examDisposeType: dispose,
+    examSpacer: spacer,
+    answerDisposeType: answerDispose ?? (variant === 'answer' ? dispose : undefined),
+    answerSpacer,
+    addAnswer,
+    addExplain,
+    addPat,
+    addCode,
+    addDifficulty,
+    addPart,
+    createAnswer,
+    sectionStamp,
+    title: str('title'),
+    subTitle: str('sub-title'),
+    answerTitle: str('answer-title'),
+    studentName: str('student-name'),
+  });
+
+  const principal = { schoolKey, teacherKey };
+  if (outJsonPath) {
+    const jsonOut =
+      variant === 'student'
+        ? { item: bundle.studentItem, principal, preview: bundle.preview }
+        : variant === 'answer'
+          ? { item: bundle.answerItem, principal, preview: bundle.preview }
+          : {
+              student: { item: bundle.studentItem, principal },
+              answer: { item: bundle.answerItem, principal },
+              preview: bundle.preview,
+            };
+    writeNewJsonFile(outJsonPath, jsonOut);
+  }
+
+  const shouldRender = !dryRun && Boolean(outputPath || answerOutputPath);
+  if (!shouldRender) {
+    return redactSensitive({
+      status: 'preview',
+      variant,
+      preview: bundle.preview,
+      ...(clinicCountPreviews.length > 0 ? { clinicCountPreviews } : {}),
+      ...(outJsonPath ? { outJsonPath } : {}),
+      studentItem: bundle.studentItem,
+      answerItem: bundle.answerItem,
+    });
+  }
+
+  const jobs: Array<{ role: 'student' | 'answer'; item: Record<string, unknown>; outputPath: string }> = [];
+  if (variant === 'student') {
+    if (!outputPath) {
+      refuse('invalid_input', 'output_path_invalid', ['--output'], 'Pass --output <pdf> for student PDF rendering.');
+    }
+    jobs.push({ role: 'student', item: bundle.studentItem, outputPath });
+  } else if (variant === 'answer') {
+    const ansPath = answerOutputPath ?? outputPath;
+    if (!ansPath) {
+      refuse('invalid_input', 'output_path_invalid', ['--answer-output'], 'Pass --output or --answer-output <pdf>.');
+    }
+    jobs.push({ role: 'answer', item: bundle.answerItem, outputPath: ansPath });
+  } else {
+    if (!outputPath) {
+      refuse('invalid_input', 'output_path_invalid', ['--output'], 'Pass --output <student.pdf> when --variant both.');
+    }
+    const ansPath = answerOutputPath ?? outputPath.replace(/\.pdf$/, '-answer.pdf');
+    if (ansPath === outputPath) {
+      refuse('invalid_input', 'output_path_invalid', ['--answer-output'], 'Student and answer output paths must differ.');
+    }
+    jobs.push({ role: 'student', item: bundle.studentItem, outputPath });
+    jobs.push({ role: 'answer', item: bundle.answerItem, outputPath: ansPath });
+  }
+
+  // Fail closed on any existing or invalid destination path BEFORE starting any PC render.
+  try {
+    for (const job of jobs) {
+      assertValidNewOutputPath(job.outputPath);
+      if (job.item.create_answer === 1 || job.item.create_answer === '1') {
+        assertValidNewOutputPath(subOutputPath(job.outputPath, 1));
+      }
+    }
+  } catch (err) {
+    const code = err instanceof Error && 'reasonCode' in err ? String((err as { reasonCode: unknown }).reasonCode) : 'output_path_invalid';
+    refuse('invalid_input', code, ['output'], code === 'output_exists' ? 'Refused to overwrite existing PDF file.' : 'Invalid PDF output path.');
+  }
+
+  // Forward only router/endpoint flags to edu-ops-pdf, injecting each merged JSON via readStdin.
+  const routerFlags: Record<string, string | boolean | string[]> = {};
+  for (const key of [
+    'target',
+    'backend',
+    'no-fallback-on-busy',
+    'pc-target',
+    'pc-identity',
+    'pc-known-hosts',
+    'pc-exe-dir',
+    'pc-probe-timeout',
+    'gcp-project',
+    'project',
+    'gcp-zone',
+    'zone',
+    'gcp-instance',
+    'instance',
+    'gcp-target',
+    'gcp-identity',
+    'gcp-known-hosts',
+    'gcp-exe-dir',
+    'idle-minutes',
+  ]) {
+    if (flags[key] !== undefined) routerFlags[key] = flags[key]!;
+  }
+
+  let studentResult: Record<string, unknown> | undefined;
+  let answerResult: Record<string, unknown> | undefined;
+  const allPdfs: Record<string, unknown>[] = [];
+
+  for (const job of jobs) {
+    const payloadText = JSON.stringify({ item: job.item, principal, fromExamList: false });
+    const forward = buildPdfForwardArgv('paper', {
+      ...routerFlags,
+      output: job.outputPath,
+      'school-key': schoolKey,
+      'teacher-key': teacherKey,
+    });
+    const res = await runPdfRouterCli(forward, {
+      ...(deps.env !== undefined ? { env: deps.env } : {}),
+      ...deps.pdfDeps,
+      readStdin: () => payloadText,
+    });
+    if (res.exitCode !== 0) {
+      throwFromPdfCliFailure('merge', res.output);
+    }
+    const clean = redactSensitive(res.output);
+    if (job.role === 'student') studentResult = clean;
+    else answerResult = clean;
+
+    if (Array.isArray(clean.pdfs) && clean.pdfs.length > 0) {
+      for (const entry of clean.pdfs as Record<string, unknown>[]) {
+        allPdfs.push({ role: job.role, ...entry });
+      }
+    } else {
+      allPdfs.push({
+        role: job.role,
+        outputPath: clean.outputPath,
+        sha256: clean.sha256,
+        bytes: clean.bytes,
+        pages: clean.pages,
+        paperType: clean.paperType,
+        producer: clean.producer,
+      });
+    }
+  }
+
+  return redactSensitive({
+    status: 'rendered',
+    variant,
+    preview: bundle.preview,
+    ...(clinicCountPreviews.length > 0 ? { clinicCountPreviews } : {}),
+    ...(outJsonPath ? { outJsonPath } : {}),
+    pdfs: allPdfs,
+    ...(studentResult ? { student: studentResult } : {}),
+    ...(answerResult ? { answer: answerResult } : {}),
+  });
 }

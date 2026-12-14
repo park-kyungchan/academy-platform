@@ -35,7 +35,14 @@ import {
   type ExamCommandRuntime,
 } from './exam.ts';
 import { formatCliOutput } from './format.ts';
-import { PDF_FLAG_SPEC, runPdfSubcommand, type PdfCliDeps } from './pdf.ts';
+import {
+  PDF_FLAG_SPEC,
+  PDF_MERGE_FLAG_SPEC,
+  extractOrderedMergeSources,
+  runPdfMerge,
+  runPdfSubcommand,
+  type PdfCliDeps,
+} from './pdf.ts';
 import {
   readItemBankCategories,
   readItemBankLectures,
@@ -258,6 +265,7 @@ Flags:
   --student <key>        Limit sync to one student key
   --since <YYYY-MM-DD>   Start date for incremental sync
   --date <YYYY-MM-DD>    Target date
+  --items                Also hydrate item-level attempt O/X and item labels into object_attempt_item
   --school-level <lvl>   Catalog school level (elementary|middle|high)
   --cl1..--cl3 <int>     Item-bank curriculum levels
   --pat-no <n>           Item-bank pattern number`,
@@ -287,7 +295,7 @@ Flags:
   'textbook-results': `Usage: edu-ops textbook-results <student> [flags]
 Alias: edu-ops textbook results <student> [flags]
 
-Textbook wrong-note and per-section O/X results (0 writes).
+Textbook wrong-note and per-section O/X results with item labels (0 writes).
 
 Flags:
   --student-key <key>    Explicit numeric student key
@@ -297,6 +305,7 @@ Flags:
   --course-key <key>     Explicit numeric course_key
   --unit <code>          Unit filter (e.g. 4, 4-5)
   --section-kind <kind>  Section kind filter
+  --items                Also fetch missing Tier 0 paper metadata (patNo, per-item maxScore/score)
   --teacher <teacherKey> Colleague/transfer read scope`,
   textbook: `Usage: edu-ops textbook results <student> [flags]
 
@@ -304,10 +313,10 @@ Subcommands:
   results <student>      Textbook wrong-note and O/X section results (alias for textbook-results)
 
 Flags:
-  --book <label> | --book-no <n> | --course-key <key> | --unit <code> | --section-kind <k> | --teacher <k>`,
+  --book <label> | --book-no <n> | --course-key <key> | --unit <code> | --section-kind <k> | --items | --teacher <k>`,
   assessments: `Usage: edu-ops assessments [<student>] [flags]
 
-Assessment history (DA/FA/NA/DailyTest/NewDiag; 0 writes).
+Assessment history (DA/FA/NA/DailyTest/NewDiag) and item-level O/X attempt results (0 writes).
 
 Flags:
   --student-key <key>    Explicit numeric student key
@@ -315,21 +324,24 @@ Flags:
   --since / --start-date <YYYY-MM-DD>
   --end-date <YYYY-MM-DD>
   --type <all|da|fa|na|dailytest|new_diag>
-  --testing-no <n>       Filter by testing_no
-  --paper-no <n>         Filter by paper_no
+  --testing-no <n>       Filter to one testing_no and hydrate canonical attemptDetail (items, O/X, labels)
+  --paper-no <n>         Filter by paper_no (also used with --testing-no without <student>)
   --unit <code>          Filter by unit code
+  --items                Batch-hydrate item-level O/X and item labels (lectureKey, patNo, score) for all rows
   --teacher <teacherKey> Colleague/transfer read scope
   --answers              Include per-item answer sheet`,
   paper: `Usage: edu-ops paper [show] [<paperNo|code>] [flags]
 
-Paper exam rows, score weights, and optional attempt score list (0 writes).
+Paper exam rows, score weights, and optional item-level attempt detail (0 writes).
 
 Flags:
   --paper-no <n>         Numeric paper number
   --paper-code <code>    Printed paper code, # optional (#8E9SB or 8E9SB); a positional of digits only is a paperNo
   --print-case <case>    teacher_paper|student_paper|answer_paper (or 1|2|3)
-  --testing-no <n>       Include attempt score list
-  --student <key|name>   Student selector when querying --testing-no`,
+  --testing-no <n>       Include item-level attemptDetail ({items, correctCount, wrongOrdinals, wrongLectureKeys})
+  --student <key|name>   Student selector when querying --testing-no (resolves via pri_no)
+  --student-key <key>    Explicit numeric student key for --testing-no
+  --student-name <name>  Explicit student name for --testing-no`,
   items: `Usage: edu-ops items [info] <labels...> [global flags]
 Alias: edu-ops item info <labels...>
 
@@ -538,14 +550,15 @@ Flags:
   --approve <sha256>             64-hex planSha256 approved by teacher
 
 Refusal codes: class_target_deferred, public_scope_forbidden, assign_duplicate.`,
-  pdf: `Usage: edu-ops pdf <status|report|paper|vm-start|vm-stop> [flags]
+  pdf: `Usage: edu-ops pdf <status|report|paper|merge|vm-start|vm-stop> [flags]
 
 2-Tier exact vendor .exe PDF router (local PC primary -> GCP Seoul Windows VM fallback; 0 LMS flock).
 
 Subcommands:
   status [--check-gcp]           Probe local PC and optional GCP VM readiness
   report --report-type <t> --input <json> --output <pdf> [--target auto|pc|gcp]
-  paper --input <json> --output <pdf> --school-key <k> --teacher-key <k> [--target auto|pc|gcp]
+  paper --input <json> --output <pdf> --school-key <k> --teacher-key <k> [print options]
+  merge --clinic <id> ... [--paper-no <n> ...] [--dispose line|d2|d4|d6] [--variant student|answer|both] --output <pdf>
   vm-start | vm-stop             Start or stop Tier 2 GCP Seoul Windows VM
 
 Run "edu-ops pdf <subcommand> --help" for subcommand flags.`,
@@ -565,15 +578,63 @@ Flags:
   'pdf paper': `Usage: edu-ops pdf paper --input <json> --output <pdf> --school-key <k> --teacher-key <k> [flags]
 
 Render a StudyQPdfManager.exe + ETestMaker.exe PDF (Haru PDF verified, atomic write).
+Supports multi-PDF outputs (e.g. create_answer=1 yielding similar + answer -> <out>.pdf, <out>-2.pdf).
 
 Flags:
-  --input <json>         Print item JSON file
-  --output / --output-path <pdf>  Destination PDF path (never overwritten)
-  --school-key <key>     Numeric school key (sk)
-  --teacher-key <key>    Numeric teacher key (uk)
-  --from-exam-list       Require add_incorrect_comment (getTestExamList shape)
-  --target / --backend <auto|pc|gcp>  Tier selector (default: auto)
-  --no-fallback-on-busy  Refuse pc_busy instead of falling back to GCP`,
+  --input <json>                     Print item JSON file
+  --output / --output-path <pdf>     Destination PDF path (never overwritten)
+  --school-key <key>                 Numeric school key (sk)
+  --teacher-key <key>                Numeric teacher key (uk)
+  --from-exam-list                   Require add_incorrect_comment (getTestExamList shape)
+  --dispose / --exam-dispose-type <line|d2|d4|d6>  Native layout (2/4/6 per page or continuous line)
+  --spacer / --exam-spacer <0..20>   Item vertical spacing in line/explain mode (unit = 5mm)
+  --add-answer <0|1>                 Include answers inline
+  --add-explain <0|1>                Include explanations inline
+  --add-pat <0|1>                    Show pattern name (| pat_name |)
+  --add-code <0|1>                   Show item code + QR
+  --add-difficulty <0|1>             Show difficulty badge
+  --add-part <0|1>                   Show dedicated exam_part badge
+  --create-answer <0|1>              Request native answer sheet PDF alongside paper
+  --target / --backend <auto|pc|gcp> Tier selector (default: auto)
+  --no-fallback-on-busy              Refuse pc_busy instead of falling back to GCP`,
+  'pdf merge': `Usage: edu-ops pdf merge (--clinic <id> | --scope <testingNo> | --paper-no <n> | --input <file> | --source <spec>)... [flags]
+
+Merge saved clinic papers (read-only reprint cache) and/or existing papers into ONE printable paper in exact order given.
+Automatically derives and stamps per-item section labels across ALL books (Gauss, Davinci, Gauss Plus workbook, DT/ZT, 단원평가, 학력인증평가)
+using ETestMaker.exe's dedicated exam_part + add_part badge (with automatic pat_name prefix fallback on sel_type=des items).
+
+Sources (repeatable, order preserved):
+  --clinic <attemptId[,...]>         Saved clinic paper from owner-private reprint cache (read-only)
+  --scope <testingNo[,...]>          Newest saved clinic for clinic:<testingNo> (use --student-key if ambiguous)
+  --paper-no <paperNo[,...]>         Existing LMS paper (Tier 0 cache or read-only getTestExamList)
+  --input <jsonPath>                 Local reprint/print-item/paper JSON file
+  --source <clinic:id|scope:n|paper:n|file:path>  Explicitly typed ordered source
+  --preview-testing <testingNo>      Preview expected multiply x1 similar count from cached attempt (1 per distinct wrong pat_no)
+  --multiply <1..20>                 Multiply factor for --preview-testing (default: 1)
+
+Layout & Output Flags:
+  --variant <student|answer|both>    Which PDF version(s) to build/render (default: student; auto both with --answer-output)
+  --dispose / --exam-dispose-type <line|d2|d4|d6>  Student layout (default: d4)
+  --answer-dispose <line|d2|d4|d6>   Answer/explanation layout (default: line)
+  --spacer / --exam-spacer <0..20>   Spacing in line/explain mode (default: 5; unit = 5mm)
+  --answer-spacer <0..20>            Spacing override for answer/explanation version
+  --add-answer <0|1>                 Student version add_answer (default: 0)
+  --add-explain <0|1>                Student version add_explain (default: 0)
+  --add-pat <0|1>                    Show pattern name (default: 1)
+  --add-code <0|1>                   Show item code + QR (default: 1)
+  --add-difficulty <0|1>             Show difficulty badge (default: 1)
+  --add-part <0|1>                   Show dedicated exam_part badge (default: 1)
+  --section-stamp <auto|exam_part|pat_name|both|none>  Per-item section badge strategy (default: auto)
+  --title <text>                     Override examset_title
+  --sub-title <text>                 Override sub_title
+  --answer-title <text>              Override answer/explanation examset_title
+  --output / --output-path <pdf>     Student PDF path (or answer PDF when --variant answer)
+  --answer-output <pdf>              Answer/explanation PDF path (default for --variant both: <out>-answer.pdf)
+  --out-json <file>                  Write merged print-item JSON (0600, no overwrite)
+  --dry-run / --preview              Return count preview & merged JSON without rendering on PC
+  --reprint-dir <dir>                Override clinic reprint cache directory (read-only)
+  --target / --backend <auto|pc|gcp> Tier selector (default: auto)
+  --no-fallback-on-busy              Refuse pc_busy instead of falling back to GCP`,
   'pdf vm-start': `Usage: edu-ops pdf vm-start [--gcp-project <p> --gcp-zone <z> --gcp-instance <i>]
 
 Explicitly start Tier 2 GCP Seoul Windows VM and wait for Tailscale SSH readiness.`,
@@ -692,7 +753,9 @@ Interactive Monthly Exam Commands (fa testgubun: 1161=현행 월말평가, 1260=
   pdf report --report-type <t> --output <pdf> [--target <auto|pc|gcp>]
                                         Render StudyQReport.exe PDF (Haru PDF verified; --target pc offline -> pc_unreachable)
   pdf paper --output <pdf> [--target <auto|pc|gcp>]
-                                        Render StudyQPdfManager.exe / ETestMaker.exe PDF (Haru PDF verified)
+                                        Render StudyQPdfManager.exe / ETestMaker.exe PDF (Haru PDF verified; multi-PDF & layout flags)
+  pdf merge --clinic <id> ... --output <pdf> [--variant <student|answer|both>]
+                                        Merge saved clinic papers & existing papers with section badges and layout options
   pdf vm-start | vm-stop                Explicitly start or stop Tier 2 GCP Seoul Windows VM (15m idle auto-stop)
 
 Key Refusal Codes (structured JSON with causeClass/reasonCode/checked/nextAction; never auto-retry unchanged):
@@ -1017,7 +1080,7 @@ export async function runCli(
       // ---- sync ----
       if (cmd === 'sync') {
         const parsed = parseFlagsStrict(rest, {
-          booleans: new Set(),
+          booleans: new Set(['items']),
           values: new Set(['tier', 'student', 'since', 'date', 'school-level', 'cl1', 'cl2', 'cl3', 'pat-no']),
         });
         format = resolveOutputFormat(parsed.flags);
@@ -1042,6 +1105,7 @@ export async function runCli(
           cl2: intFlag(parsed.flags, 'cl2'),
           cl3: intFlag(parsed.flags, 'cl3'),
           patNo: strFlag(parsed.flags, 'pat-no'),
+          includeItems: boolFlag(parsed.flags, 'items'),
         });
         return finish('sync', res.data, res.cache);
       }
@@ -1107,7 +1171,7 @@ export async function runCli(
           refuse('invalid_input', 'unknown_subcommand', ['textbook'], 'Use "edu-ops textbook results <student>".');
         }
         const parsed = parseFlagsStrict(subRest, {
-          booleans: new Set(),
+          booleans: new Set(['items']),
           values: new Set(['book', 'book-no', 'course-key', 'unit', 'section-kind', 'teacher', 'student-key', 'student-name']),
         });
         format = resolveOutputFormat(parsed.flags);
@@ -1126,6 +1190,7 @@ export async function runCli(
           unitCode: strFlag(parsed.flags, 'unit'),
           sectionKind: strFlag(parsed.flags, 'section-kind'),
           teacherKey: strFlag(parsed.flags, 'teacher'),
+          includeItems: boolFlag(parsed.flags, 'items'),
         });
         return finish('textbook-results', res.data, res.cache);
       }
@@ -1133,7 +1198,7 @@ export async function runCli(
       // ---- assessments [<student>] ----
       if (cmd === 'assessments') {
         const parsed = parseFlagsStrict(rest, {
-          booleans: new Set(['answers']),
+          booleans: new Set(['answers', 'items']),
           values: new Set([
             'since',
             'start-date',
@@ -1162,6 +1227,7 @@ export async function runCli(
           unitCode: strFlag(parsed.flags, 'unit'),
           teacherKey: strFlag(parsed.flags, 'teacher'),
           includeAnswers: boolFlag(parsed.flags, 'answers'),
+          includeItems: boolFlag(parsed.flags, 'items'),
         });
         return finish('assessments', res.data, res.cache);
       }
@@ -1171,7 +1237,7 @@ export async function runCli(
         const subRest = rest[0] === 'show' ? rest.slice(1) : rest;
         const parsed = parseFlagsStrict(subRest, {
           booleans: new Set(),
-          values: new Set(['paper-no', 'paper-code', 'print-case', 'testing-no', 'student']),
+          values: new Set(['paper-no', 'paper-code', 'print-case', 'testing-no', 'student', 'student-key', 'student-name']),
         });
         format = resolveOutputFormat(parsed.flags);
         assertMaxPositionals(parsed.positionals, 1, 'paper');
@@ -1179,6 +1245,8 @@ export async function runCli(
         const positionalIsCode =
           strFlag(parsed.flags, 'paper-no') === undefined && paperNoArg !== undefined && !/^[0-9]+$/.test(paperNoArg.trim());
         const sel = parseStudentSelectorArg(strFlag(parsed.flags, 'student'));
+        if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+        if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
         const res = await readPaper(buildRuntime(parsed.flags), {
           ...sel,
           // --paper-no is always a paperNo; a positional of digits only is a paperNo, any other (#8E9SB, 8E9SB) a printed code.
@@ -1636,9 +1704,62 @@ export async function runCli(
         );
       }
 
-      // ---- pdf status|report|paper|vm-start|vm-stop ----
+      // ---- pdf status|report|paper|merge|vm-start|vm-stop ----
       if (cmd === 'pdf') {
         const sub = rest[0];
+        if (sub === 'merge') {
+          const subRest = rest.slice(1);
+          const parsed = parseFlagsStrict(subRest, PDF_MERGE_FLAG_SPEC);
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'pdf merge');
+          const orderedSpecs = extractOrderedMergeSources(subRest);
+          const fetchPaper = async (paperNo: string): Promise<Record<string, unknown>> => {
+            // When running as root without an injected test client/transport, isolate the read-only LMS paper fetch
+            // inside the uid 10000 worker so the LMS lock is released before any PC render begins (R9).
+            if (
+              (process.getuid?.() ?? -1) === 0 &&
+              !overrides.transport &&
+              !overrides.credential &&
+              overrides.env === undefined
+            ) {
+              const workerRes = delegateToIsolatedWorker(
+                ['paper', paperNo, '--print-case', 'student_paper', '--json'],
+                env,
+                { storeDir: preStoreDir },
+              );
+              if (workerRes.exitCode !== 0) {
+                let reason = 'paper_source_unavailable';
+                try {
+                  const errObj = JSON.parse(workerRes.stdout) as { reasonCode?: unknown };
+                  if (typeof errObj.reasonCode === 'string' && errObj.reasonCode) reason = errObj.reasonCode;
+                } catch {
+                  // keep fallback code
+                }
+                refuse('system_error', reason, ['paper', paperNo], `Failed to read paper ${paperNo} via read-only worker.`);
+              }
+              const parsedOut = JSON.parse(workerRes.stdout) as { ok?: boolean; data?: Record<string, unknown> };
+              if (parsedOut.ok !== true || !parsedOut.data) {
+                refuse('parser_drift', 'paper_source_unavailable', ['paper', paperNo], `Unexpected worker response for paper ${paperNo}.`);
+              }
+              return parsedOut.data;
+            }
+            const res = await readPaper(buildRuntime(parsed.flags), {
+              paperNo,
+              printCase: 'student_paper',
+            });
+            return res.data;
+          };
+          const data = await runPdfMerge(orderedSpecs, parsed.flags, {
+            ...(overrides.env !== undefined ? { env: overrides.env } : {}),
+            pdfDeps: overrides.pdfDeps,
+            getCache,
+            fetchPaper,
+            cacheOnly: boolFlag(parsed.flags, 'cache-only'),
+            fresh: boolFlag(parsed.flags, 'fresh'),
+            allowHostPrincipalDefault: overrides.env === undefined,
+          });
+          return finish('pdf merge', data);
+        }
         const parsed = parseFlagsStrict(rest.slice(1), PDF_FLAG_SPEC);
         format = resolveOutputFormat(parsed.flags);
         assertMaxPositionals(parsed.positionals, 0, `pdf ${sub ?? ''}`.trim());

@@ -18,6 +18,16 @@ function renderMarkdownTable(rows: readonly Record<string, unknown>[]): string {
 }
 
 function findPrimaryRows(data: Record<string, unknown>): Record<string, unknown>[] | null {
+  const detail = data.attemptDetail;
+  if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+    const detailItems = (detail as Record<string, unknown>).items;
+    if (
+      Array.isArray(detailItems) &&
+      detailItems.every((x) => x !== null && typeof x === 'object' && !Array.isArray(x))
+    ) {
+      return detailItems as Record<string, unknown>[];
+    }
+  }
   const candidates = [
     'items',
     'questions',
