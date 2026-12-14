@@ -44,5 +44,17 @@ oldest first (`<path>:<line> [current|superseded|stale] <line>`), or `<key>: non
 - `refused line N: holds a URL` · `holds an e-mail address` · `holds a phone number` · `holds a listed name` (the name is never printed;
   the names file is one name a line, `#` lines ignored, given only with `--names`)
 
+## What the private-data guard covers
+
+Exact (a miss is a defect): a name of the names file anywhere in a line, field names included, compared after NFKC
+normalisation of both sides; a URL (`<scheme>://` or `www.`) in any field.
+Best effort over these named contact forms only (each has a test in `content/tests/test_selection_journal.py`):
+- Korean numbers with a leading 0: `010-0000-0000`, `070-0000-0000`, `02-000-0000`, `0505-000-0000`, written with a
+  space, `.`, `-` or a dash-like character (en dash, em dash, minus) between the groups, or with none;
+- numbers with a leading `+82` (and other `+<country>` numbers): `+82 10-0000-0000`;
+- e-mail addresses `<local>@<domain>.<top>`, the top-level domain ASCII or not (`example.org`, `example.한국`).
+A contact form not named here is not a defect of the tool: the journal is a private file that never enters a repository,
+and the guard catches mistakes, not an adversary.
+
 Exit 2: usage, or the journal, the names file or the days directory unreadable. `find` skips refused lines with a note on stderr.
 The tool guards against mistakes, not against an adversary (one OS account).
