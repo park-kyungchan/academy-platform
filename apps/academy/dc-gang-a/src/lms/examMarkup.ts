@@ -1,5 +1,5 @@
 /**
- * A small, fail-closed reader of the two markup shapes the exam write answers in (specs/academy-mcp/gated-writes.md): the `form1` of the
+ * A small, fail-closed reader of the two markup shapes the exam write answers in (docs/academy-mcp/specs/gated-writes.md): the `form1` of the
  * creation and AutoModify pages (HTML), and the flat XML answers of `SaveMunhang`, `CheckMunhang` and `Validate`. It runs no script and builds
  * no DOM; it reads tags, attributes and text only, skips comments, `<script>` and `<style>` bodies, and decodes character references. It
  * serves these pages only, not HTML in general.

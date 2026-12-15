@@ -1,4 +1,4 @@
-/** The read-only report views of `ReportViewServlet` (specs/academy-mcp/direct-key-lookup.md R8).
+/** The read-only report views of `ReportViewServlet` (docs/academy-mcp/specs/direct-key-lookup.md R8).
  * A tool may read exactly these six views, each by `POST /servlet/controller.common.ReportViewServlet`
  * with the form body `p_process=<View>&...` (reportViewClient.ts); any other name refuses before any
  * request. */

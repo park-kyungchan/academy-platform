@@ -2,7 +2,7 @@ import {describe,expect,test} from 'bun:test';
 import {createHash} from 'node:crypto';
 import {AcademyHttpClient} from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
 
-// specs/academy-mcp/gated-writes.md, "Clinic and wrong-note papers": the write port gives the clinic save the raw bytes and the
+// docs/academy-mcp/specs/gated-writes.md, "Clinic and wrong-note papers": the write port gives the clinic save the raw bytes and the
 // Content-Type of the write answer besides the text it parses. The real client over a recorded synthetic transport (the login
 // exchange, then the answer given here); invented values only, 0 live LMS calls.
 const TEACHER='99001',COLLEGE='88001',SESSION='invented-session-token-5512';

@@ -2,7 +2,7 @@ import {closeSync,constants,fstatSync,fsyncSync,lstatSync,mkdirSync,openSync,rea
 import {isAbsolute,resolve} from 'node:path';
 
 /**
- * Owner-private, permanent reprint cache for saved clinic/wrong-note papers (P6, specs/academy-mcp/pc-paper-executor.md).
+ * Owner-private, permanent reprint cache for saved clinic/wrong-note papers (P6, docs/academy-mcp/specs/pc-paper-executor.md).
  *
  * The LMS write answer for `academy_clinic_paper_save` returns `print_list` with no server-side `paperKey` (`paperKeys: []`)
  * and lists no server-side clinic paper table. Without caching `print_list` privately on disk keyed by `attemptId`, any
@@ -121,7 +121,7 @@ export function loadClinicReprint(root:string,attemptId:string):ClinicReprintEnt
 
 /**
  * The newest clinic reprint entry of one saved clinic paper, found by its scope (`clinic:<testingNo>`) and student,
- * for `academy_paper_print_pdf_get` `savedClinic` (specs/academy-mcp/pc-paper-executor.md R3a). The LMS keeps no record of a
+ * for `academy_paper_print_pdf_get` `savedClinic` (docs/academy-mcp/specs/pc-paper-executor.md R3a). The LMS keeps no record of a
  * created clinic paper: the save answer's `print_list` names no paper key, and the page's own "printed" mark lives in the
  * browser's 14-day page cache (`PAGE_CACHE.printedMap` of `externSetPrintedCheck`); the only LMS route that answers the
  * clinic `print_list` is the creating request (`similar.create`/`advance.create` 1), a write. So this cache is the one

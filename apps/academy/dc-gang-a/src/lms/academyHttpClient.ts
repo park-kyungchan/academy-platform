@@ -449,7 +449,7 @@ export class AcademyHttpClient {
     }catch(error){throw this.#lmsReadFailure(error);}
   }
   /** One LMS schedule page of the teacher: attendance, the study schedule or the course study manager
-   * (specs/academy-mcp/lms-reads.md), and the test results of one student's DA, FA or NA attempts or of the new-student diagnosis. One request (a GET, or the
+   * (docs/academy-mcp/specs/lms-reads.md), and the test results of one student's DA, FA or NA attempts or of the new-student diagnosis. One request (a GET, or the
    * own search POST of the study schedule or of the test results); the page is read bounded and parsed fail closed. */
   async readLmsSchedule(input:{teacherLabel:string;resolvedStudent?:{studentId:string;displayName:string}}&LmsScheduleInput):Promise<LmsScheduleRead&{observedAt:string;coverage:string}>{
     if(!input||input.teacherLabel!==this.#principal.teacherLabel)throw Error('lms_schedule_principal_rejected');
@@ -470,7 +470,7 @@ export class AcademyHttpClient {
       return {...page,observedAt:new Date().toISOString(),coverage:qualified.view==='test_results'?'first_page_of_the_search_only_not_all_history':'one_observed_page_of_the_view_not_all_history'};
     }catch(error){throw this.#lmsReadFailure(error);}
   }
-  /** Read-only student handover history reads (specs/academy-mcp/student-history.md):
+  /** Read-only student handover history reads (docs/academy-mcp/specs/student-history.md):
    * app-direct views enforce the teacher roster gate (getStudentList) before fetching history;
    * dailyrecord reads DayRecordServlet Main across requested dates and explicitly flags cross-teacher blocks. */
   async readStudentHistory(input:{teacherLabel:string;resolvedStudent:{studentId:string;displayName:string|null}}&StudentHistoryInput):Promise<StudentHistoryRead&{observedAt:string;coverage:string}>{
@@ -1473,7 +1473,7 @@ export class AcademyHttpClient {
     }
     return text;
   }
-  /** One GET of a page whose inline handler the gated clinic write pins (specs/academy-mcp/gated-writes.md "Wire hash"): the
+  /** One GET of a page whose inline handler the gated clinic write pins (docs/academy-mcp/specs/gated-writes.md "Wire hash"): the
    * page text, under the 2 MiB bound; a login, session-error or redirect answer closes the session (`authentication_required`). */
   async readClinicWirePage(path:'/servlet/controller.coursemanage.TextBookManageServlet?reqCmd=getTextBookMain'|'/servlet/controller.tutor.fa.TestPageListGrpServlet?p_process=Main'):Promise<string>{
     if(!this.#authenticated)throw Error('authentication_required');
@@ -1495,7 +1495,7 @@ export class AcademyHttpClient {
     return this.#historicalPost('/servlet/controller.common.TestpageSelectExServlet',fields,fields.p_process,onRawAnswer);
   }
   /**
-   * One request of the gated FA and unit-exam pair (specs/academy-mcp/gated-writes.md R8, item 7 of the unit): the answer text under the 2 MiB bound.
+   * One request of the gated FA and unit-exam pair (docs/academy-mcp/specs/gated-writes.md R8, item 7 of the unit): the answer text under the 2 MiB bound.
    * `expected` is the class the route must have in the exam route lists of lmsRouteRegistry.ts; a route that list does not class so is refused
    * (`exam_route_class_mismatch`) before any request leaves. A login form, a redirect or a 401/403 closes the session (`authentication_required`).
    */
@@ -1532,7 +1532,7 @@ export class AcademyHttpClient {
     for(const [name,value] of members)body.append(name,value);
     return this.#examRequest('write','POST',path,examRouteOf(path).operation,{body});
   }
-  /** Direct-key historical index (specs/academy-mcp/direct-key-lookup.md R2-R4): the wrong-answer
+  /** Direct-key historical index (docs/academy-mcp/specs/direct-key-lookup.md R2-R4): the wrong-answer
    * note of one exact course, book and student, for a book that the live getTextBookProgress
    * list no longer holds. Every row must carry the student key as `pri_no` and a `cls_no` of 0 (what the
    * live LMS sends on every row) or the course key; the course itself is verified by the request scope
@@ -1569,7 +1569,7 @@ export class AcademyHttpClient {
     const text=await this.#historicalPost(COURSE_BOOK_REPORT_PATH,{reqCmd:'getCourseBookReport',course_key:scope.courseKey,book_no:scope.bookNo,student_pri_no:scope.studentKey},'getCourseBookReport');
     return verifyCourseBookReport(readCourseBookReportEnvelope(text),scope);
   }
-  /** One read-only report view of `ReportViewServlet` (specs/academy-mcp/direct-key-lookup.md R8): the view
+  /** One read-only report view of `ReportViewServlet` (docs/academy-mcp/specs/direct-key-lookup.md R8): the view
    * name is validated before anything else, then the exact POST form of reportViewClient.ts is sent and the
    * JSON of its `SERVER_RET = OK` answer returned. A login page, a session page or a redirect refuses with
    * authentication_required (fail closed); another page with report_view_unqualified.
@@ -1586,14 +1586,14 @@ export class AcademyHttpClient {
     const form=paperExamListForm(paperNo);
     return parsePaperExamList(await this.#historicalPost(PAPER_EXAM_LIST_PATH,form,'getTestExamList'));
   }
-  /** `getTestExamList` of one paper with a print case as `p_option_type` (a read; specs/academy-mcp/pc-paper-executor.md):
+  /** `getTestExamList` of one paper with a print case as `p_option_type` (a read; docs/academy-mcp/specs/pc-paper-executor.md):
    * the answer as the server sent it, from which the print item is built as the page builds it. */
   async readPaperPrintSource(paperNo:string,printCase:PaperPrintCase):Promise<Record<string,unknown>>{
     const form=paperPrintSourceForm(paperNo,printCase);
     return parsePaperPrintSource(await this.#historicalPost(PAPER_EXAM_LIST_PATH,form,'getTestExamList'));
   }
   /** The `print_list` of the score view of one attempt (`getStudyResultSingleTestingSingleUser`, `score.create` 1 and
-   * nothing created: a read; specs/academy-mcp/pc-paper-executor.md), as the server answered it. */
+   * nothing created: a read; docs/academy-mcp/specs/pc-paper-executor.md), as the server answered it. */
   async readResultPrintList(testingNo:string,studentKey:string):Promise<Record<string,unknown>[]>{
     const form=resultPrintListForm(testingNo,studentKey);
     return parseResultPrintList(await this.#historicalPost(PAPER_EXAM_LIST_PATH,form,form.p_process),studentKey);

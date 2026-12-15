@@ -19,9 +19,9 @@ export const PRESTUDY_SUMMARY_PATH = '/servlet/controller.coursemanage.CourseMan
 export const TEXTBOOK_PROGRESS_PATH = '/servlet/controller.coursemanage.TextBookManageServlet?reqCmd=getTextBookProgress';
 
 const clean = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
-/** A list or summary cell: a label, never a URL (R9 of specs/academy-mcp/lms-reads.md: a video URL embeds a student key). */
+/** A list or summary cell: a label, never a URL (R9 of docs/academy-mcp/specs/lms-reads.md: a video URL embeds a student key). */
 const cleanCell = (value: string | null | undefined) => clean((value ?? '').replace(/\bhttps?:\/\/[^\s"'<>]+/gi, ' ').replace(/(^|\s)\/\/[^\s"'<>]+/g, '$1 '));
-/** R8 of specs/academy-mcp/lms-reads.md: one page is at most 2 MiB of UTF-8 and yields at most 1000 rows. */
+/** R8 of docs/academy-mcp/specs/lms-reads.md: one page is at most 2 MiB of UTF-8 and yields at most 1000 rows. */
 export const PRESTUDY_MAX_PAGE_BYTES = 2 * 1024 * 1024;
 export const PRESTUDY_MAX_ROWS = 1000;
 
@@ -88,7 +88,7 @@ export interface PrestudySummaryRow {
 export function parsePrestudySummary(html: string, parse: (html: string, mime: DOMParserSupportedType) => Document): PrestudySummaryRow[] {
   rejectExpired(html);
   const doc = parse(html, 'text/html');
-  // R5 of specs/academy-mcp/lms-reads.md: a page without the summary table's header row is drift, never an empty answer.
+  // R5 of docs/academy-mcp/specs/lms-reads.md: a page without the summary table's header row is drift, never an empty answer.
   const headerRow = [...doc.querySelectorAll('tr')].find(tr => {
     const headers = [...tr.querySelectorAll(':scope > th')].map(th => clean(th.textContent));
     return PRESTUDY_SUMMARY_HEADERS.every((h, i) => headers[i] === h);
@@ -306,7 +306,7 @@ export function parseTextbookBindings(html: string, parse: (html: string, mime: 
   return [...bindings.values()];
 }
 
-// ---- U3b: direct CourseDManageServlet prestudy reads (specs/academy-mcp/lms-reads.md LR-R3 / student-history.md SH-R3) ----
+// ---- U3b: direct CourseDManageServlet prestudy reads (docs/academy-mcp/specs/lms-reads.md LR-R3 / student-history.md SH-R3) ----
 // `GetMyPreStudyList`, `GetCtPreStudyListInfo`, `GetUnPreStudyListInfo` and `GetPreStudyInfo` answer `text/x-json` and, live, carry
 // `analysis_key`, `use_prestudy_ai_report`, `score`, `status`, `teacher_pri_no` (phase1-live-probe.md section 3, rows 10 to 13).
 export const COURSE_DMANAGE_PATH = '/servlet/controller.coursemanage.CourseDManageServlet';

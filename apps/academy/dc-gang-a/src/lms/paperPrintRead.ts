@@ -1,5 +1,5 @@
-/** Read side of the paper PDFs of `academy_paper_print_pdf_get` (specs/academy-mcp/pc-paper-executor.md) and of the exam
- * list that the gated exam write reads (specs/academy-mcp/gated-writes.md). Every request here is a read of the LMS.
+/** Read side of the paper PDFs of `academy_paper_print_pdf_get` (docs/academy-mcp/specs/pc-paper-executor.md) and of the exam
+ * list that the gated exam write reads (docs/academy-mcp/specs/gated-writes.md). Every request here is a read of the LMS.
  *
  * `getTestExamList` is `POST /servlet/controller.common.TestpageSelectExServlet` with the form `p_process=getTestExamList&p_no=<paperNo>`
  * and `p_option_type`: `2` for the rows of the exam write (`paperExamListForm`), or the print case of the page's typeset module

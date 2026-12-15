@@ -18,7 +18,7 @@ fi
 rev=$(git -C "$repo" rev-parse --short=12 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)
 base=${EDU_OPS_WORKER_BASE:-/opt/edu-ops}
 case "$base" in /*) ;; *) echo "install_worker_base_not_absolute: $base" >&2; exit 2 ;; esac
-[ "$base" = / ] || base=${base%/}
+while [ "$base" != / ] && [ "${base%/}" != "$base" ]; do base=${base%/}; done
 store=${EDU_OPS_WORKER_STORE_DIR:-/var/lib/academy-read/edu-ops}
 bun=${EDU_OPS_BUN_BIN:-/usr/local/bin/bun}
 work=$(mktemp -d)
@@ -72,7 +72,11 @@ rm -rf "$base"/releases/.*.partial
 done
 # The root front runs the same bundle as the worker, so one install moves both halves together
 # (a checkout's git pull never changes the CLI). EDU_OPS_FRONT_BIN="" skips it (tests, staging bases).
-front=${EDU_OPS_FRONT_BIN-/usr/local/bin/edu-ops}
+# Like the Drive wrappers, the front defaults to /usr/local/bin/edu-ops only for the production base, so a staging base never
+# repoints the live CLI unless EDU_OPS_FRONT_BIN names a target.
+front_default=
+[ "$base" != /opt/edu-ops ] || front_default=/usr/local/bin/edu-ops
+front=${EDU_OPS_FRONT_BIN-$front_default}
 if [ -n "$front" ]; then
   "$repo/scripts/install-edu-ops.sh" "$front" "$base/current/edu-ops.mjs" >/dev/null
 fi

@@ -124,6 +124,11 @@ const SAFE_CLINIC_CODES = new Set([
   'ledger_locked',
   'authentication_required',
   'tool_input_invalid',
+  // Source failures before any write, named as the retired clinic tools named them (PR #313 review N11).
+  'source_http_failed',
+  'source_redirect_rejected',
+  'foreign_source_redirect_rejected',
+  'teacher_college_conflict',
 ]);
 
 function safeClinicCode(error: unknown, fallback = 'clinic_source_failed'): string {

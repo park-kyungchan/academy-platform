@@ -3,7 +3,7 @@ import {closeSync,constants,existsSync,fstatSync,fsyncSync,lstatSync,openSync,re
 import {dirname,isAbsolute,resolve,sep} from 'node:path';
 
 /**
- * The attempt ledger and the review-token engine of the gated Academy writes (specs/academy-mcp/gated-writes.md
+ * The attempt ledger and the review-token engine of the gated Academy writes (docs/academy-mcp/specs/gated-writes.md
  * R2 to R5, R10 to R16). One private JSON-lines file of the server's owner (mode 0600, outside the repository);
  * every record is appended, written and synced to disk before the request it guards is sent, so a record
  * outlives the stateless per-call endpoint process that wrote it. Records hold keys and hashes only: never a
@@ -52,7 +52,7 @@ export const reviewTokenOf = (input: ReviewTokenInput): string => sha256Hex(cano
 /** `response_unparsed`: a clinic write was answered with text `parseWriteResponse` could not read; its raw answer is kept as private evidence (indeterminate like `write_dispatched`, R12). */
 export type AttemptStep = 'before_write' | 'write_dispatched' | 'response_received' | 'response_unparsed' | 'reconciled';
 export type AttemptState = 'open' | 'persisted' | 'partially_persisted' | 'absent';
-/** The three steps of an exam save (specs/academy-mcp/gated-writes.md R8): A stages the items, B saves the paper, C assigns it. */
+/** The three steps of an exam save (docs/academy-mcp/specs/gated-writes.md R8): A stages the items, B saves the paper, C assigns it. */
 export type ExamStep = 'A' | 'B' | 'C';
 export interface ReviewedRecord {
   kind: 'reviewed'; tool: string; reviewToken: string; changeSha256: string; studentKey?: string; targets?: string[]; scopeKey: string;

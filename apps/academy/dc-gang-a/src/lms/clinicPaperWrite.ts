@@ -2,7 +2,7 @@ import {GatedWriteRefusal,canonicalJson,sha256Hex} from './gatedWriteLedger';
 import {selectSourceFunction} from './sourceFunctionText';
 
 /**
- * The wire protocol of the gated wrong-note and clinic paper creation (specs/academy-mcp/gated-writes.md):
+ * The wire protocol of the gated wrong-note and clinic paper creation (docs/academy-mcp/specs/gated-writes.md):
  * the two pinned page handlers, the qualification of a review request into one frozen change, the exact
  * `TestpageSelectExServlet` forms of the write and its read-only readbacks, and the checks of their answers.
  * Pure: no request is sent here (the service of src/clinic-write-tools.ts sends them through its port).
@@ -19,7 +19,7 @@ export const CLINIC_PAGE = '/servlet/controller.tutor.fa.TestPageListGrpServlet?
  * page text with `\r\n` normalized to `\n`. `createBookIncorrectPapers` is on the getTextBookMain page and
  * `externOnCreateOneClinicPaper` on the tutor.fa TestPageListGrpServlet Main page. The static
  * `/jsutil/module.js` (`MODULE.Typeset.createResultPaper`, `CLINIC_MODE`) is not fetched again on each call
- * (specs/academy-mcp/gated-writes.md "Wire hash"): that gap is accepted.
+ * (docs/academy-mcp/specs/gated-writes.md "Wire hash"): that gap is accepted.
  */
 export const BOOK_INCORRECT_WIRE_SHA256 = '4794a5e8353e93f481d3f5cb4bc448c42e0b314413e55068900d51165893bf8c';
 export const CLINIC_WIRE_SHA256 = '3f726b828586a15d3ed7c2071e63207a54cec231f168e1f838ffdae0f75447fa';
@@ -311,7 +311,7 @@ export function parseWrongNoteResult(text: string, scope: {studentKey: string; c
   return [...nos].sort((a, b) => Number(a) - Number(b));
 }
 
-/** One review source of a wrong-note paper (specs/academy-mcp/direct-key-lookup.md R15). */
+/** One review source of a wrong-note paper (docs/academy-mcp/specs/direct-key-lookup.md R15). */
 export interface WrongNoteSource {testingNo: string; sectionText: string | null; dateLiteral: string | null}
 /**
  * The review sources of `testingNos`, in their order, from the wrong-answer note body that the review read (the body that
