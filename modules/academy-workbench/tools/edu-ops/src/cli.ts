@@ -28,6 +28,14 @@ import {
 } from './alimtalk.ts';
 import { runStudyReportBranch, runStudyReportPlan, runStudyReportSave } from './studyreport.ts';
 import { runStudyReportView } from './studyreport-view.ts';
+import {
+  loadCismPlan,
+  runCismPlan,
+  runCismReconcile,
+  runCismSave,
+  type CismBackend,
+  type CismCommandOptions,
+} from './cism.ts';
 import { AcademyReadCache, type OntIndexRunner } from './cache.ts';
 import {
   runExamAssign,
@@ -182,6 +190,11 @@ export interface CliRuntimeOverrides {
     ledgerRoot?: string;
     /** The legacy MCP workflow store read for open dispatches (default LEGACY_WORKFLOW_STORE; null: not read). */
     legacyStore?: string | null;
+  };
+  /** Tests only: CISM write store and backend overrides for `cism plan|save|reconcile`. */
+  cism?: {
+    storeRoot?: string;
+    backend?: CismBackend;
   };
   /** Tests only: the IPP transport, clock, sleep, poppler runner and config files of `print`. */
   print?: {
@@ -505,10 +518,13 @@ Flags:
   --dates <d1,d2,...>    Comma-separated dates
   --for-write            Bypass cache and fetch live authoritative record + reportSeq
   --teacher <teacherKey> Colleague/transfer read scope`,
-  cism: `Usage: edu-ops cism get [--date <d> | --month <YYYY-MM>] [--teacher <k>]
+  cism: `Usage: edu-ops cism <get|plan|save|reconcile> [flags]
 
 Subcommands:
-  get                    Read Tier 1 weekly/monthly CISM report (0 writes)`,
+  get                    Read Tier 1 weekly/monthly CISM report (0 writes)
+  plan                   Live CISM read + change validation -> emits planSha256 (0 writes)
+  save                   Single-gate CISM write (--plan <f> --approve <sha256>; 0 auto-retries, readback)
+  reconcile              Read-only dispatch reconciliation against live CISM (--plan <f> | --date <d>)`,
   'cism get': `Usage: edu-ops cism get [flags]
 
 Read Tier 1 weekly/monthly CISM report (0 writes).
@@ -517,6 +533,28 @@ Flags:
   --date <YYYY-MM-DD>    Date inside target week
   --month <YYYY-MM>      Target month
   --teacher <teacherKey> Colleague/transfer read scope`,
+  'cism plan': `Usage: edu-ops cism plan --date <YYYY-MM-DD> --input <changes.json> [--out <plan.json>]
+
+Read live CISM report (0 writes), validate changes & existing-value preservation, check legacy and v4 dispatches, and emit planSha256 (valid 15 minutes).
+
+Flags:
+  --date <YYYY-MM-DD>    Date inside target week (required)
+  --input <file>         JSON file {instruction, requestRef?, changes: [{fieldRef|fieldName, after, before?, edit?, evidenceRefs}]}
+  --out <file>           Write plan to a new 0600 file`,
+  'cism save': `Usage: edu-ops cism save --plan <plan.json> --approve <planSha256>
+
+Persist approved CISM weekly changes (fresh write session, durable pre-POST dispatch, 1 POST/field, 0 auto-retries, live readback).
+
+Flags:
+  --plan <file>          CISM plan file produced by "edu-ops cism plan"
+  --approve <sha256>     64-hex planSha256 approved by the teacher`,
+  'cism reconcile': `Usage: edu-ops cism reconcile (--plan <plan.json> | --date <YYYY-MM-DD>)
+
+Read-only reconciliation of legacy and v4 CISM dispatches against live CISM state (0 writes).
+
+Flags:
+  --plan <file>          CISM plan file to reconcile
+  --date <YYYY-MM-DD>    Target week date to reconcile`,
   attendance: `Usage: edu-ops attendance [flags]
 
 Tier 2 (10m TTL) monthly/window attendance log (0 writes).
@@ -941,7 +979,7 @@ Direct-API Read Commands (strictly read-only, 0 writes; pass --teacher <teacherK
   catalog [--school-level middle]       Tier 0 textbook PDF catalog (elementary|middle|high)
   prestudy [<student>]                  Tier 2 (10m TTL) pre-study videos & expired AI reports (--teacher <k>)
   dailyrecord get <student>             DailyRecord (Tier 1 past / Tier 2 today; --for-write bypasses cache; --teacher <k>)
-  cism get [--date|--month]             Tier 1 weekly/monthly CISM report (--teacher <k> colleague scope)
+  cism get|plan|save|reconcile          Weekly/monthly CISM read (--teacher <k>) and gated write (plan -> approve -> save)
   attendance [--date|--month]           Tier 2 (10m TTL) monthly/window attendance log
   alimtalk list [<student>]             Tier 1 read-only Alimtalk dispatch history (keys & status only)
   report book <student>                 Direct JSON course book report (block1..12)
@@ -1771,23 +1809,87 @@ export async function runCli(
         return finish('dailyrecord get', res.data, res.cache);
       }
 
-      // ---- cism get ----
+      // ---- cism get|plan|save|reconcile ----
       if (cmd === 'cism') {
-        if (rest[0] !== 'get') {
-          refuse('invalid_input', 'unknown_subcommand', ['cism'], 'Wave 1 supports "edu-ops cism get".');
+        const sub = rest[0];
+        const cismOpts: CismCommandOptions = {
+          ...(overrides.cism?.storeRoot !== undefined ? { storeRoot: overrides.cism.storeRoot } : {}),
+          ...(overrides.cism?.backend !== undefined ? { backend: overrides.cism.backend } : {}),
+          ...(overrides.now ? { now: overrides.now } : {}),
+        };
+        if (sub === 'get') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['date', 'month', 'teacher']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'cism get');
+          const res = await readCism(buildRuntime(parsed.flags), {
+            date: strFlag(parsed.flags, 'date'),
+            month: strFlag(parsed.flags, 'month'),
+            teacherKey: strFlag(parsed.flags, 'teacher'),
+          });
+          return finish('cism get', res.data, res.cache);
         }
-        const parsed = parseFlagsStrict(rest.slice(1), {
-          booleans: new Set(),
-          values: new Set(['date', 'month', 'teacher']),
-        });
-        format = resolveOutputFormat(parsed.flags);
-        assertMaxPositionals(parsed.positionals, 0, 'cism get');
-        const res = await readCism(buildRuntime(parsed.flags), {
-          date: strFlag(parsed.flags, 'date'),
-          month: strFlag(parsed.flags, 'month'),
-          teacherKey: strFlag(parsed.flags, 'teacher'),
-        });
-        return finish('cism get', res.data, res.cache);
+        if (sub === 'plan') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['date', 'input', 'out']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'cism plan');
+          const date = strFlag(parsed.flags, 'date');
+          const inputPath = strFlag(parsed.flags, 'input');
+          if (!date) refuse('invalid_input', 'cism_date_rejected', ['--date'], 'Pass --date YYYY-MM-DD.');
+          if (!inputPath) refuse('invalid_input', 'cism_input_invalid', ['--input'], 'Pass --input <changes.json>.');
+          let rawInput: unknown;
+          try {
+            rawInput = JSON.parse(readFileSync(inputPath, 'utf8'));
+          } catch {
+            refuse('invalid_input', 'cism_input_invalid', [inputPath], 'The --input file cannot be read as JSON.');
+          }
+          const plan = await runCismPlan(
+            buildRuntime(parsed.flags),
+            { date, rawInput, outPath: strFlag(parsed.flags, 'out') },
+            cismOpts,
+          );
+          return finish('cism plan', plan as unknown as Record<string, unknown>);
+        }
+        if (sub === 'save') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['plan', 'approve']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'cism save');
+          const planPath = strFlag(parsed.flags, 'plan');
+          if (!planPath) refuse('invalid_input', 'cism_plan_invalid', ['--plan'], 'Pass --plan <cism plan file>.');
+          const approve = strFlag(parsed.flags, 'approve') ?? '';
+          const plan = loadCismPlan(planPath);
+          const outcome = await runCismSave(buildRuntime(parsed.flags), plan, approve, cismOpts);
+          return finishWrite(
+            'cism save',
+            outcome as unknown as Record<string, unknown>,
+            outcome.status === 'unverified' ? (outcome.reasonCode ?? 'cism_save_unverified') : null,
+          );
+        }
+        if (sub === 'reconcile') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['plan', 'date']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'cism reconcile');
+          const planPath = strFlag(parsed.flags, 'plan');
+          const date = strFlag(parsed.flags, 'date');
+          if (!planPath && !date) {
+            refuse('invalid_input', 'cism_reconcile_target_required', ['cism reconcile'], 'Pass --plan <file> or --date <YYYY-MM-DD>.');
+          }
+          const plan = planPath ? loadCismPlan(planPath) : undefined;
+          const res = await runCismReconcile(buildRuntime(parsed.flags), { plan, date }, cismOpts);
+          return finish('cism reconcile', res);
+        }
+        refuse('invalid_input', 'unknown_subcommand', ['cism'], 'Use "edu-ops cism get|plan|save|reconcile".');
       }
 
       // ---- attendance ----
