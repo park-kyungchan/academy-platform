@@ -27,7 +27,7 @@ Run in this order:
    ```
    - Pins `--config /root/.config/rclone/rclone.conf` and remote `[gdrive-academy]` so every CLI reads the same config regardless of `HOME`.
    - Accepts only a PDF under the owner's `official-reports/`, `print-pdfs/`, or `/tmp/` directory.
-   - Uploads to `01-학원/01-리포트/01-교재 학습` (folder ID `<configured-drive-folder-id>`, read from host-owned `/root/.config/academy-mcp/gdrive-folders.json`, mode `0600`).
+   - Uploads to `01-학원/01-리포트/01-교재 학습` (folder ID `<configured-drive-folder-id>`, read from host-owned `/root/.config/edu-ops/gdrive-folders.json`, mode `0600`).
    - Refusals on folder config: `gdrive_folders_config_missing`, `gdrive_folders_config_insecure`, `gdrive_folders_config_invalid`. Passing `--config`, `RCLONE_CONFIG`, or `--folders-config` is refused outside tests.
    - File name built by the command: `교재 학습 리포트 <학생이름> <교재명> <기간> (<버전/날짜>).pdf`.
 4. **Readback verification.** The command lists the folder and succeeds only when the file is listed once with `Size` equal to the local byte count (never overwritten). Proof answer: `{status: 'uploaded', driveFileId, fileName, folderId, bytes, sha256}`. On `{status: 'failed', reasonCode}`, report the code and do not run the command again unchanged. Drive errors have their own codes: `drive_quota_exceeded`, `drive_rate_limited`, `drive_auth_failed`, `drive_not_found`; anything else stays `rclone_failed`. The answer never holds rclone's message or a path.
