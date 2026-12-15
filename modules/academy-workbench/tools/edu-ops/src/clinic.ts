@@ -558,11 +558,8 @@ export async function runClinicSave(
       automaticRetryAllowed: false,
       nextAction: 'The write may have left; the attempt stays open in the ledger. Run edu-ops clinic reconcile --plan <file> (read-only) before any follow-up; never retry automatically.',
     };
+    // Past this point the save ran, so the approval stays consumed whatever the error says.
     if (claimPath) updateApprovalFile(claimPath, { ...baseRecord, status: 'unverified', answer: unverified as unknown as Record<string, unknown> });
-    if (error instanceof EduOpsError && error.reasonCode === 'authentication_required') {
-      releaseClaim();
-      throw error;
-    }
     return unverified;
   }
 

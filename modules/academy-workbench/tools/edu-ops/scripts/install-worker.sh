@@ -17,6 +17,8 @@ if [ "${EDU_OPS_WORKER_ALLOW_UNMERGED:-0}" != 1 ]; then
 fi
 rev=$(git -C "$repo" rev-parse --short=12 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)
 base=${EDU_OPS_WORKER_BASE:-/opt/edu-ops}
+case "$base" in /*) ;; *) echo "install_worker_base_not_absolute: $base" >&2; exit 2 ;; esac
+[ "$base" = / ] || base=${base%/}
 store=${EDU_OPS_WORKER_STORE_DIR:-/var/lib/academy-read/edu-ops}
 bun=${EDU_OPS_BUN_BIN:-/usr/local/bin/bun}
 work=$(mktemp -d)
@@ -79,16 +81,17 @@ fi
 # EDU_OPS_WORKER_BASE) writes no wrapper unless EDU_OPS_DRIVE_BIN_DIR names a directory; EDU_OPS_DRIVE_BIN_DIR="" skips them.
 # A release older than this step has no Drive bundle: after a rollback to one, a wrapper refuses drive_tool_missing_in_release
 # instead of failing with a module error (the first release that has them is academy-platform d7001e52).
-case "$base" in /*) ;; *) echo "install_worker_base_not_absolute: $base" >&2; exit 2 ;; esac
 drive_default=
 [ "$base" != /opt/edu-ops ] || drive_default=/usr/local/bin
 drive_bin=${EDU_OPS_DRIVE_BIN_DIR-$drive_default}
 if [ -n "$drive_bin" ]; then
   install -d -m 0755 "$drive_bin"
+  # Paths go into the /bin/sh wrapper single-quoted, so a space or a shell character in them stays a literal path.
+  sh_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
   for s in $drive_tools; do
     drive_tmp="$drive_bin/.$s.tmp.$$"
-    bundle="$base/current/$s.mjs"
-    printf '#!/bin/sh\n# Installed by tools/edu-ops/scripts/install-worker.sh: runs the Drive filing script of the active edu-ops release.\n[ -f %s ] || { echo '"'"'{"status":"failed","reasonCode":"drive_tool_missing_in_release"}'"'"'; exit 2; }\nexec %s --no-env-file %s "$@"\n' "$bundle" "$bun" "$bundle" >"$drive_tmp"
+    bundle=$(sh_quote "$base/current/$s.mjs")
+    printf '#!/bin/sh\n# Installed by tools/edu-ops/scripts/install-worker.sh: runs the Drive filing script of the active edu-ops release.\n[ -f %s ] || { echo '"'"'{"status":"failed","reasonCode":"drive_tool_missing_in_release"}'"'"'; exit 2; }\nexec %s --no-env-file %s "$@"\n' "$bundle" "$(sh_quote "$bun")" "$bundle" >"$drive_tmp"
     chmod 0755 "$drive_tmp"
     mv -f "$drive_tmp" "$drive_bin/$s"
     drive_tmp=
