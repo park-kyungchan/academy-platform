@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -20,9 +31,12 @@ import {
   OBSERVED_HOMEWORK_RATE_TEXT,
   PROVEN_DAILY_REPORT_FIELDS,
   ROW_VERBATIM_DAILY_REPORT_FIELDS,
+  STUDYREPORT_BRANCH_CACHE_PROTOCOL,
   STUDYREPORT_PLAN_TTL_MS,
   STUDYREPORT_TOTAL_EVAL_OPTIONS,
+  readCachedBranchClgNameOut,
   studyReportBranchCachePath,
+  writeCachedBranchClgNameOut,
 } from '../src/studyreport.ts';
 import { EXIT_OK, EXIT_REFUSED, EXIT_UNAVAILABLE } from '../src/types.ts';
 
@@ -400,8 +414,18 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
       word_delivere: 'row_verbatim',
       total_eval: 'teacher_flag',
     });
-    expect(json1.data.fieldSources.proven).toHaveLength(13);
+    expect(json1.data.fieldSources.grounded).toHaveLength(13);
+    expect(json1.data.fieldSources.proven).toBeUndefined();
     expect(json1.data.fieldSources.teacherSupplied).toEqual(['total_eval']);
+    expect(json1.data.branchSource).toEqual({
+      value: 'Synthetic Academy Branch',
+      sourceKind: 'daily_report_html',
+      collegeKey: '88001',
+      sourceReportSeq: '6600',
+      observedAt: new Date(BASE_TIME).toISOString(),
+    });
+    expect(json1.data.writingRules.checkedFields).toEqual(['progress_class', 'today_homework', 'word_delivere']);
+    expect(Array.isArray(json1.data.warnings)).toBe(true);
     expect(Date.parse(json1.data.expiresAt) - BASE_TIME).toBe(STUDYREPORT_PLAN_TTL_MS);
     expect(w.postForms).toHaveLength(0);
     expect(w.postJsons).toHaveLength(0);
@@ -416,7 +440,7 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     expect(branchCacheText).not.toContain('Prior Progress Should Never Leak');
     expect(branchCacheText).not.toContain('Student Alpha');
 
-    // Second call at the SAME timestamp without --clg-from-html reuses cached clg_name_out and yields exact same planSha256.
+    // Second call at the SAME timestamp without --clg-from-html reuses cached clg_name_out, prints full provenance, and yields exact same planSha256.
     const res2 = await runCli(
       ['studyreport', 'plan', '--date', DATE, '--student', 'Student Alpha', '--total-eval', '2'],
       makeOverrides(w, dir, BASE_TIME),
@@ -424,6 +448,14 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     expect(res2.exitCode).toBe(EXIT_OK);
     const json2 = JSON.parse(res2.stdout);
     expect(json2.data.fieldSources.byField.clg_name_out).toBe('cached_daily_report_window');
+    expect(json2.data.branchSource).toEqual({
+      value: 'Synthetic Academy Branch',
+      sourceKind: 'cached_daily_report_window',
+      collegeKey: '88001',
+      sourceReportSeq: '6600',
+      observedAt: new Date(BASE_TIME).toISOString(),
+      cachedFrom: 'daily_report_html',
+    });
     expect(json2.data.planSha256).toBe(json1.data.planSha256);
 
     // Call at a LATER timestamp changes expiresAt and therefore changes planSha256 (expiresAt bound into digest).
@@ -634,6 +666,13 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     const liveJson = JSON.parse(liveSeed.stdout);
     expect(liveJson.data.form.clg_name_out).toBe('Synthetic Academy Branch');
     expect(liveJson.data.fieldSources.byField.clg_name_out).toBe('daily_report_window_live');
+    expect(liveJson.data.branchSource).toEqual({
+      value: 'Synthetic Academy Branch',
+      sourceKind: 'daily_report_window_live',
+      collegeKey: '88001',
+      sourceReportSeq: '6600',
+      observedAt: new Date(BASE_TIME).toISOString(),
+    });
     const windowGets = wLive.lmsReads.filter((r) => r.path === COURSE_COMMON_SERVLET_PATH);
     expect(windowGets).toHaveLength(1);
     expect(windowGets[0]!.method).toBe('GET');
@@ -791,6 +830,411 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     );
     expect(badSeqRes.exitCode).toBe(EXIT_REFUSED);
     expect(JSON.parse(badSeqRes.stdout).reasonCode).toBe('daily_report_form_invalid');
+  });
+
+  test('refused studyreport plan with --clg-from-html or --clg-from-date never writes or mutates the branch cache', async () => {
+    // 1. Refused on no_record_on_date with --clg-from-html -> no cache file written.
+    const dirNoRow = makeTempDir();
+    const html1 = writeExistingReportHtml(dirNoRow);
+    const resNoRow = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-html', html1],
+      makeOverrides(makeWorld({ rows: [] }), dirNoRow),
+    );
+    expect(resNoRow.exitCode).toBe(EXIT_UNAVAILABLE);
+    expect(JSON.parse(resNoRow.stdout).reasonCode).toBe('no_record_on_date');
+    expect(existsSync(studyReportBranchCachePath(dirNoRow))).toBe(false);
+
+    // 2. Refused on study_report_already_created with --clg-from-html -> no cache file written.
+    const dirCreated = makeTempDir();
+    const html2 = writeExistingReportHtml(dirCreated);
+    const wCreated = makeWorld();
+    wCreated.rows[0]!.reportSeq = '6601';
+    const resCreated = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-html', html2],
+      makeOverrides(wCreated, dirCreated),
+    );
+    expect(resCreated.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(resCreated.stdout).reasonCode).toBe('study_report_already_created');
+    expect(existsSync(studyReportBranchCachePath(dirCreated))).toBe(false);
+
+    // 3. Refused on report_field_needs_teacher (omitted --total-eval) with --clg-from-html -> no cache file written.
+    const dirNoEval = makeTempDir();
+    const html3 = writeExistingReportHtml(dirNoEval);
+    const resNoEval = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--clg-from-html', html3],
+      makeOverrides(makeWorld(), dirNoEval),
+    );
+    expect(resNoEval.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(resNoEval.stdout).reasonCode).toBe('report_field_needs_teacher');
+    expect(existsSync(studyReportBranchCachePath(dirNoEval))).toBe(false);
+
+    // 4. Refused on unobserved homework_rate with --clg-from-date -> no cache file written.
+    const dirLiveRefuse = makeTempDir();
+    const wUnobserved = makeWorld();
+    wUnobserved.rows[0]!.homeworkRate = '5';
+    const resLiveRefuse = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-date', PRIOR_DATE],
+      makeOverrides(wUnobserved, dirLiveRefuse),
+    );
+    expect(resLiveRefuse.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(resLiveRefuse.stdout).reasonCode).toBe('report_field_needs_teacher');
+    expect(existsSync(studyReportBranchCachePath(dirLiveRefuse))).toBe(false);
+  });
+
+  test('branch cache rejects symlinks, non-regular files (dir and FIFO), corrupt JSON, wrong protocol, malformed entries, and foreign collegeKeys; preserves existing v1 host entries', async () => {
+    // 1. Exact PR #311 v1 host cache format is read intact and surfaced with provenance.
+    const dirV1 = makeTempDir();
+    const v1ObservedAt = '2031-03-01T12:34:56.000Z';
+    const v1Content = JSON.stringify(
+      {
+        protocol: STUDYREPORT_BRANCH_CACHE_PROTOCOL,
+        branches: {
+          '88001': {
+            clgNameOut: 'Synthetic Host Branch V1',
+            sourceReportSeq: '6543',
+            observedAt: v1ObservedAt,
+            sourceKind: 'daily_report_html',
+          },
+        },
+      },
+      null,
+      2,
+    ) + '\n';
+    writeFileSync(studyReportBranchCachePath(dirV1), v1Content, { mode: 0o600 });
+    const v1Res = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A'],
+      makeOverrides(makeWorld(), dirV1),
+    );
+    expect(v1Res.exitCode).toBe(EXIT_OK);
+    const v1Json = JSON.parse(v1Res.stdout);
+    expect(v1Json.data.form.clg_name_out).toBe('Synthetic Host Branch V1');
+    expect(v1Json.data.branchSource).toEqual({
+      value: 'Synthetic Host Branch V1',
+      sourceKind: 'cached_daily_report_window',
+      collegeKey: '88001',
+      sourceReportSeq: '6543',
+      observedAt: v1ObservedAt,
+      cachedFrom: 'daily_report_html',
+    });
+    expect(readFileSync(studyReportBranchCachePath(dirV1), 'utf8')).toBe(v1Content);
+
+    // 2. Symlink on read AND write is refused without touching the symlink or its target.
+    const dirSym = makeTempDir();
+    const targetFile = join(dirSym, 'outside-target.json');
+    writeFileSync(targetFile, v1Content, { mode: 0o600 });
+    symlinkSync(targetFile, studyReportBranchCachePath(dirSym));
+    expect(readCachedBranchClgNameOut(dirSym, '88001')).toBeNull();
+    const symPlanRead = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A'],
+      makeOverrides(makeWorld(), dirSym),
+    );
+    expect(symPlanRead.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(symPlanRead.stdout).reasonCode).toBe('report_field_needs_teacher');
+    expect(JSON.parse(symPlanRead.stdout).checked).toContain('clg_name_out');
+
+    expect(
+      writeCachedBranchClgNameOut(dirSym, {
+        collegeKey: '88001',
+        clgNameOut: 'Attempted Overwrite',
+        sourceReportSeq: '6600',
+        observedAt: new Date(BASE_TIME).toISOString(),
+        sourceKind: 'daily_report_html',
+      }),
+    ).toBe(false);
+    expect(lstatSync(studyReportBranchCachePath(dirSym)).isSymbolicLink()).toBe(true);
+    expect(readFileSync(targetFile, 'utf8')).toBe(v1Content);
+
+    const htmlInSym = writeExistingReportHtml(dirSym, { clgNameOut: 'Other Branch' });
+    const symBranchSeed = await runCli(
+      ['studyreport', 'branch', '--clg-from-html', htmlInSym],
+      makeOverrides(makeWorld(), dirSym),
+    );
+    expect(symBranchSeed.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(symBranchSeed.stdout).reasonCode).toBe('studyreport_branch_cache_unsafe');
+    expect(readFileSync(targetFile, 'utf8')).toBe(v1Content);
+
+    // 3. Non-regular file (directory) on read AND write is refused without disturbing it.
+    const dirNonReg = makeTempDir();
+    mkdirSync(studyReportBranchCachePath(dirNonReg));
+    expect(readCachedBranchClgNameOut(dirNonReg, '88001')).toBeNull();
+    expect(
+      writeCachedBranchClgNameOut(dirNonReg, {
+        collegeKey: '88001',
+        clgNameOut: 'Should Not Overwrite Dir',
+        sourceReportSeq: '6600',
+        observedAt: new Date(BASE_TIME).toISOString(),
+        sourceKind: 'daily_report_html',
+      }),
+    ).toBe(false);
+    expect(lstatSync(studyReportBranchCachePath(dirNonReg)).isDirectory()).toBe(true);
+    const dirBranchInspect = await runCli(['studyreport', 'branch'], makeOverrides(makeWorld(), dirNonReg));
+    expect(dirBranchInspect.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(dirBranchInspect.stdout).reasonCode).toBe('studyreport_branch_cache_unsafe');
+
+    // 4. Non-regular file (FIFO) on read AND write is refused without blocking.
+    const dirFifo = makeTempDir();
+    const fifoPath = studyReportBranchCachePath(dirFifo);
+    const mkfifo = spawnSync('mkfifo', [fifoPath]);
+    if (mkfifo.status === 0) {
+      expect(readCachedBranchClgNameOut(dirFifo, '88001')).toBeNull();
+      expect(
+        writeCachedBranchClgNameOut(dirFifo, {
+          collegeKey: '88001',
+          clgNameOut: 'Should Not Open FIFO',
+          sourceReportSeq: '6600',
+          observedAt: new Date(BASE_TIME).toISOString(),
+          sourceKind: 'daily_report_html',
+        }),
+      ).toBe(false);
+      expect(lstatSync(fifoPath).isFIFO()).toBe(true);
+    }
+
+    // 5. Corrupt JSON, wrong protocol, and malformed entries are refused on read.
+    const dirCorrupt = makeTempDir();
+    writeFileSync(studyReportBranchCachePath(dirCorrupt), '{not valid json', { mode: 0o600 });
+    expect(readCachedBranchClgNameOut(dirCorrupt, '88001')).toBeNull();
+    const corruptPlan = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A'],
+      makeOverrides(makeWorld(), dirCorrupt),
+    );
+    expect(corruptPlan.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(corruptPlan.stdout).reasonCode).toBe('report_field_needs_teacher');
+
+    const dirWrongProto = makeTempDir();
+    writeFileSync(
+      studyReportBranchCachePath(dirWrongProto),
+      JSON.stringify({
+        protocol: 'studyreport_branch_v999',
+        branches: {
+          '88001': {
+            clgNameOut: 'Wrong Proto Branch',
+            sourceReportSeq: '6600',
+            observedAt: v1ObservedAt,
+            sourceKind: 'daily_report_html',
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    expect(readCachedBranchClgNameOut(dirWrongProto, '88001')).toBeNull();
+
+    const dirBadEntry = makeTempDir();
+    for (const badEntry of [
+      { clgNameOut: 'Branch', sourceReportSeq: '0', observedAt: v1ObservedAt, sourceKind: 'daily_report_html' },
+      { clgNameOut: 'Branch', sourceReportSeq: '6600', observedAt: 'not-a-date', sourceKind: 'daily_report_html' },
+      { clgNameOut: 'Branch', sourceReportSeq: '6600', observedAt: v1ObservedAt, sourceKind: 'bogus_kind' },
+      { clgNameOut: 'Bad\u0007Ctrl', sourceReportSeq: '6600', observedAt: v1ObservedAt, sourceKind: 'daily_report_html' },
+    ]) {
+      writeFileSync(
+        studyReportBranchCachePath(dirBadEntry),
+        JSON.stringify({ protocol: STUDYREPORT_BRANCH_CACHE_PROTOCOL, branches: { '88001': badEntry } }),
+        { mode: 0o600 },
+      );
+      expect(readCachedBranchClgNameOut(dirBadEntry, '88001')).toBeNull();
+    }
+
+    // 6. Another collegeKey entry is never returned for 88001, and writing 88001 preserves 88002.
+    const dirMultiClg = makeTempDir();
+    expect(
+      writeCachedBranchClgNameOut(dirMultiClg, {
+        collegeKey: '88002',
+        clgNameOut: 'Foreign College Branch',
+        sourceReportSeq: '7701',
+        observedAt: v1ObservedAt,
+        sourceKind: 'daily_report_html',
+      }),
+    ).toBe(true);
+    expect(readCachedBranchClgNameOut(dirMultiClg, '88001')).toBeNull();
+    expect(readCachedBranchClgNameOut(dirMultiClg, '88002')?.clgNameOut).toBe('Foreign College Branch');
+    expect(
+      writeCachedBranchClgNameOut(dirMultiClg, {
+        collegeKey: '88001',
+        clgNameOut: 'Own College Branch',
+        sourceReportSeq: '6600',
+        observedAt: new Date(BASE_TIME).toISOString(),
+        sourceKind: 'daily_report_window_live',
+      }),
+    ).toBe(true);
+    expect(readCachedBranchClgNameOut(dirMultiClg, '88001')?.clgNameOut).toBe('Own College Branch');
+    expect(readCachedBranchClgNameOut(dirMultiClg, '88002')?.clgNameOut).toBe('Foreign College Branch');
+  });
+
+  test('studyreport branch inspects and seeds the 0600 cache independently of target-date rows (0 LMS writes)', async () => {
+    const dir = makeTempDir();
+    // 1. Inspect empty cache (0 LMS calls).
+    const wInspect = makeWorld({ rows: [] });
+    const emptyInspect = await runCli(['studyreport', 'branch'], makeOverrides(wInspect, dir));
+    expect(emptyInspect.exitCode).toBe(EXIT_OK);
+    const emptyJson = JSON.parse(emptyInspect.stdout);
+    expect(emptyJson.data).toEqual({
+      action: 'inspect',
+      collegeKey: '88001',
+      cached: false,
+      branchSource: null,
+      writesAttempted: 0,
+    });
+    expect(wInspect.lmsReads).toHaveLength(0);
+
+    // 2. Seed from --clg-from-html even when target date has NO rows (0 LMS calls).
+    const htmlPath = writeExistingReportHtml(dir, { reportSeq: '6600', clgNameOut: 'Seeded Branch HTML' });
+    const wHtml = makeWorld({ rows: [] });
+    const seededHtml = await runCli(
+      ['studyreport', 'branch', '--clg-from-html', htmlPath],
+      makeOverrides(wHtml, dir, BASE_TIME),
+    );
+    expect(seededHtml.exitCode).toBe(EXIT_OK);
+    const seededHtmlJson = JSON.parse(seededHtml.stdout);
+    expect(seededHtmlJson.data).toEqual({
+      action: 'seeded',
+      collegeKey: '88001',
+      cached: true,
+      branchSource: {
+        value: 'Seeded Branch HTML',
+        sourceKind: 'daily_report_html',
+        collegeKey: '88001',
+        sourceReportSeq: '6600',
+        observedAt: new Date(BASE_TIME).toISOString(),
+      },
+      writesAttempted: 0,
+    });
+    expect(wHtml.lmsReads).toHaveLength(0);
+    expect(statSync(studyReportBranchCachePath(dir)).mode & 0o777).toBe(0o600);
+
+    // 3. Inspect populated cache (0 LMS calls).
+    const warmInspect = await runCli(['studyreport', 'branch'], makeOverrides(wHtml, dir, BASE_TIME + 5000));
+    expect(warmInspect.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(warmInspect.stdout).data).toEqual({
+      action: 'inspect',
+      collegeKey: '88001',
+      cached: true,
+      branchSource: {
+        value: 'Seeded Branch HTML',
+        sourceKind: 'cached_daily_report_window',
+        collegeKey: '88001',
+        sourceReportSeq: '6600',
+        observedAt: new Date(BASE_TIME).toISOString(),
+        cachedFrom: 'daily_report_html',
+      },
+      writesAttempted: 0,
+    });
+
+    // 4. Seed from --clg-from-date --student (guarded DailyReport GET on existing report_seq > 0, 0 writes).
+    const wDate = makeWorld({ rows: [] });
+    const seededDate = await runCli(
+      ['studyreport', 'branch', '--clg-from-date', PRIOR_DATE, '--student', '77001'],
+      makeOverrides(wDate, dir, BASE_TIME + 10_000),
+    );
+    expect(seededDate.exitCode).toBe(EXIT_OK);
+    const seededDateJson = JSON.parse(seededDate.stdout);
+    expect(seededDateJson.data.branchSource).toEqual({
+      value: 'Synthetic Academy Branch',
+      sourceKind: 'daily_report_window_live',
+      collegeKey: '88001',
+      sourceReportSeq: '6600',
+      observedAt: new Date(BASE_TIME + 10_000).toISOString(),
+    });
+    expect(wDate.postForms).toHaveLength(0);
+    expect(wDate.lmsReads.filter((r) => r.path === COURSE_COMMON_SERVLET_PATH)).toHaveLength(1);
+
+    // 5. Missing --student with --clg-from-date refuses studyreport_branch_invalid with 0 LMS calls.
+    const wBad = makeWorld();
+    const missingStudent = await runCli(
+      ['studyreport', 'branch', '--clg-from-date', PRIOR_DATE],
+      makeOverrides(wBad, dir),
+    );
+    expect(missingStudent.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(missingStudent.stdout).reasonCode).toBe('studyreport_branch_invalid');
+    expect(wBad.lmsReads).toHaveLength(0);
+  });
+
+  test('plan runs DailyRecord writing-rules validators as non-blocking warnings on verbatim row text and --report-input overrides with zero PII', async () => {
+    const dir = makeTempDir();
+    const clgOnlyPath = writeReportInput(dir, { clg_name_out: 'Synthetic Academy Branch' }, 'clg-only.json');
+
+    // 1. Clean G3-compliant Korean text -> writingRules.ok === true, 0 errors, 0 warnings.
+    const wClean = makeWorld();
+    wClean.rows[0]!.progress = '- 단원 개념 학습 완료';
+    wClean.rows[0]!.homework = '- 2031-03-05까지\n- 오답 노트 복습';
+    wClean.rows[0]!.lessonMemo = '- 수업에 집중하여 잘 참여했습니다.';
+    const cleanRes = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--report-input', clgOnlyPath],
+      makeOverrides(wClean, dir),
+    );
+    expect(cleanRes.exitCode).toBe(EXIT_OK);
+    const cleanJson = JSON.parse(cleanRes.stdout);
+    expect(cleanJson.data.writingRules.ok).toBe(true);
+    expect(cleanJson.data.writingRules.errors).toBe(0);
+    expect(cleanJson.data.writingRules.warnings).toBe(0);
+    expect(cleanJson.data.writingRules.violations).toEqual([]);
+    expect(cleanJson.data.warnings).toEqual([]);
+
+    // 2. Post-G3 hand-edited LMS row containing T4 banned_word, literal \n, and missing "- " prefix:
+    //    warns clearly with PII-free rule codes/offsets while remaining non-blocking so the teacher can review & decide.
+    const wEdited = makeWorld();
+    wEdited.rows[0]!.progress = '교사 확인 필요\\n진도 완료';
+    wEdited.rows[0]!.homework = '- Daily Test 오답 풀이 5문제 해오기';
+    wEdited.rows[0]!.lessonMemo = '- 미완료 문항 정리';
+    const editedOut = join(dir, 'edited-plan.json');
+    const editedRes = await runCli(
+      [
+        'studyreport',
+        'plan',
+        '--date',
+        DATE,
+        '--student',
+        '77001',
+        '--total-eval',
+        'B',
+        '--report-input',
+        clgOnlyPath,
+        '--out',
+        editedOut,
+      ],
+      makeOverrides(wEdited, dir),
+    );
+    expect(editedRes.exitCode).toBe(EXIT_OK);
+    const editedJson = JSON.parse(editedRes.stdout);
+    expect(editedJson.data.writingRules.ok).toBe(false);
+    expect(editedJson.data.writingRules.errors).toBeGreaterThanOrEqual(4);
+    const rulesFound = editedJson.data.writingRules.violations.map(
+      (v: { field: string; rule: string }) => `${v.field}:${v.rule}`,
+    );
+    expect(rulesFound).toContain('progress_class:banned_word');
+    expect(rulesFound).toContain('progress_class:literal_backslash_n');
+    expect(rulesFound).toContain('progress_class:line_prefix_missing');
+    expect(rulesFound).toContain('today_homework:vocabulary_form');
+    expect(rulesFound).toContain('today_homework:count_unit');
+    expect(rulesFound).toContain('word_delivere:banned_word');
+    expect(editedJson.data.warnings.length).toBeGreaterThanOrEqual(4);
+    expect(editedJson.data.warnings.some((s: string) => s.includes('progress_class: banned_word (T4, error'))).toBe(true);
+    // Violations and warnings never copy student/parent text (PII-free).
+    const violationsAndWarnings = JSON.stringify({
+      violations: editedJson.data.writingRules.violations,
+      warnings: editedJson.data.warnings,
+    });
+    expect(violationsAndWarnings).not.toContain('교사 확인');
+    expect(violationsAndWarnings).not.toContain('미완료');
+    expect(violationsAndWarnings).not.toContain('Daily Test');
+    expect(violationsAndWarnings).not.toContain('Student Alpha');
+
+    // 3. --report-input override text is also validated.
+    const overridePath = writeReportInput(
+      dir,
+      { clg_name_out: 'Synthetic Academy Branch', word_delivere: '- 학원서버 프린트 확인했습니다.' },
+      'override-t4.json',
+    );
+    const overrideRes = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--report-input', overridePath],
+      makeOverrides(wClean, dir),
+    );
+    expect(overrideRes.exitCode).toBe(EXIT_OK);
+    const overrideJson = JSON.parse(overrideRes.stdout);
+    expect(overrideJson.data.writingRules.ok).toBe(false);
+    expect(
+      overrideJson.data.writingRules.violations.some(
+        (v: { field: string; rule: string }) => v.field === 'word_delivere' && v.rule === 'banned_word',
+      ),
+    ).toBe(true);
   });
 });
 
@@ -1114,11 +1558,19 @@ describe('studyreport CLI help and uid 10000 worker delegation', () => {
     expect(saveHelp.exitCode).toBe(EXIT_OK);
     expect(saveHelp.stdout).toContain('--plan');
     expect(saveHelp.stdout).toContain('--approve');
+
+    const branchHelp = await runCli(['studyreport', 'branch', '--help']);
+    expect(branchHelp.exitCode).toBe(EXIT_OK);
+    expect(branchHelp.stdout).toContain('--clg-from-html');
+    expect(branchHelp.stdout).toContain('--clg-from-date');
+    expect(branchHelp.stdout).toContain('--student');
   });
 
-  test('root delegates studyreport plan/save to uid 10000 worker and resolves path flags including --clg-from-html', () => {
+  test('root delegates studyreport plan/save/branch to uid 10000 worker and resolves path flags including --clg-from-html', () => {
     expect(shouldDelegateToWorker(['studyreport', 'plan', '--date', DATE, '--student', '77001'], 0)).toBe(true);
     expect(shouldDelegateToWorker(['studyreport', 'save', '--plan', '/var/lib/academy-read/edu-ops/files/p.json'], 0)).toBe(true);
+    expect(shouldDelegateToWorker(['studyreport', 'branch'], 0)).toBe(true);
+    expect(shouldDelegateToWorker(['studyreport', 'branch', '--clg-from-html', '/var/lib/academy-read/edu-ops/files/e.html'], 0)).toBe(true);
     expect(shouldDelegateToWorker(['studyreport', '--help'], 0)).toBe(false);
 
     expect(

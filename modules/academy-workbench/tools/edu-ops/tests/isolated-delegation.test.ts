@@ -115,6 +115,14 @@ describe('edu_ops_r2_root_delegates_lms_reads_to_uid_10000_worker', () => {
     expect(delegateToIsolatedWorker(['dailyrecord', 'reconcile', '--plan', '/var/tmp/synthetic-draft.json', '--resolve', 'progress', '--teacher-confirmed', 'persisted', '--approve', 'a'.repeat(64)], {}, base).exitCode).toBe(0);
     expect(env!.DC_ACADEMY_HTTP_PASSWORD).toBeUndefined();
     expect(() => delegateToIsolatedWorker(['dailyrecord', 'reconcile', '--plan', '/var/tmp/synthetic-draft.json'], {}, base)).toThrow('lms_credentials_unavailable');
+    // Inspecting or HTML-seeding the studyreport branch cache sends no LMS request: no credential pair; --clg-from-date needs one.
+    env = null;
+    expect(delegateToIsolatedWorker(['studyreport', 'branch'], {}, base).exitCode).toBe(0);
+    expect(env!.DC_ACADEMY_HTTP_PASSWORD).toBeUndefined();
+    env = null;
+    expect(delegateToIsolatedWorker(['studyreport', 'branch', '--clg-from-html', '/var/tmp/synthetic-sr.html'], {}, base).exitCode).toBe(0);
+    expect(env!.DC_ACADEMY_HTTP_PASSWORD).toBeUndefined();
+    expect(() => delegateToIsolatedWorker(['studyreport', 'branch', '--clg-from-date', '2031-03-01', '--student', '77001'], {}, base)).toThrow('lms_credentials_unavailable');
   });
 
   test('root never logs in to the LMS in-process (fail closed)', async () => {

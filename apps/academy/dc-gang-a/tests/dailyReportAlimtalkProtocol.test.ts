@@ -504,6 +504,14 @@ describe('dailyReportAlimtalkProtocol — Target Discovery, Dedup, Send/Schedule
       now: BASE_TIME,
     });
 
+    const planLater = await planAlimtalkDispatch(planTransport, {
+      allReportSeqList: ['551001'],
+      targetReportSeqList: ['551001'],
+      reportDate: '2031-03-03',
+      now: BASE_TIME + 60_000,
+    });
+    expect(planLater.planSha256).not.toBe(plan.planSha256);
+
     const {transport: execTransport, calls} = createMockTransport({});
     await expect(executeAlimtalkDispatch(execTransport, {plan, now: BASE_TIME})).rejects.toThrow('user_approval_required');
     await expect(
@@ -512,6 +520,15 @@ describe('dailyReportAlimtalkProtocol — Target Discovery, Dedup, Send/Schedule
     await expect(
       executeAlimtalkDispatch(execTransport, {plan, approvedPlanSha256: plan.planSha256, now: BASE_TIME + 20 * 60 * 1000}),
     ).rejects.toThrow('approval_expired');
+    // Editing expiresAt forward in an expired plan invalidates planSha256 (0 HTTP calls).
+    const extendedPlan = {...plan, expiresAt: new Date(BASE_TIME + 2 * 60 * 60 * 1000).toISOString()};
+    await expect(
+      executeAlimtalkDispatch(execTransport, {
+        plan: extendedPlan,
+        approvedPlanSha256: plan.planSha256,
+        now: BASE_TIME + 20 * 60 * 1000,
+      }),
+    ).rejects.toThrow('approval_plan_mismatch');
     expect(calls.length).toBe(0);
   });
 
