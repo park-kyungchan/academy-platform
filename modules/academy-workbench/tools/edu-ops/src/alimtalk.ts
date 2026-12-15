@@ -23,6 +23,7 @@ import {
   planAlimtalkDispatch,
   planCancelAlimtalk,
   saveDailyReport,
+  verifyAlimtalkPlanApproval,
   type AlimtalkDispatchPlan,
   type AlimtalkLedgerFence,
   type CancelAlimtalkPlan,
@@ -492,54 +493,33 @@ export async function runAlimtalkSend(
       throw new DailyReportAlimtalkRefusal('user_approval_required');
     }
 
-    let plan: AlimtalkDispatchPlan;
-    if (input.planPath) {
-      const loaded = readJsonObjectFile(input.planPath, checked);
-      if (loaded.protocol !== 'studyreport_alimtalk_v4' || typeof loaded.planSha256 !== 'string') {
-        throw new DailyReportAlimtalkRefusal('alimtalk_plan_invalid');
-      }
-      plan = loaded as unknown as AlimtalkDispatchPlan;
-    } else {
-      const targets = parseCsvList(input.targetReportSeqs ?? []);
-      const allSeqs =
-        input.allReportSeqs && input.allReportSeqs.length > 0
-          ? parseCsvList(input.allReportSeqs)
-          : targets;
-      if (!input.reportDate || targets.length === 0) {
-        refuse(
-          'invalid_input',
-          'alimtalk_plan_invalid',
-          checked,
-          'Pass --plan <plan.json> OR (--date YYYY-MM-DD and --target <report_seq>).',
-        );
-      }
-      plan = await withAlimtalkTransport(rt, 'read', (transport) =>
-        planAlimtalkDispatch(transport, {
-          allReportSeqList: allSeqs,
-          targetReportSeqList: targets,
-          reportDate: input.reportDate!,
-          reserveDateTime: input.reserveDateTime ?? '',
-          allowResend: input.allowResend === true,
-          now: rt.now?.(),
-        }),
+    // Live send requires a saved --plan file so the approved expiresAt and targetData are verified offline
+    // with 0 HTTP calls (matching dailyrecord apply and studyreport save). Use --dry-run without --plan.
+    if (!input.planPath) {
+      refuse(
+        'invalid_input',
+        'alimtalk_plan_invalid',
+        checked,
+        'Live alimtalk send requires --plan <file> from "edu-ops alimtalk plan --out <file>" so the approved expiresAt is verified with 0 HTTP calls; use --dry-run to preview without --plan.',
       );
     }
+
+    const loaded = readJsonObjectFile(input.planPath, checked);
+    if (loaded.protocol !== 'studyreport_alimtalk_v4' || typeof loaded.planSha256 !== 'string') {
+      throw new DailyReportAlimtalkRefusal('alimtalk_plan_invalid');
+    }
+    const plan = loaded as unknown as AlimtalkDispatchPlan;
+
+    // Validate full approval digest (recomputed, including bound expiresAt and sendPayload consistency)
+    // and TTL strictly offline BEFORE opening a fresh write session or saving any StudyReport.
+    const nowMs = rt.now?.() ?? Date.now();
+    verifyAlimtalkPlanApproval(plan, input.approve, nowMs);
 
     let reportForm: DailyReportFormInput | undefined;
     if (input.reportInputPath) {
       reportForm = readJsonObjectFile(input.reportInputPath, checked) as unknown as DailyReportFormInput;
       // Validate form strictly before opening write session
       buildDailyReportForm(reportForm);
-    }
-
-    // Validate approval digest + expiry before opening fresh write session when plan is already loaded
-    const nowMs = rt.now?.() ?? Date.now();
-    const expiresMs = Date.parse(plan.expiresAt);
-    if (input.approve !== plan.planSha256) {
-      throw new DailyReportAlimtalkRefusal('approval_plan_mismatch');
-    }
-    if (!Number.isFinite(expiresMs) || nowMs > expiresMs) {
-      throw new DailyReportAlimtalkRefusal('approval_expired');
     }
 
     return await withAlimtalkTransport(rt, 'write', async (transport) => {

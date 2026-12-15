@@ -835,7 +835,7 @@ export interface AlimtalkDispatchPlan {
   automaticRetryAllowed: false;
 }
 
-/** Deterministic plan digest bound to the single teacher approval gate. */
+/** Deterministic plan digest bound to the single teacher approval gate (includes 15-minute `expiresAt`). */
 export function computeAlimtalkPlanSha256(plan: {
   schoolKey: string;
   sendUserKey: string;
@@ -844,6 +844,7 @@ export function computeAlimtalkPlanSha256(plan: {
   allowResend: boolean;
   targetReportSeqList: readonly string[];
   targetData: readonly Readonly<Record<string, unknown>>[];
+  expiresAt: string;
 }): string {
   return sha256Hex(canonicalJson({
     protocol: 'studyreport_alimtalk_v4',
@@ -854,7 +855,67 @@ export function computeAlimtalkPlanSha256(plan: {
     allowResend: plan.allowResend,
     targetReportSeqList: [...plan.targetReportSeqList],
     targetDataSha256: sha256Hex(canonicalJson(plan.targetData)),
+    expiresAt: plan.expiresAt,
   }));
+}
+
+/**
+ * Verifies an Alimtalk dispatch plan's approval digest (including bound `expiresAt`) and TTL
+ * strictly offline (0 HTTP calls). Shared by `edu-ops alimtalk send` (before opening any write
+ * session or saving StudyReport) and `executeAlimtalkDispatch`.
+ */
+export function verifyAlimtalkPlanApproval(
+  plan: AlimtalkDispatchPlan,
+  approvedPlanSha256: string | undefined,
+  nowMs: number = Date.now(),
+): void {
+  if (!approvedPlanSha256 || typeof approvedPlanSha256 !== 'string' || !SHA256_HEX.test(approvedPlanSha256)) {
+    throw new DailyReportAlimtalkRefusal('user_approval_required');
+  }
+  if (
+    !isRecord(plan) ||
+    plan.protocol !== 'studyreport_alimtalk_v4' ||
+    typeof plan.planSha256 !== 'string' ||
+    !SHA256_HEX.test(plan.planSha256) ||
+    typeof plan.expiresAt !== 'string' ||
+    typeof plan.schoolKey !== 'string' ||
+    typeof plan.sendUserKey !== 'string' ||
+    typeof plan.reportDate !== 'string' ||
+    typeof plan.reserveDateTime !== 'string' ||
+    typeof plan.allowResend !== 'boolean' ||
+    !Array.isArray(plan.targetReportSeqList) ||
+    !isRecord(plan.sendPayload) ||
+    !Array.isArray(plan.sendPayload.targetData)
+  ) {
+    throw new DailyReportAlimtalkRefusal('alimtalk_plan_invalid');
+  }
+  validateReserveDateTime(plan.reserveDateTime);
+  if (plan.sendPayload.reserveDateTime !== plan.reserveDateTime ||
+      plan.sendPayload.schoolKey !== plan.schoolKey ||
+      plan.sendPayload.sendUserKey !== plan.sendUserKey ||
+      plan.sendPayload.reportDate !== plan.reportDate) {
+    throw new DailyReportAlimtalkRefusal('approval_plan_mismatch');
+  }
+  const expiresMs = Date.parse(plan.expiresAt);
+  if (!Number.isFinite(expiresMs)) {
+    throw new DailyReportAlimtalkRefusal('alimtalk_plan_invalid');
+  }
+  const recomputed = computeAlimtalkPlanSha256({
+    schoolKey: plan.schoolKey,
+    sendUserKey: plan.sendUserKey,
+    reportDate: plan.reportDate,
+    reserveDateTime: plan.reserveDateTime,
+    allowResend: plan.allowResend,
+    targetReportSeqList: plan.targetReportSeqList,
+    targetData: plan.sendPayload.targetData,
+    expiresAt: plan.expiresAt,
+  });
+  if (plan.planSha256 !== recomputed || approvedPlanSha256 !== recomputed) {
+    throw new DailyReportAlimtalkRefusal('approval_plan_mismatch');
+  }
+  if (nowMs > expiresMs) {
+    throw new DailyReportAlimtalkRefusal('approval_expired');
+  }
 }
 
 /**
@@ -921,6 +982,9 @@ export async function planAlimtalkDispatch(
     reserveDateTime,
     reportDate: page.reportDate,
   };
+  const nowMs = request.now ?? Date.now();
+  const createdAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + ALIMTALK_PLAN_TTL_MS).toISOString();
   const planSha256 = computeAlimtalkPlanSha256({
     schoolKey: page.schoolKey,
     sendUserKey: page.sendUserKey,
@@ -929,8 +993,8 @@ export async function planAlimtalkDispatch(
     allowResend,
     targetReportSeqList: normalizedTargets,
     targetData,
+    expiresAt,
   });
-  const nowMs = request.now ?? Date.now();
   const targetSummary: AlimtalkTargetSummary[] = selectedTargets.map(t => ({
     reportSeq: t.report_seq,
     studentKey: t.stu_pri_no,
@@ -952,8 +1016,8 @@ export async function planAlimtalkDispatch(
     targetReportSeqList: normalizedTargets,
     targetSummary,
     sendPayload,
-    createdAt: new Date(nowMs).toISOString(),
-    expiresAt: new Date(nowMs + ALIMTALK_PLAN_TTL_MS).toISOString(),
+    createdAt,
+    expiresAt,
     writesAttempted: 0,
     automaticRetryAllowed: false,
   };
@@ -1003,33 +1067,8 @@ export async function executeAlimtalkDispatch(
   params: ExecuteAlimtalkDispatchParams,
 ): Promise<ExecuteAlimtalkDispatchResult> {
   const {plan, approvedPlanSha256, ledgerFence} = params;
-  if (!approvedPlanSha256 || typeof approvedPlanSha256 !== 'string' || !SHA256_HEX.test(approvedPlanSha256)) {
-    throw new DailyReportAlimtalkRefusal('user_approval_required');
-  }
-  validateReserveDateTime(plan.reserveDateTime);
-  if (plan.sendPayload.reserveDateTime !== plan.reserveDateTime ||
-      plan.sendPayload.schoolKey !== plan.schoolKey ||
-      plan.sendPayload.sendUserKey !== plan.sendUserKey ||
-      plan.sendPayload.reportDate !== plan.reportDate) {
-    throw new DailyReportAlimtalkRefusal('approval_plan_mismatch');
-  }
-  const recomputed = computeAlimtalkPlanSha256({
-    schoolKey: plan.schoolKey,
-    sendUserKey: plan.sendUserKey,
-    reportDate: plan.reportDate,
-    reserveDateTime: plan.reserveDateTime,
-    allowResend: plan.allowResend,
-    targetReportSeqList: plan.targetReportSeqList,
-    targetData: plan.sendPayload.targetData,
-  });
-  if (plan.planSha256 !== recomputed || approvedPlanSha256 !== recomputed) {
-    throw new DailyReportAlimtalkRefusal('approval_plan_mismatch');
-  }
   const nowMs = params.now ?? Date.now();
-  const expiresMs = Date.parse(plan.expiresAt);
-  if (!Number.isFinite(expiresMs) || nowMs > expiresMs) {
-    throw new DailyReportAlimtalkRefusal('approval_expired');
-  }
+  verifyAlimtalkPlanApproval(plan, approvedPlanSha256, nowMs);
 
   try {
     await transport.requireFreshAuth();

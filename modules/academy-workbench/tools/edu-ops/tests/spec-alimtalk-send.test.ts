@@ -21,13 +21,15 @@ interface World {
   rows: Array<{ alimKey: number; status: string; sender?: string }>;
   cancelReadbackStatus: string;
   posts: Array<{ path: string; body: string; headers: Record<string, string> }>;
+  postForms: Array<{ path: string; body: string }>;
+  gets: string[];
   sendReply: () => string;
   cancelReply: string;
   sendThrows: boolean;
   authChecks: number;
 }
 function world(): World {
-  return { sentKey: 0, reserve: 'N', rows: [], posts: [], sendReply: () => JSON.stringify({ result: 'OK' }), cancelReply: JSON.stringify({ result: 'OK' }), cancelReadbackStatus: '취소', sendThrows: false, authChecks: 0 };
+  return { sentKey: 0, reserve: 'N', rows: [], posts: [], postForms: [], gets: [], sendReply: () => JSON.stringify({ result: 'OK' }), cancelReply: JSON.stringify({ result: 'OK' }), cancelReadbackStatus: '취소', sendThrows: false, authChecks: 0 };
 }
 function pageHtml(w: World): string {
   const entries = [{
@@ -46,11 +48,15 @@ function transport(w: World): DailyReportAlimtalkTransport {
   return {
     async requireFreshAuth() { w.authChecks++; },
     async get(path: string): Promise<HttpResponseLike> {
+      w.gets.push(path);
       if (path.startsWith('/alimtalk/send_studyreport_alimtalk.jsp')) return { status: 200, body: pageHtml(w) };
       if (path.includes('p_process=AlimtalkList')) return { status: 200, body: listHtml(w.rows) };
       return { status: 404, body: '' };
     },
-    async postForm() { return { status: 400, body: '' }; },
+    async postForm(path: string, body: string) {
+      w.postForms.push({ path, body });
+      return { status: 400, body: '' };
+    },
     async postJson(path, body, headers): Promise<HttpResponseLike> {
       w.posts.push({ path, body, headers: { ...headers } });
       if (path.includes(SEND)) {
@@ -143,6 +149,68 @@ describe('dailyrecord_alimtalk_r7_send_multi_study_report_immediate_and_schedule
       expect(await code(runAlimtalkSend(runtime, { planPath: path, approve: p.planSha256 }))).toContain('approval_plan_mismatch');
       expect(w.posts.length).toBe(0);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('editing expiresAt forward in an alimtalk plan refuses approval_plan_mismatch with 0 HTTP calls and 0 StudyReport POSTs', async () => {
+    const w = world();
+    const runtimeAtPlan = rt(w, []);
+    const p = await runAlimtalkSend(runtimeAtPlan, { dryRun: true, reportDate: DATE, targetReportSeqs: ['551001'] });
+    const runtimeLater = { ...rt(w, []), now: () => NOW + 20 * 60 * 1000 };
+    const pLater = await runAlimtalkSend(runtimeLater, { dryRun: true, reportDate: DATE, targetReportSeqs: ['551001'] });
+    expect(pLater.planSha256).not.toBe(p.planSha256);
+
+    const getsAfterPlan = w.gets.length;
+    const dir = mkdtempSync(join(tmpdir(), 'send-exp-'));
+    try {
+      const planPath = join(dir, 'extended.json');
+      writeFileSync(
+        planPath,
+        JSON.stringify({ ...p.plan, expiresAt: new Date(NOW + 2 * 60 * 60 * 1000).toISOString() }),
+      );
+      const formPath = join(dir, 'form.json');
+      writeFileSync(
+        formPath,
+        JSON.stringify({
+          tutor_pri_no: '99001',
+          the_date: DATE,
+          report_seq: '0',
+          stu_pri_no: '9000001',
+          record_seq: '5501',
+          cm_seq: '3101',
+          clg_name_out: 'Synthetic Academy Branch',
+          progress_class: '- Synthetic progress',
+          homework_rate: 'A',
+          daily_test: '미실시',
+          today_homework: '',
+          word_delivere: '',
+          total_eval: '2',
+        }),
+      );
+      expect(
+        await code(runAlimtalkSend(runtimeLater, { planPath, reportInputPath: formPath, approve: p.planSha256 })),
+      ).toContain('approval_plan_mismatch');
+      expect(w.gets.length).toBe(getsAfterPlan);
+      expect(w.postForms.length).toBe(0);
+      expect(w.posts.length).toBe(0);
+      expect(w.authChecks).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('live alimtalk send without --plan refuses alimtalk_plan_invalid with 0 HTTP calls', async () => {
+    const w = world();
+    const runtime = rt(w, []);
+    const p = await runAlimtalkSend(runtime, { dryRun: true, reportDate: DATE, targetReportSeqs: ['551001'] });
+    const getsAfterDryRun = w.gets.length;
+    expect(
+      await code(
+        runAlimtalkSend(runtime, { reportDate: DATE, targetReportSeqs: ['551001'], approve: p.planSha256 }),
+      ),
+    ).toContain('alimtalk_plan_invalid');
+    expect(w.gets.length).toBe(getsAfterDryRun);
+    expect(w.posts.length).toBe(0);
+    expect(w.authChecks).toBe(0);
   });
 
   test('a malformed reserve time refuses with 0 POSTs', async () => {

@@ -1,8 +1,13 @@
 import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -42,6 +47,12 @@ import {
   withAlimtalkTransport,
   type AlimtalkCommandRuntime,
 } from './alimtalk.ts';
+import {
+  DAILYRECORD_RULES,
+  validateTextField,
+  type RuleSeverity,
+  type TextField,
+} from './dailyrecord-rules.ts';
 import {
   createGuardedReadTransport,
   parseStudentSelectorArg,
@@ -159,8 +170,43 @@ export interface StudyReportCreatedRowTarget {
 
 export interface StudyReportFieldSources {
   byField: Record<DailyReportFormField, StudyReportFieldSourceKind>;
-  proven: DailyReportFormField[];
+  /** Fields filled from protocol/row/observed/cached sources (everything not supplied manually by the teacher). */
+  grounded: DailyReportFormField[];
+  /** Fields supplied explicitly by the teacher (`--total-eval` or `--report-input`). */
   teacherSupplied: DailyReportFormField[];
+}
+
+export interface StudyReportBranchProvenance {
+  value: string;
+  sourceKind: 'daily_report_html' | 'daily_report_window_live' | 'cached_daily_report_window' | 'teacher_input';
+  collegeKey: string;
+  /** Positive `report_seq` of the existing StudyReport window `clg_name_out` came from (html/live/cached). */
+  sourceReportSeq?: string;
+  /** ISO timestamp when `clg_name_out` was observed from that existing StudyReport window (html/live/cached). */
+  observedAt?: string;
+  /** Original extraction kind when served from the per-college cache (`daily_report_html` | `daily_report_window_live`). */
+  cachedFrom?: 'daily_report_html' | 'daily_report_window_live';
+}
+
+export interface StudyReportWritingRuleViolation {
+  rule: string;
+  ruleId: string;
+  severity: RuleSeverity;
+  field: (typeof ROW_VERBATIM_DAILY_REPORT_FIELDS)[number];
+  dailyRecordField: TextField;
+  line?: number;
+  start?: number;
+  end?: number;
+  units?: number;
+}
+
+export interface StudyReportWritingRulesReport {
+  ok: boolean;
+  errors: number;
+  warnings: number;
+  rulesChecked: number;
+  checkedFields: readonly (typeof ROW_VERBATIM_DAILY_REPORT_FIELDS)[number][];
+  violations: StudyReportWritingRuleViolation[];
 }
 
 export interface StudyReportSavePlan {
@@ -177,6 +223,9 @@ export interface StudyReportSavePlan {
   form: DailyReportFormPayload;
   totalEval: StudyReportTotalEvalSelection;
   fieldSources: StudyReportFieldSources;
+  branchSource: StudyReportBranchProvenance;
+  writingRules: StudyReportWritingRulesReport;
+  warnings: string[];
   rowSnapshotSha256: string;
   createdAt: string;
   expiresAt: string;
@@ -201,11 +250,28 @@ export interface StudyReportPlanCommandOutput {
   form: DailyReportFormPayload;
   totalEval: StudyReportTotalEvalSelection;
   fieldSources: StudyReportFieldSources;
+  branchSource: StudyReportBranchProvenance;
+  writingRules: StudyReportWritingRulesReport;
+  warnings: string[];
   expiresAt: string;
   writesAttempted: 0;
   automaticRetryAllowed: false;
   savedToPath?: string;
   nextCommand: string;
+}
+
+export interface StudyReportBranchCommandInput {
+  clgFromHtmlPath?: string;
+  clgFromDate?: string;
+  student?: string;
+}
+
+export interface StudyReportBranchCommandOutput {
+  action: 'inspect' | 'seeded';
+  collegeKey: string;
+  cached: boolean;
+  branchSource: StudyReportBranchProvenance | null;
+  writesAttempted: 0;
 }
 
 export interface StudyReportSaveCommandInput {
@@ -504,6 +570,40 @@ export function studyReportBranchCachePath(storeDir: string): string {
   return join(storeDir, STUDYREPORT_BRANCH_CACHE_FILENAME);
 }
 
+const MAX_BRANCH_CACHE_BYTES = 1024 * 1024;
+
+function isBranchCachePathUnsafe(storeDir: string | undefined): boolean {
+  if (!storeDir) return false;
+  const path = studyReportBranchCachePath(storeDir);
+  try {
+    const st = lstatSync(path);
+    return !st.isFile() || st.isSymbolicLink();
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+function parseBranchCacheEntry(entry: unknown): BranchCacheEntry | null {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  const rec = entry as Record<string, unknown>;
+  const validName = validateClgNameOutText(rec.clgNameOut);
+  if (!validName || typeof rec.sourceReportSeq !== 'string' || !KEY_DIGITS.test(rec.sourceReportSeq)) {
+    return null;
+  }
+  if (rec.sourceKind !== 'daily_report_html' && rec.sourceKind !== 'daily_report_window_live') {
+    return null;
+  }
+  if (typeof rec.observedAt !== 'string' || !Number.isFinite(Date.parse(rec.observedAt))) {
+    return null;
+  }
+  return {
+    clgNameOut: validName,
+    sourceReportSeq: rec.sourceReportSeq,
+    observedAt: rec.observedAt,
+    sourceKind: rec.sourceKind,
+  };
+}
+
 function readBranchCacheFile(storeDir: string): BranchCacheFile | null {
   const path = studyReportBranchCachePath(storeDir);
   try {
@@ -512,10 +612,20 @@ function readBranchCacheFile(storeDir: string): BranchCacheFile | null {
   } catch {
     return null;
   }
+  let fd: number;
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<BranchCacheFile>;
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch {
+    return null;
+  }
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.size > MAX_BRANCH_CACHE_BYTES) return null;
+    const parsed = JSON.parse(readFileSync(fd, 'utf8')) as Partial<BranchCacheFile>;
     if (
       !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
       parsed.protocol !== STUDYREPORT_BRANCH_CACHE_PROTOCOL ||
       !parsed.branches ||
       typeof parsed.branches !== 'object' ||
@@ -526,6 +636,12 @@ function readBranchCacheFile(storeDir: string): BranchCacheFile | null {
     return parsed as BranchCacheFile;
   } catch {
     return null;
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore close error
+    }
   }
 }
 
@@ -536,19 +652,7 @@ export function readCachedBranchClgNameOut(
   if (!storeDir || !KEY_DIGITS.test(collegeKey)) return null;
   const cache = readBranchCacheFile(storeDir);
   if (!cache || !Object.hasOwn(cache.branches, collegeKey)) return null;
-  const entry = cache.branches[collegeKey];
-  if (!entry || typeof entry !== 'object') return null;
-  const validName = validateClgNameOutText(entry.clgNameOut);
-  if (!validName || typeof entry.sourceReportSeq !== 'string' || !KEY_DIGITS.test(entry.sourceReportSeq)) {
-    return null;
-  }
-  return {
-    clgNameOut: validName,
-    sourceReportSeq: entry.sourceReportSeq,
-    observedAt: typeof entry.observedAt === 'string' ? entry.observedAt : '',
-    sourceKind:
-      entry.sourceKind === 'daily_report_window_live' ? 'daily_report_window_live' : 'daily_report_html',
-  };
+  return parseBranchCacheEntry(cache.branches[collegeKey]);
 }
 
 export function writeCachedBranchClgNameOut(
@@ -560,35 +664,111 @@ export function writeCachedBranchClgNameOut(
     observedAt: string;
     sourceKind: 'daily_report_html' | 'daily_report_window_live';
   },
-): void {
-  if (!storeDir || !KEY_DIGITS.test(input.collegeKey)) return;
-  const validName = validateClgNameOutText(input.clgNameOut);
-  if (!validName || !KEY_DIGITS.test(input.sourceReportSeq)) return;
+): boolean {
+  if (!storeDir || !KEY_DIGITS.test(input.collegeKey)) return false;
+  const validated = parseBranchCacheEntry({
+    clgNameOut: input.clgNameOut,
+    sourceReportSeq: input.sourceReportSeq,
+    observedAt: input.observedAt,
+    sourceKind: input.sourceKind,
+  });
+  if (!validated) return false;
 
   mkdirSync(storeDir, { recursive: true, mode: 0o700 });
   const targetPath = studyReportBranchCachePath(storeDir);
   try {
     const st = lstatSync(targetPath);
-    if (!st.isFile() || st.isSymbolicLink()) return;
+    if (!st.isFile() || st.isSymbolicLink()) return false;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
   }
   const existing = readBranchCacheFile(storeDir);
+  const branches: Record<string, BranchCacheEntry> = {};
+  if (existing) {
+    for (const [k, rawEntry] of Object.entries(existing.branches)) {
+      if (!KEY_DIGITS.test(k)) continue;
+      const parsedEntry = parseBranchCacheEntry(rawEntry);
+      if (parsedEntry) branches[k] = parsedEntry;
+    }
+  }
+  branches[input.collegeKey] = validated;
   const next: BranchCacheFile = {
     protocol: STUDYREPORT_BRANCH_CACHE_PROTOCOL,
-    branches: {
-      ...(existing?.branches ?? {}),
-      [input.collegeKey]: {
-        clgNameOut: validName,
-        sourceReportSeq: input.sourceReportSeq,
-        observedAt: input.observedAt,
-        sourceKind: input.sourceKind,
-      },
-    },
+    branches,
   };
   const tmpPath = `${targetPath}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
-  writeFileSync(tmpPath, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
-  renameSync(tmpPath, targetPath);
+  try {
+    writeFileSync(tmpPath, JSON.stringify(next, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    renameSync(tmpPath, targetPath);
+    return true;
+  } catch {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    return false;
+  }
+}
+
+const STUDYREPORT_TEXT_FIELD_MAP: readonly {
+  field: (typeof ROW_VERBATIM_DAILY_REPORT_FIELDS)[number];
+  dailyRecordField: TextField;
+}[] = [
+  { field: 'progress_class', dailyRecordField: 'progress' },
+  { field: 'today_homework', dailyRecordField: 'homework' },
+  { field: 'word_delivere', dailyRecordField: 'lessonMemo' },
+];
+
+/**
+ * Runs the DailyRecord writing-rules validators (`dailyrecord-rules.ts`: T4 banned words, M6 vocabulary,
+ * F1 formatting / literal `\n`, F9 length, etc.) over the three parent-facing StudyReport text fields.
+ * Strictly PII-free: reports only rule codes, ruleIds, field names, severities, and line/offset numbers,
+ * never copying student or parent text. Non-blocking so legitimate hand edits in the LMS never lock out
+ * the teacher, while surfacing every violation prominently before teacher approval.
+ */
+export function validateStudyReportTextFields(
+  form: Pick<DailyReportFormPayload, 'progress_class' | 'today_homework' | 'word_delivere'>,
+): { writingRules: StudyReportWritingRulesReport; warnings: string[] } {
+  const violations: StudyReportWritingRuleViolation[] = [];
+  for (const mapping of STUDYREPORT_TEXT_FIELD_MAP) {
+    const raw = validateTextField(mapping.dailyRecordField, form[mapping.field]);
+    for (const item of raw) {
+      violations.push({
+        rule: item.rule,
+        ruleId: item.ruleId,
+        severity: item.severity,
+        field: mapping.field,
+        dailyRecordField: mapping.dailyRecordField,
+        ...(item.line !== undefined ? { line: item.line } : {}),
+        ...(item.start !== undefined ? { start: item.start } : {}),
+        ...(item.end !== undefined ? { end: item.end } : {}),
+        ...(item.units !== undefined ? { units: item.units } : {}),
+      });
+    }
+  }
+  const errors = violations.filter((v) => v.severity === 'error').length;
+  const warningCount = violations.length - errors;
+  const warnings = violations.map((v) => {
+    const loc =
+      v.line !== undefined
+        ? `, line ${v.line}`
+        : v.units !== undefined
+          ? `, ${v.units} units`
+          : '';
+    return `${v.field}: ${v.rule} (${v.ruleId}, ${v.severity}${loc})`;
+  });
+  return {
+    writingRules: {
+      ok: errors === 0,
+      errors,
+      warnings: warningCount,
+      rulesChecked: DAILYRECORD_RULES.length,
+      checkedFields: [...ROW_VERBATIM_DAILY_REPORT_FIELDS],
+      violations,
+    },
+    warnings,
+  };
 }
 
 function extractRowFields(row: Record<string, unknown>): Record<DayRecordHistoryField, string> {
@@ -1167,14 +1347,14 @@ function buildPrefilledForm(params: {
   };
 
   const form = buildDailyReportForm(merged);
-  const provenList: DailyReportFormField[] = [];
+  const groundedList: DailyReportFormField[] = [];
   const teacherList: DailyReportFormField[] = [];
   for (const field of DAILY_REPORT_FORM_FIELDS) {
     const src = byField[field];
     if (src === 'teacher_flag' || src === 'teacher_input') {
       teacherList.push(field);
     } else {
-      provenList.push(field);
+      groundedList.push(field);
     }
   }
 
@@ -1183,7 +1363,7 @@ function buildPrefilledForm(params: {
     totalEval: totalEval!,
     fieldSources: {
       byField,
-      proven: provenList,
+      grounded: groundedList,
       teacherSupplied: teacherList,
     },
   };
@@ -1194,8 +1374,9 @@ function buildPrefilledForm(params: {
  * Forced live read of the student's DailyRecord row (0 writes), prefills every grounded `#dailyForm`
  * field from the row (verbatim text + observed code mappings + cached/extracted `clg_name_out`),
  * requires the teacher's explicit `total_eval` choice (`1`=A+, `2`=A, `3`=B, `4`=C), refuses any
- * ungrounded field (`report_field_needs_teacher`), and emits a `planSha256` bound to the form,
- * row snapshot, and 15-minute `expiresAt`.
+ * ungrounded field (`report_field_needs_teacher`), runs a non-blocking writing-rules check over the
+ * three text fields, persists any newly extracted branch cache entry ONLY after all checks and `--out`
+ * succeed, and emits `planSha256` bound to the form, row snapshot, and 15-minute `expiresAt`.
  */
 export async function runStudyReportPlan(
   rt: StudyReportCommandRuntime,
@@ -1235,6 +1416,7 @@ export async function runStudyReportPlan(
     }
 
     const nowMs = rt.alimtalk.now?.() ?? Date.now();
+    const observedAtNow = new Date(nowMs).toISOString();
     const clgFromDate = clgFromDateRaw ? resolveDateInput(clgFromDateRaw, nowMs, 'today') : undefined;
 
     // Validate --total-eval BEFORE any LMS HTTP call so bad choices fail closed with 0 requests.
@@ -1269,11 +1451,24 @@ export async function runStudyReportPlan(
       }
     }
 
-    // If --clg-from-html is supplied, validate and extract clg_name_out BEFORE any LMS HTTP call.
+    // If --clg-from-html is supplied, validate and extract clg_name_out BEFORE any LMS HTTP call,
+    // but defer writing the branch cache until ALL plan checks and --out succeed.
     let resolvedBranch:
       | {
           clgNameOut: string;
           sourceKind: 'daily_report_html' | 'daily_report_window_live' | 'cached_daily_report_window';
+          sourceReportSeq: string;
+          observedAt: string;
+          cachedFrom?: 'daily_report_html' | 'daily_report_window_live';
+        }
+      | undefined;
+    let pendingBranchCacheWrite:
+      | {
+          collegeKey: string;
+          clgNameOut: string;
+          sourceReportSeq: string;
+          observedAt: string;
+          sourceKind: 'daily_report_html' | 'daily_report_window_live';
         }
       | undefined;
     let explicitBranchSource = false;
@@ -1308,16 +1503,18 @@ export async function runStudyReportPlan(
           'clg_name_out in --report-input disagrees with the value extracted from --clg-from-html.',
         );
       }
-      writeCachedBranchClgNameOut(rt.storeDir, {
+      pendingBranchCacheWrite = {
         collegeKey: rt.alimtalk.principal.collegeKey,
         clgNameOut: extracted.clgNameOut,
         sourceReportSeq: extracted.reportSeq,
-        observedAt: new Date(nowMs).toISOString(),
+        observedAt: observedAtNow,
         sourceKind: 'daily_report_html',
-      });
+      };
       resolvedBranch = {
         clgNameOut: extracted.clgNameOut,
         sourceKind: 'daily_report_html',
+        sourceReportSeq: extracted.reportSeq,
+        observedAt: observedAtNow,
       };
     }
 
@@ -1353,16 +1550,18 @@ export async function runStudyReportPlan(
           'clg_name_out in --report-input disagrees with the value extracted from --clg-from-date.',
         );
       }
-      writeCachedBranchClgNameOut(rt.storeDir, {
+      pendingBranchCacheWrite = {
         collegeKey: rt.alimtalk.principal.collegeKey,
         clgNameOut: fetched.clgNameOut,
         sourceReportSeq: fetched.reportSeq,
-        observedAt: new Date(nowMs).toISOString(),
+        observedAt: observedAtNow,
         sourceKind: 'daily_report_window_live',
-      });
+      };
       resolvedBranch = {
         clgNameOut: fetched.clgNameOut,
         sourceKind: 'daily_report_window_live',
+        sourceReportSeq: fetched.reportSeq,
+        observedAt: observedAtNow,
       };
     } else if (!resolvedBranch) {
       const cached = readCachedBranchClgNameOut(rt.storeDir, rt.alimtalk.principal.collegeKey);
@@ -1370,6 +1569,9 @@ export async function runStudyReportPlan(
         resolvedBranch = {
           clgNameOut: cached.clgNameOut,
           sourceKind: 'cached_daily_report_window',
+          sourceReportSeq: cached.sourceReportSeq,
+          observedAt: cached.observedAt,
+          cachedFrom: cached.sourceKind,
         };
       }
     }
@@ -1383,8 +1585,32 @@ export async function runStudyReportPlan(
       checked,
     });
 
+    const branchSource: StudyReportBranchProvenance =
+      fieldSources.byField.clg_name_out === 'teacher_input'
+        ? {
+            value: form.clg_name_out,
+            sourceKind: 'teacher_input',
+            collegeKey: rt.alimtalk.principal.collegeKey,
+            ...(resolvedBranch
+              ? {
+                  sourceReportSeq: resolvedBranch.sourceReportSeq,
+                  observedAt: resolvedBranch.observedAt,
+                }
+              : {}),
+          }
+        : {
+            value: form.clg_name_out,
+            sourceKind: resolvedBranch!.sourceKind,
+            collegeKey: rt.alimtalk.principal.collegeKey,
+            sourceReportSeq: resolvedBranch!.sourceReportSeq,
+            observedAt: resolvedBranch!.observedAt,
+            ...(resolvedBranch!.cachedFrom ? { cachedFrom: resolvedBranch!.cachedFrom } : {}),
+          };
+
+    const { writingRules, warnings } = validateStudyReportTextFields(form);
+
     const rowSnapshotSha256 = computeStudyReportRowSnapshotSha256(snapshot);
-    const createdAt = new Date(nowMs).toISOString();
+    const createdAt = observedAtNow;
     const expiresAt = new Date(nowMs + STUDYREPORT_PLAN_TTL_MS).toISOString();
     const planSha256 = computeStudyReportPlanSha256({ form, rowSnapshotSha256, expiresAt });
 
@@ -1402,6 +1628,9 @@ export async function runStudyReportPlan(
       form,
       totalEval,
       fieldSources,
+      branchSource,
+      writingRules,
+      warnings,
       rowSnapshotSha256,
       createdAt,
       expiresAt,
@@ -1413,6 +1642,11 @@ export async function runStudyReportPlan(
       writeFileSync(input.outPath, JSON.stringify(plan, null, 2) + '\n', { mode: 0o600 });
     }
 
+    // Write the per-college branch cache ONLY after every plan check and --out write have succeeded.
+    if (pendingBranchCacheWrite) {
+      writeCachedBranchClgNameOut(rt.storeDir, pendingBranchCacheWrite);
+    }
+
     const nextCommand = `edu-ops studyreport save --plan ${input.outPath ?? '<plan-file>'} --approve ${planSha256}`;
     return redactSensitive({
       plan,
@@ -1420,11 +1654,156 @@ export async function runStudyReportPlan(
       form: plan.form,
       totalEval: plan.totalEval,
       fieldSources: plan.fieldSources,
+      branchSource: plan.branchSource,
+      writingRules: plan.writingRules,
+      warnings: plan.warnings,
       expiresAt: plan.expiresAt,
       writesAttempted: 0 as const,
       automaticRetryAllowed: false as const,
       ...(input.outPath ? { savedToPath: input.outPath } : {}),
       nextCommand,
+    });
+  } catch (error) {
+    mapAlimtalkRefusal(error, checked);
+  }
+}
+
+/**
+ * `edu-ops studyreport branch`:
+ * Inspect or explicitly seed the per-`collegeKey` 0600 branch cache (`<storeDir>/studyreport-branch.json`)
+ * independently of any target-date StudyReport plan (0 LMS writes). Useful before the first plan of a lesson
+ * day when no target row is ready yet, or to audit the cached `clg_name_out` provenance.
+ */
+export async function runStudyReportBranch(
+  rt: StudyReportCommandRuntime,
+  input: StudyReportBranchCommandInput,
+): Promise<StudyReportBranchCommandOutput> {
+  const checked = ['studyreport branch'];
+  try {
+    const clgFromHtmlPath = input.clgFromHtmlPath?.trim() || undefined;
+    const clgFromDateRaw = input.clgFromDate?.trim() || undefined;
+    const studentRaw = input.student?.trim() || undefined;
+    const collegeKey = rt.alimtalk.principal.collegeKey;
+
+    if (clgFromHtmlPath && clgFromDateRaw) {
+      refuse(
+        'invalid_input',
+        'studyreport_branch_invalid',
+        checked,
+        'Pass at most one of --clg-from-html or --clg-from-date.',
+      );
+    }
+    if (studentRaw && !clgFromDateRaw) {
+      refuse(
+        'invalid_input',
+        'studyreport_branch_invalid',
+        [...checked, '--student'],
+        '--student requires --clg-from-date <YYYY-MM-DD>.',
+      );
+    }
+    if (clgFromDateRaw && !studentRaw) {
+      refuse(
+        'invalid_input',
+        'studyreport_branch_invalid',
+        [...checked, '--student'],
+        '--clg-from-date requires --student <name|key> naming a student with an existing StudyReport on that date.',
+      );
+    }
+
+    if (isBranchCachePathUnsafe(rt.storeDir)) {
+      refuse(
+        'permission_block',
+        'studyreport_branch_cache_unsafe',
+        checked,
+        'The branch cache path must be a regular file (symlinks and non-regular files are refused).',
+      );
+    }
+
+    if (!clgFromHtmlPath && !clgFromDateRaw) {
+      const cached = readCachedBranchClgNameOut(rt.storeDir, collegeKey);
+      return redactSensitive({
+        action: 'inspect' as const,
+        collegeKey,
+        cached: cached !== null,
+        branchSource: cached
+          ? {
+              value: cached.clgNameOut,
+              sourceKind: 'cached_daily_report_window' as const,
+              collegeKey,
+              sourceReportSeq: cached.sourceReportSeq,
+              observedAt: cached.observedAt,
+              cachedFrom: cached.sourceKind,
+            }
+          : null,
+        writesAttempted: 0 as const,
+      });
+    }
+
+    const nowMs = rt.alimtalk.now?.() ?? Date.now();
+    const observedAt = new Date(nowMs).toISOString();
+    let extracted: { clgNameOut: string; reportSeq: string };
+    let sourceKind: 'daily_report_html' | 'daily_report_window_live';
+
+    if (clgFromHtmlPath) {
+      let html: string;
+      try {
+        html = readFileSync(clgFromHtmlPath, 'utf8');
+      } catch {
+        refuse(
+          'invalid_input',
+          'input_file_unreadable',
+          [...checked, '--clg-from-html'],
+          `Could not read StudyReport HTML file: ${clgFromHtmlPath}`,
+        );
+      }
+      extracted = extractClgNameOutFromDailyReportHtml(html, {
+        expectedTeacherKey: rt.alimtalk.principal.teacherKey,
+        causeClass: 'invalid_input',
+        checked: [...checked, '--clg-from-html'],
+      });
+      sourceKind = 'daily_report_html';
+    } else {
+      const clgFromDate = resolveDateInput(clgFromDateRaw!, nowMs, 'today');
+      const sel = parseStudentSelectorArg(studentRaw!);
+      const reader = resolveReader(rt);
+      const seedDr = await readDailyRecord(reader, { ...sel, date: clgFromDate, forWrite: true });
+      const seedRow = selectStudyReportCreatedTarget(
+        seedDr.data as unknown as Record<string, unknown>,
+        rt.alimtalk.principal.teacherKey,
+        [...checked, '--clg-from-date'],
+      );
+      extracted = await fetchClgNameOutFromExistingReport(rt, seedRow, [...checked, '--clg-from-date']);
+      sourceKind = 'daily_report_window_live';
+    }
+
+    const written = writeCachedBranchClgNameOut(rt.storeDir, {
+      collegeKey,
+      clgNameOut: extracted.clgNameOut,
+      sourceReportSeq: extracted.reportSeq,
+      observedAt,
+      sourceKind,
+    });
+    if (!written) {
+      refuse(
+        'permission_block',
+        'studyreport_branch_cache_unsafe',
+        checked,
+        'Could not safely write the 0600 branch cache file (missing storeDir or unsafe target path).',
+      );
+    }
+
+    return redactSensitive({
+      action: 'seeded' as const,
+      collegeKey,
+      cached: true,
+      branchSource: {
+        value: extracted.clgNameOut,
+        sourceKind,
+        collegeKey,
+        sourceReportSeq: extracted.reportSeq,
+        observedAt,
+      },
+      writesAttempted: 0 as const,
     });
   } catch (error) {
     mapAlimtalkRefusal(error, checked);

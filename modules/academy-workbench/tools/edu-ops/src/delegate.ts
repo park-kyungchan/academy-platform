@@ -369,7 +369,12 @@ export function delegateToIsolatedWorker(
   const itemText = isItemTextCommand(argv);
   // A teacher resolution of dailyrecord reconcile sends no LMS request (specs/edu-ops/dailyrecord-g3.md R3): no credential goes to the worker.
   const drResolve = argv[0] === 'dailyrecord' && argv[1] === 'reconcile' && argv.some((a) => a === '--resolve' || a.startsWith('--resolve='));
-  const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || cacheOnly || itemText || drResolve;
+  // Inspecting or HTML-seeding the branch cache sends 0 LMS requests: no credential goes to the worker.
+  const studyreportBranchLocal =
+    argv[0] === 'studyreport' &&
+    argv[1] === 'branch' &&
+    !argv.some((a) => a === '--clg-from-date' || a.startsWith('--clg-from-date='));
+  const credentialFree = argv[0] === 'doctor' || argv[0] === 'status' || cacheOnly || itemText || drResolve || studyreportBranchLocal;
   const baseForwarded: Record<string, string> = { TMPDIR: WORKER_TMPDIR };
   for (const key of FORWARDED_ENV) {
     const value = env[key]?.trim();

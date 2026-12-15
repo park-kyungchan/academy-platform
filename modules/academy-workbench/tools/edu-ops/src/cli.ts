@@ -26,7 +26,7 @@ import {
   runAlimtalkSend,
   type AlimtalkCommandRuntime,
 } from './alimtalk.ts';
-import { runStudyReportPlan, runStudyReportSave } from './studyreport.ts';
+import { runStudyReportBranch, runStudyReportPlan, runStudyReportSave } from './studyreport.ts';
 import { runStudyReportView } from './studyreport-view.ts';
 import { AcademyReadCache, type OntIndexRunner } from './cache.ts';
 import {
@@ -527,16 +527,31 @@ Flags:
   --start-date <d>       Window start date
   --end-date <d>         Window end date
   --group-key <key>      Filter by class/group key`,
-  studyreport: `Usage: edu-ops studyreport <plan|save|view> [flags]
+  studyreport: `Usage: edu-ops studyreport <plan|save|view|branch> [flags]
 
-Single-gate StudyReport creation (SetDailyReportData, report_seq 0 -> positive report_seq) and read-only diagnostic view. Sends NOTHING to parents.
+Single-gate StudyReport creation (SetDailyReportData, report_seq 0 -> positive report_seq), read-only diagnostic view, and branch cache seed/inspect. Sends NOTHING to parents.
 
 Subcommands:
   plan                   Forced live DailyRecord read + #dailyForm preview -> emits planSha256 (0 writes)
   save                   Single-gate SetDailyReportData save (--plan <f> --approve <sha256>; 0 auto-retries, readback)
   view                   Strictly read-only diagnostic (0 writes, 0 cache/ledger writes): DayRecord row + scripts OR guarded /servlet/controller.cct. GET
+  branch                 Inspect or seed the per-collegeKey 0600 clg_name_out cache (0 LMS writes)
 
 Run "edu-ops studyreport <subcommand> --help" for subcommand flags.`,
+  'studyreport branch': `Usage:
+  edu-ops studyreport branch
+  edu-ops studyreport branch --clg-from-html <file>
+  edu-ops studyreport branch --clg-from-date <YYYY-MM-DD> --student <name|key>
+
+Inspect or explicitly seed the per-collegeKey 0600 branch cache (<storeDir>/studyreport-branch.json) without needing a target-date StudyReport plan (0 LMS writes).
+Inspect and --clg-from-html make 0 LMS HTTP calls; --clg-from-date performs one guarded read-only DailyReport GET for an existing report_seq > 0 (never opens report_seq 0).
+
+Flags:
+  --clg-from-html <file>    Saved #dailyForm HTML of an existing StudyReport (report_seq > 0, from studyreport view)
+  --clg-from-date <date>    Date with an existing created StudyReport (report_seq > 0)
+  --student <name|key>      Student selector for --clg-from-date (required with --clg-from-date)
+
+Refusal codes: studyreport_branch_invalid, studyreport_branch_unverified, studyreport_branch_cache_unsafe, study_report_not_created, prior_teacher_scope_forbidden.`,
   'studyreport view': `Usage:
   edu-ops studyreport view --date <YYYY-MM-DD> --student <name|key> --out <file>
   edu-ops studyreport view --report-seq <n> --get <path-and-query> --out <file>
@@ -564,11 +579,12 @@ Flags:
   --student <name|key>      Student key or name (required)
   --total-eval <choice>     Teacher's explicit overall evaluation every time: A+|A|B|C or 1|2|3|4 (1=A+, 2=A, 3=B, 4=C; 0/-선택- refused; may also be supplied in --report-input)
   --report-input <file>     Optional JSON file for ungrounded assessment codes, clg_name_out, total_eval, or explicit teacher overrides
-  --clg-from-html <file>    Saved #dailyForm HTML of an existing StudyReport (report_seq > 0, from studyreport view) to extract & cache clg_name_out once per collegeKey (0 extra LMS calls)
-  --clg-from-date <date>    Date with an existing created StudyReport (report_seq > 0) to read clg_name_out once via guarded DailyReport GET and cache per collegeKey (never opens report_seq 0)
+  --clg-from-html <file>    Saved #dailyForm HTML of an existing StudyReport (report_seq > 0, from studyreport view) to extract & cache clg_name_out on plan success (0 extra LMS calls)
+  --clg-from-date <date>    Date with an existing created StudyReport (report_seq > 0) to read clg_name_out once via guarded DailyReport GET and cache on plan success (never opens report_seq 0)
   --clg-from-student <s|k>  Optional student selector for --clg-from-date (default: --student)
   --out <file>              Save plan JSON (mode 0600)
 
+Prints all 14 fields, branchSource provenance (value, sourceKind, sourceReportSeq, observedAt), fieldSources (byField, grounded, teacherSupplied), and non-blocking DailyRecord writingRules/warnings.
 Refusal codes: no_record_on_date, study_report_already_created, dailyrecord_not_saved, report_control_missing, report_target_drift, report_field_needs_teacher, daily_report_form_invalid, studyreport_branch_unverified.`,
   'studyreport save': `Usage: edu-ops studyreport save --plan <file> --approve <planSha256>
 
@@ -617,20 +633,21 @@ Refusal codes: alimtalk_already_sent, alimtalk_target_not_found, study_report_no
   'alimtalk send': `Usage: edu-ops alimtalk send --plan <file> --approve <planSha256> [flags]
 
 Single-gate StudyReport save (optional) + Alimtalk dispatch (0 auto-retries, mandatory readback).
+Live send requires --plan <file> so the approved planSha256 (including bound 15m expiresAt) is verified offline with 0 HTTP calls.
 
 Flags:
-  --plan <file>          Saved plan JSON from "alimtalk plan --out"
+  --plan <file>          Saved plan JSON from "alimtalk plan --out" (required for live send)
   --approve <sha256>     64-hex planSha256 approved by teacher (required unless --dry-run)
   --dry-run              Preview/verify plan without writing (0 writes)
-  --date <YYYY-MM-DD>    Report date (when omitting --plan)
-  --target / --targets   Target report_seq(s) (when omitting --plan)
-  --all-seq / --all-seqs Full report_seq list (when omitting --plan)
-  --reserve "YYYY-MM-DD HH:mm"  Scheduled send datetime
-  --allow-resend         Allow resending already-sent target
+  --date <YYYY-MM-DD>    Report date (--dry-run preview without --plan)
+  --target / --targets   Target report_seq(s) (--dry-run preview without --plan)
+  --all-seq / --all-seqs Full report_seq list (--dry-run preview without --plan)
+  --reserve "YYYY-MM-DD HH:mm"  Scheduled send datetime (--dry-run preview)
+  --allow-resend         Allow resending already-sent target (--dry-run preview)
   --report-input <file>  Optional SetDailyReportData JSON (saved + verified before send)
   --out <file>           Save dry-run plan JSON
 
-Refusal codes: user_approval_required, approval_plan_mismatch, approval_expired, alimtalk_already_sent.`,
+Refusal codes: user_approval_required, approval_plan_mismatch, approval_expired, alimtalk_plan_invalid, alimtalk_already_sent.`,
   'alimtalk cancel': `Usage: edu-ops alimtalk cancel --alim-key <key> (--dry-run | --approve <planSha256>) [flags]
 
 Cancel a scheduled (reserved) Alimtalk dispatch (0 auto-retries, mandatory readback).
@@ -935,6 +952,8 @@ Parent StudyReport & Alimtalk Dispatch Commands (single-gate --dry-run -> --appr
                                         Forced live read + grounded #dailyForm prefill -> planSha256 (0 writes; sends nothing)
   studyreport save --plan <f> --approve <sha256>
                                         Create StudyReport (SetDailyReportData, 0 auto-retries, readback; sends nothing) -> alimtalk plan
+  studyreport branch [--clg-from-html <f> | --clg-from-date <d> --student <name|key>]
+                                        Inspect or seed the per-collegeKey 0600 clg_name_out cache (0 LMS writes)
   studyreport view (--date <d> --student <name|key> | --report-seq <n> --get <path>) --out <f>
                                         Read-only diagnostic (0 writes): DayRecord row + scripts OR guarded /servlet/controller.cct. GET -> new 0600 file
   alimtalk plan --date <d> (--student <name|key> | --target <report_seq>) [--reserve "YYYY-MM-DD HH:mm"] [--allow-resend]
@@ -1860,6 +1879,28 @@ export async function runCli(
           );
         }
 
+        if (sub === 'branch') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(),
+            values: new Set(['clg-from-html', 'clg-from-date', 'student']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'studyreport branch');
+          const data = await runStudyReportBranch(
+            {
+              reader: () => buildRuntime(parsed.flags),
+              alimtalk: buildAlimtalkRuntime(parsed.flags),
+              storeDir: preStoreDir,
+            },
+            {
+              clgFromHtmlPath: strFlag(parsed.flags, 'clg-from-html'),
+              clgFromDate: strFlag(parsed.flags, 'clg-from-date'),
+              student: strFlag(parsed.flags, 'student'),
+            },
+          );
+          return finish('studyreport branch', data as unknown as Record<string, unknown>);
+        }
+
         if (sub === 'view') {
           const parsed = parseFlagsStrict(subRest, {
             booleans: new Set(),
@@ -1892,7 +1933,7 @@ export async function runCli(
           'invalid_input',
           'unknown_subcommand',
           ['studyreport'],
-          'Use "edu-ops studyreport plan|save|view".',
+          'Use "edu-ops studyreport plan|save|view|branch".',
         );
       }
 
