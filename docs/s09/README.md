@@ -43,7 +43,9 @@ qualified genuine wire reaches the explicitly unimplemented existing-owner join;
 this candidate cannot qualify absent source recordings or native authority.
 `native_configuration_probe` covers empty/nonowner refusal only and never starts the
 native owner. `legacy_paths` preserves the original module-relative locator projection;
-these locators are not activation or a proposed new runtime root.
+these locators are not activation or a proposed new runtime root. Since the academy-mcp
+server was retired (PR #313) the projected module no longer exists in this repository: the
+operation returns strings only, and no caller in the repository invokes it.
 
 ## Strict owner root and unadmitted content
 

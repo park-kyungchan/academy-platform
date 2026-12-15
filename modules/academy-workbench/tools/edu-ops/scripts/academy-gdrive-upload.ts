@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-/** `academy-gdrive-upload` (specs/academy-mcp/pc-executor.md PC-R4): the one host command that sends an Academy PDF to the teacher's Google
+/** `academy-gdrive-upload` (PC-R4 of the retired specs/academy-mcp/pc-executor.md; installed by scripts/install-worker.sh): the one host command that sends an Academy PDF to the teacher's Google
  * Drive, the same for Claude and for AGY. The report tools never upload (R16); this does, with a readback.
  *
  * - rclone is run with `--config /root/.config/rclone/rclone.conf` and the remote `gdrive-academy:` always, so a session whose `HOME`

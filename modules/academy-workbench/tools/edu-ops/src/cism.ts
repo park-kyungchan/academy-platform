@@ -871,9 +871,12 @@ export async function runCismSave(
       return mapCismError(error, ['cism save', plan.date]);
     }
     // Unexpected exception after dispatch: leave open & return unverified.
-    for (let i = results.length; i < plan.changes.length; i++) {
+    const first = results.length;
+    for (let i = first; i < plan.changes.length; i++) {
       const c = plan.changes[i]!;
-      results.push({ fieldRef: c.fieldRef, fieldName: c.fieldName, status: i === results.length ? 'unverified' : 'not_attempted', reasonCode: 'cism_save_unverified' });
+      results.push(i === first
+        ? { fieldRef: c.fieldRef, fieldName: c.fieldName, status: 'unverified', reasonCode: 'cism_save_unverified' }
+        : { fieldRef: c.fieldRef, fieldName: c.fieldName, status: 'not_attempted', reasonCode: 'earlier_field_unverified' });
     }
   }
 
