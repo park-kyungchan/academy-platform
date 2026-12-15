@@ -639,6 +639,112 @@ describe('dailyrecord_alimtalk_r17_studyreport_view_guarded_get_and_summary', ()
   test('summarizeStudyReportHtml returns empty summary for non-HTML payloads', () => {
     expect(summarizeStudyReportHtml('{"result":"OK"}', 'application/json')).toEqual({ formCount: 0, forms: [] });
   });
+
+  test('mode 2 end-to-end reads the guarded reqCmd=DailyReport window for an existing report_seq and refuses report_seq=0, missing, or mismatched report_seq with 0 requests', async () => {
+    const dir = makeTempDir();
+    const storeDir = join(dir, 'store');
+    const outPath = join(dir, 'daily-report-window.html');
+    const windowHtml = `<!doctype html>
+<html>
+<body>
+  <form id="dailyForm" name="dailyForm" method="post" action="/servlet/controller.cct.common.CourseCommonServlet">
+    <input type="hidden" name="reqCmd" value="SetDailyReportData" />
+    <input type="hidden" name="tutor_pri_no" value="99001" />
+    <input type="hidden" name="the_date" value="${DATE}" />
+    <input type="hidden" name="report_seq" value="6601" />
+    <input type="hidden" name="stu_pri_no" value="77001" />
+    <input type="hidden" name="record_seq" value="5501" />
+    <input type="hidden" name="cm_seq" value="3101" />
+    <input type="hidden" name="clg_name_out" value="Synthetic Private Branch Name" />
+    <textarea name="progress_class">Secret Progress Body</textarea>
+    <input type="text" name="homework_rate" value="A" />
+    <input type="text" name="daily_test" value="미실시" />
+    <textarea name="today_homework">Secret Homework Body</textarea>
+    <textarea name="word_delivere">Secret Memo Body</textarea>
+    <select name="total_eval">
+      <option value="0">-선택-</option>
+      <option value="1">A+</option>
+      <option value="2" selected>A</option>
+      <option value="3">B</option>
+      <option value="4">C</option>
+    </select>
+  </form>
+</body>
+</html>`;
+
+    const w = makeWorld({ viewBody: windowHtml });
+    const dailyReportUrl =
+      `/servlet/controller.cct.common.CourseCommonServlet?reqCmd=DailyReport` +
+      `&tutor_pri_no=99001&the_date=${DATE}&report_seq=6601&stu_pri_no=77001&record_seq=5501&cm_seq=3101`;
+
+    const res = await runCli(
+      ['studyreport', 'view', '--report-seq', '6601', '--get', dailyReportUrl, '--out', outPath],
+      makeOverrides(w, storeDir),
+    );
+    expect(res.exitCode).toBe(EXIT_OK);
+    const json = JSON.parse(res.stdout);
+    expect(json.ok).toBe(true);
+    expect(json.data.mode).toBe('get');
+    expect(json.data.reportSeq).toBe('6601');
+    expect(json.data.httpStatus).toBe(200);
+    expect(json.data.writesAttempted).toBe(0);
+    expect(json.data.htmlSummary.formCount).toBe(1);
+    expect(json.data.htmlSummary.forms[0].id).toBe('dailyForm');
+    expect(json.data.htmlSummary.forms[0].fields).toContainEqual({
+      name: 'clg_name_out',
+      type: 'hidden',
+      valueLength: 'Synthetic Private Branch Name'.length,
+      hidden: true,
+    });
+    expect(json.data.htmlSummary.forms[0].fields).toContainEqual({
+      name: 'total_eval',
+      type: 'select',
+      valueLength: 1,
+      hidden: false,
+    });
+
+    // Zero form field values leaked to stdout; raw HTML saved 0600; 0 cache dirs created.
+    for (const secret of [
+      'Synthetic Private Branch Name',
+      'Secret Progress Body',
+      'Secret Homework Body',
+      'Secret Memo Body',
+      '미실시',
+    ]) {
+      expect(res.stdout).not.toContain(secret);
+    }
+    expect(readFileSync(outPath, 'utf8')).toBe(windowHtml);
+    expect(statSync(outPath).mode & 0o777).toBe(0o600);
+    expect(existsSync(storeDir)).toBe(false);
+
+    // Exactly ONE GET to CourseCommonServlet
+    const targetGets = w.requests.filter((r) => r.pathname === '/servlet/controller.cct.common.CourseCommonServlet');
+    expect(targetGets).toHaveLength(1);
+    expect(targetGets[0]!.method).toBe('GET');
+
+    // Refuses report_seq=0, missing report_seq, repeated report_seq, and mismatched report_seq with 0 HTTP calls
+    const badDailyReportCases = [
+      `/servlet/controller.cct.common.CourseCommonServlet?reqCmd=DailyReport&tutor_pri_no=99001&the_date=${DATE}&report_seq=0&stu_pri_no=77001&record_seq=5501&cm_seq=3101`,
+      `/servlet/controller.cct.common.CourseCommonServlet?reqCmd=DailyReport&tutor_pri_no=99001&the_date=${DATE}&stu_pri_no=77001&record_seq=5501&cm_seq=3101`,
+      `/servlet/controller.cct.common.CourseCommonServlet?reqCmd=DailyReport&report_seq=6601&report_seq=0`,
+      `/servlet/controller.cct.common.CourseCommonServlet?reqCmd=DailyReport&report_seq=6602`,
+    ];
+    for (const [idx, badPath] of badDailyReportCases.entries()) {
+      const wBad = makeWorld({ viewBody: windowHtml });
+      const badOut = join(dir, `bad-dr-${idx}.html`);
+      const badRes = await runCli(
+        ['studyreport', 'view', '--report-seq', '6601', '--get', badPath, '--out', badOut],
+        makeOverrides(wBad, storeDir),
+      );
+      expect(badRes.exitCode, badPath).toBe(EXIT_REFUSED);
+      expect(JSON.parse(badRes.stdout).reasonCode, badPath).toBe('studyreport_view_path_forbidden');
+      expect(wBad.requests, badPath).toHaveLength(0);
+      expect(existsSync(badOut), badPath).toBe(false);
+    }
+
+    // POST on DailyReport still refused write_forbidden
+    await expect(validateStudyReportViewGet(dailyReportUrl, 'POST', '6601')).rejects.toThrow('write_forbidden');
+  });
 });
 
 describe('studyreport view help text and uid 10000 worker delegation', () => {

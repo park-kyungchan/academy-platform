@@ -16,14 +16,19 @@ import {
 import { runCli, type CliRuntimeOverrides } from '../src/cli.ts';
 import { prepareWorkerArgs, shouldDelegateToWorker } from '../src/delegate.ts';
 import {
+  OBSERVED_DAILY_TEST_TEXT,
+  OBSERVED_HOMEWORK_RATE_TEXT,
   PROVEN_DAILY_REPORT_FIELDS,
+  ROW_VERBATIM_DAILY_REPORT_FIELDS,
   STUDYREPORT_PLAN_TTL_MS,
-  UNVERIFIED_DAILY_REPORT_FIELDS,
+  STUDYREPORT_TOTAL_EVAL_OPTIONS,
+  studyReportBranchCachePath,
 } from '../src/studyreport.ts';
 import { EXIT_OK, EXIT_REFUSED, EXIT_UNAVAILABLE } from '../src/types.ts';
 
 // Strictly invented synthetic test identities (zero real student PII, zero real credentials).
 const DATE = '2031-03-03';
+const PRIOR_DATE = '2031-03-01';
 const BASE_TIME = Date.parse('2031-03-03T09:00:00Z');
 const PRINCIPAL: AcademyPrincipal = {
   teacherLabel: 'Synthetic Teacher',
@@ -59,25 +64,31 @@ afterEach(() => {
   }
 });
 
+interface RowFixture {
+  studentKey: string;
+  studentName: string;
+  courseKey: string;
+  recordKey: string;
+  membershipKey: string;
+  attendance: string;
+  progress: string;
+  homework: string;
+  lessonMemo: string;
+  dailyTest: string;
+  homeworkRate: string;
+  /** null => omit onDailyReport control; '0' => not_created; positive => created */
+  reportSeq: string | null;
+  /** optional override for the student arg of onDailyReport to simulate control drift */
+  reportControlStudentKey?: string;
+}
+
 interface StudyReportWorld {
-  rows: Array<{
-    studentKey: string;
-    studentName: string;
-    courseKey: string;
-    recordKey: string;
-    membershipKey: string;
-    attendance: string;
-    progress: string;
-    homework: string;
-    lessonMemo: string;
-    dailyTest: string;
-    homeworkRate: string;
-    /** null => omit onDailyReport control; '0' => not_created; positive => created */
-    reportSeq: string | null;
-    /** optional override for the student arg of onDailyReport to simulate control drift */
-    reportControlStudentKey?: string;
-  }>;
-  lmsReads: Array<{ method: string; path: string }>;
+  rows: RowFixture[];
+  /** Optional rows for other dates (keyed by ISO date), e.g., an earlier date with a created report. */
+  rowsByDate?: Record<string, RowFixture[]>;
+  /** Optional DailyReport window HTML returned for GET CourseCommonServlet?reqCmd=DailyReport. */
+  dailyReportWindowHtml?: string;
+  lmsReads: Array<{ method: string; path: string; search: string }>;
   authChecks: number;
   gets: string[];
   postForms: Array<{ path: string; body: string; headers: Record<string, string> }>;
@@ -89,6 +100,43 @@ interface StudyReportWorld {
   updateDayRecordOnSave: boolean;
   /** optional wrong reportSeq written into DayRecord readback to test readback mismatch */
   readbackReportSeqOverride?: string;
+}
+
+function renderExistingDailyReportHtml(opts: {
+  reportSeq?: string;
+  tutorPriNo?: string;
+  clgNameOut?: string;
+} = {}): string {
+  const reportSeq = opts.reportSeq ?? '6600';
+  const tutorPriNo = opts.tutorPriNo ?? PRINCIPAL.teacherKey;
+  const clgNameOut = opts.clgNameOut ?? 'Synthetic Academy Branch';
+  return `<!doctype html>
+<html>
+<body>
+  <form id="dailyForm" name="dailyForm" method="post" action="/servlet/controller.cct.common.CourseCommonServlet">
+    <input type="hidden" name="reqCmd" value="SetDailyReportData" />
+    <input type="hidden" name="tutor_pri_no" value="${tutorPriNo}" />
+    <input type="hidden" name="the_date" value="${PRIOR_DATE}" />
+    <input type="hidden" name="report_seq" value="${reportSeq}" />
+    <input type="hidden" name="stu_pri_no" value="77001" />
+    <input type="hidden" name="record_seq" value="5401" />
+    <input type="hidden" name="cm_seq" value="3101" />
+    <input type="hidden" name="clg_name_out" value="${clgNameOut}" />
+    <textarea name="progress_class">Prior Progress Should Never Leak</textarea>
+    <input type="text" name="homework_rate" value="A" />
+    <input type="text" name="daily_test" value="미실시" />
+    <textarea name="today_homework">Prior Homework Should Never Leak</textarea>
+    <textarea name="word_delivere">Prior Memo Should Never Leak</textarea>
+    <select name="total_eval">
+      <option value="0">-선택-</option>
+      <option value="1">A+</option>
+      <option value="2" selected>A</option>
+      <option value="3">B</option>
+      <option value="4">C</option>
+    </select>
+  </form>
+</body>
+</html>`;
 }
 
 function makeWorld(over: Partial<StudyReportWorld> = {}): StudyReportWorld {
@@ -104,11 +152,31 @@ function makeWorld(over: Partial<StudyReportWorld> = {}): StudyReportWorld {
         progress: '- Synthetic Book 1-1 completed',
         homework: '- 2031-03-05까지\n- Synthetic Book 1-2 p.10-12',
         lessonMemo: '- Steady focus today.',
-        dailyTest: '9',
-        homeworkRate: '5',
+        // Default observed codes: dailyTest '0' -> '미실시', homeworkRate '4' -> 'A'
+        dailyTest: '0',
+        homeworkRate: '4',
         reportSeq: '0',
       },
     ],
+    rowsByDate: {
+      [PRIOR_DATE]: [
+        {
+          studentKey: '77001',
+          studentName: 'Student Alpha',
+          courseKey: '3001',
+          recordKey: '5401',
+          membershipKey: '3101',
+          attendance: 'Y',
+          progress: '- Prior Book 1-0 completed',
+          homework: '- 2031-03-03까지',
+          lessonMemo: '- Prior memo.',
+          dailyTest: '0',
+          homeworkRate: '4',
+          reportSeq: '6600',
+        },
+      ],
+    },
+    dailyReportWindowHtml: renderExistingDailyReportHtml(),
     lmsReads: [],
     authChecks: 0,
     gets: [],
@@ -122,8 +190,8 @@ function makeWorld(over: Partial<StudyReportWorld> = {}): StudyReportWorld {
   };
 }
 
-function renderDayRecordHtml(w: StudyReportWorld, iso: string, teacherKey: string): string {
-  const trs = w.rows
+function renderDayRecordHtml(rows: RowFixture[], iso: string, teacherKey: string): string {
+  const trs = rows
     .map((r) => {
       const reportCell =
         r.reportSeq === null
@@ -152,7 +220,7 @@ function createLmsTransport(w: StudyReportWorld): SourceTransport {
     const parsed = new URL(url);
     const method = (init.method ?? 'GET').toUpperCase();
     const body = typeof init.body === 'string' ? init.body : '';
-    w.lmsReads.push({ method, path: parsed.pathname });
+    w.lmsReads.push({ method, path: parsed.pathname, search: parsed.search });
 
     if (parsed.pathname === '/c_login.jsp' || parsed.pathname === '/') {
       return new Response(LOGIN_HTML, { status: 200, headers: { 'Set-Cookie': syntheticCookie } });
@@ -180,7 +248,14 @@ function createLmsTransport(w: StudyReportWorld): SourceTransport {
       const ymd = form.get('std_ymd') ?? DATE.replaceAll('-', '');
       const iso = `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`;
       const tk = form.get('teacher_pri_no') ?? PRINCIPAL.teacherKey;
-      return new Response(renderDayRecordHtml(w, iso, tk), {
+      const rows = iso === DATE ? w.rows : (w.rowsByDate?.[iso] ?? []);
+      return new Response(renderDayRecordHtml(rows, iso, tk), {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (parsed.pathname === COURSE_COMMON_SERVLET_PATH && method === 'GET' && reqCmd === 'DailyReport') {
+      return new Response(w.dailyReportWindowHtml ?? renderExistingDailyReportHtml(), {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
       });
@@ -223,26 +298,19 @@ function createAlimtalkTransport(w: StudyReportWorld): DailyReportAlimtalkTransp
   };
 }
 
-function makeOverrides(w: StudyReportWorld, storeDir: string, nowMs = BASE_TIME): CliRuntimeOverrides {
+function makeOverrides(
+  w: StudyReportWorld,
+  storeDir: string,
+  nowMs = BASE_TIME,
+  principal: AcademyPrincipal = PRINCIPAL,
+): CliRuntimeOverrides {
   return {
     storeDir,
-    principal: PRINCIPAL,
+    principal,
     credential: SYNTHETIC_CREDENTIAL,
     transport: createLmsTransport(w),
     alimtalkTransport: createAlimtalkTransport(w),
     now: () => nowMs,
-  };
-}
-
-function unverifiedReportFields(): Record<string, string> {
-  return {
-    clg_name_out: 'Synthetic Academy Branch',
-    progress_class: '- Synthetic Book 1-1 completed',
-    homework_rate: 'A+',
-    daily_test: '90',
-    today_homework: '- 2031-03-05까지\n- Synthetic Book 1-2 p.10-12',
-    word_delivere: '- Steady focus today.',
-    total_eval: 'Solid lesson mastery.',
   };
 }
 
@@ -252,16 +320,45 @@ function writeReportInput(dir: string, obj: Record<string, unknown>, name = 'rep
   return path;
 }
 
+function writeExistingReportHtml(
+  dir: string,
+  opts: { reportSeq?: string; tutorPriNo?: string; clgNameOut?: string } = {},
+  name = 'existing-report.html',
+): string {
+  const path = join(dir, name);
+  writeFileSync(path, renderExistingDailyReportHtml(opts));
+  return path;
+}
+
 // spec: specs/edu-ops/dailyrecord-alimtalk.md#R12
 describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_and_refusals', () => {
-  test('plan performs 0 write requests, emits deterministic planSha256 across timestamps, writes 0600 file, and shows all 14 fields with report_seq 0', async () => {
+  test('plan prefills verbatim row text, observed codes (4->A, 0->미실시), and cached clg_name_out without --report-input, binds expiresAt & total_eval into planSha256, and writes 0600 files with 0 PII', async () => {
     const dir = makeTempDir();
     const w = makeWorld();
-    const inputPath = writeReportInput(dir, unverifiedReportFields());
+    const htmlPath = writeExistingReportHtml(dir);
     const outPath = join(dir, 'sr-plan.json');
 
+    expect(OBSERVED_HOMEWORK_RATE_TEXT).toEqual({ '4': 'A' });
+    expect(OBSERVED_DAILY_TEST_TEXT).toEqual({ '0': '미실시' });
+    expect(STUDYREPORT_TOTAL_EVAL_OPTIONS).toEqual({ '1': 'A+', '2': 'A', '3': 'B', '4': 'C' });
+    expect([...ROW_VERBATIM_DAILY_REPORT_FIELDS]).toEqual(['progress_class', 'today_homework', 'word_delivere']);
+
+    // First call: obtain clg_name_out once via --clg-from-html and pass --total-eval A (no --report-input!)
     const res1 = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath, '--out', outPath],
+      [
+        'studyreport',
+        'plan',
+        '--date',
+        DATE,
+        '--student',
+        '77001',
+        '--total-eval',
+        'A',
+        '--clg-from-html',
+        htmlPath,
+        '--out',
+        outPath,
+      ],
       makeOverrides(w, dir, BASE_TIME),
     );
     expect(res1.exitCode).toBe(EXIT_OK);
@@ -280,24 +377,74 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     expect(json1.data.form.record_seq).toBe('5501');
     expect(json1.data.form.cm_seq).toBe('3101');
     expect(json1.data.form.clg_name_out).toBe('Synthetic Academy Branch');
-    expect(json1.data.fieldSources.proven).toEqual([...PROVEN_DAILY_REPORT_FIELDS]);
-    expect(json1.data.fieldSources.teacherSupplied).toEqual([...UNVERIFIED_DAILY_REPORT_FIELDS]);
+    expect(json1.data.form.progress_class).toBe('- Synthetic Book 1-1 completed');
+    expect(json1.data.form.today_homework).toBe('- 2031-03-05까지\n- Synthetic Book 1-2 p.10-12');
+    expect(json1.data.form.word_delivere).toBe('- Steady focus today.');
+    expect(json1.data.form.homework_rate).toBe('A');
+    expect(json1.data.form.daily_test).toBe('미실시');
+    expect(json1.data.form.total_eval).toBe('2');
+    expect(json1.data.totalEval).toEqual({ code: '2', label: 'A' });
+    expect(json1.data.fieldSources.byField).toEqual({
+      reqCmd: 'protocol_fixed',
+      tutor_pri_no: 'row_identity',
+      the_date: 'row_identity',
+      report_seq: 'protocol_fixed',
+      stu_pri_no: 'row_identity',
+      record_seq: 'row_identity',
+      cm_seq: 'row_identity',
+      clg_name_out: 'daily_report_html',
+      progress_class: 'row_verbatim',
+      homework_rate: 'row_observed_code',
+      daily_test: 'row_observed_code',
+      today_homework: 'row_verbatim',
+      word_delivere: 'row_verbatim',
+      total_eval: 'teacher_flag',
+    });
+    expect(json1.data.fieldSources.proven).toHaveLength(13);
+    expect(json1.data.fieldSources.teacherSupplied).toEqual(['total_eval']);
     expect(Date.parse(json1.data.expiresAt) - BASE_TIME).toBe(STUDYREPORT_PLAN_TTL_MS);
     expect(w.postForms).toHaveLength(0);
     expect(w.postJsons).toHaveLength(0);
     expect(existsSync(outPath)).toBe(true);
     expect(statSync(outPath).mode & 0o777).toBe(0o600);
 
-    // Determinism: running plan again at a later timestamp produces the exact same planSha256.
+    // Per-branch cache was persisted as 0600 with zero student text/PII.
+    const branchCachePath = studyReportBranchCachePath(dir);
+    expect(existsSync(branchCachePath)).toBe(true);
+    expect(statSync(branchCachePath).mode & 0o777).toBe(0o600);
+    const branchCacheText = readFileSync(branchCachePath, 'utf8');
+    expect(branchCacheText).not.toContain('Prior Progress Should Never Leak');
+    expect(branchCacheText).not.toContain('Student Alpha');
+
+    // Second call at the SAME timestamp without --clg-from-html reuses cached clg_name_out and yields exact same planSha256.
     const res2 = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', 'Student Alpha', '--report-input', inputPath],
-      makeOverrides(w, dir, BASE_TIME + 60_000),
+      ['studyreport', 'plan', '--date', DATE, '--student', 'Student Alpha', '--total-eval', '2'],
+      makeOverrides(w, dir, BASE_TIME),
     );
     expect(res2.exitCode).toBe(EXIT_OK);
     const json2 = JSON.parse(res2.stdout);
+    expect(json2.data.fieldSources.byField.clg_name_out).toBe('cached_daily_report_window');
     expect(json2.data.planSha256).toBe(json1.data.planSha256);
-    expect(w.postForms).toHaveLength(0);
-    expect(w.postJsons).toHaveLength(0);
+
+    // Call at a LATER timestamp changes expiresAt and therefore changes planSha256 (expiresAt bound into digest).
+    const res3 = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A'],
+      makeOverrides(w, dir, BASE_TIME + 60_000),
+    );
+    expect(res3.exitCode).toBe(EXIT_OK);
+    const json3 = JSON.parse(res3.stdout);
+    expect(json3.data.planSha256).not.toBe(json1.data.planSha256);
+
+    // Changing total_eval changes planSha256.
+    const res4 = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A+'],
+      makeOverrides(w, dir, BASE_TIME),
+    );
+    expect(res4.exitCode).toBe(EXIT_OK);
+    const json4 = JSON.parse(res4.stdout);
+    expect(json4.data.form.total_eval).toBe('1');
+    expect(json4.data.totalEval).toEqual({ code: '1', label: 'A+' });
+    expect(json4.data.planSha256).not.toBe(json1.data.planSha256);
 
     // Zero PII in CLI output or saved plan file (no student name, parent phone, or cookie/password).
     const planFileText = readFileSync(outPath, 'utf8');
@@ -309,49 +456,273 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     }
   });
 
-  test('plan refuses report_field_needs_teacher when unverified fields are not supplied via --report-input', async () => {
+  test('plan refuses report_field_needs_teacher for unobserved homework_rate and daily_test codes instead of guessing, and accepts them via --report-input', async () => {
     const dir = makeTempDir();
-    const w = makeWorld();
-    const outPath = join(dir, 'should-not-exist.json');
-
-    const noInput = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--out', outPath],
-      makeOverrides(w, dir),
+    const htmlPath = writeExistingReportHtml(dir);
+    // Seed branch cache once.
+    const seedW = makeWorld();
+    const seeded = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-html', htmlPath],
+      makeOverrides(seedW, dir),
     );
-    expect(noInput.exitCode).toBe(EXIT_REFUSED);
-    const noInputJson = JSON.parse(noInput.stdout);
-    expect(noInputJson.causeClass).toBe('invalid_input');
-    expect(noInputJson.reasonCode).toBe('report_field_needs_teacher');
-    for (const f of UNVERIFIED_DAILY_REPORT_FIELDS) {
-      expect(noInputJson.checked).toContain(f);
+    expect(seeded.exitCode).toBe(EXIT_OK);
+
+    // Unobserved homework_rate codes must all refuse (never guess A+ vs A⁺, B+ vs B⁺, etc.)
+    for (const code of ['-1', '0', '1', '2', '3', '5', '']) {
+      const w = makeWorld();
+      w.rows[0]!.homeworkRate = code;
+      w.rows[0]!.dailyTest = '0';
+      const outPath = join(dir, `hw-${code || 'blank'}.json`);
+      const res = await runCli(
+        ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--out', outPath],
+        makeOverrides(w, dir),
+      );
+      expect(res.exitCode, `homeworkRate=${code}`).toBe(EXIT_REFUSED);
+      const json = JSON.parse(res.stdout);
+      expect(json.reasonCode).toBe('report_field_needs_teacher');
+      expect(json.checked).toContain('homework_rate');
+      expect(json.checked).not.toContain('daily_test');
+      expect(json.checked).not.toContain('progress_class');
+      expect(existsSync(outPath)).toBe(false);
     }
-    expect(existsSync(outPath)).toBe(false);
-    expect(w.postForms).toHaveLength(0);
 
-    // Partial --report-input missing only total_eval still refuses report_field_needs_teacher naming total_eval.
-    const partial = { ...unverifiedReportFields() };
-    delete (partial as Record<string, unknown>).total_eval;
-    const partialPath = writeReportInput(dir, partial, 'partial.json');
-    const partialRes = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', partialPath],
-      makeOverrides(w, dir),
+    // Unobserved daily_test codes must all refuse (never guess '90' vs '90점')
+    for (const code of ['-1', '1', '5', '9', '10', '']) {
+      const w = makeWorld();
+      w.rows[0]!.homeworkRate = '4';
+      w.rows[0]!.dailyTest = code;
+      const res = await runCli(
+        ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'B'],
+        makeOverrides(w, dir),
+      );
+      expect(res.exitCode, `dailyTest=${code}`).toBe(EXIT_REFUSED);
+      const json = JSON.parse(res.stdout);
+      expect(json.reasonCode).toBe('report_field_needs_teacher');
+      expect(json.checked).toContain('daily_test');
+      expect(json.checked).not.toContain('homework_rate');
+    }
+
+    // Supplying only the two ungrounded codes via --report-input succeeds while still prefilling the 3 verbatim fields!
+    const wBoth = makeWorld();
+    wBoth.rows[0]!.homeworkRate = '5';
+    wBoth.rows[0]!.dailyTest = '9';
+    const partialPath = writeReportInput(dir, { homework_rate: 'A+', daily_test: '90점' }, 'codes-only.json');
+    const okRes = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'C', '--report-input', partialPath],
+      makeOverrides(wBoth, dir),
     );
-    expect(partialRes.exitCode).toBe(EXIT_REFUSED);
-    const partialJson = JSON.parse(partialRes.stdout);
-    expect(partialJson.reasonCode).toBe('report_field_needs_teacher');
-    expect(partialJson.checked).toContain('total_eval');
-    expect(partialJson.checked).not.toContain('clg_name_out');
+    expect(okRes.exitCode).toBe(EXIT_OK);
+    const okJson = JSON.parse(okRes.stdout);
+    expect(okJson.data.form.homework_rate).toBe('A+');
+    expect(okJson.data.form.daily_test).toBe('90점');
+    expect(okJson.data.form.progress_class).toBe('- Synthetic Book 1-1 completed');
+    expect(okJson.data.form.total_eval).toBe('4');
+    expect(okJson.data.totalEval).toEqual({ code: '4', label: 'C' });
+    expect(okJson.data.fieldSources.byField.homework_rate).toBe('teacher_input');
+    expect(okJson.data.fieldSources.byField.daily_test).toBe('teacher_input');
+    expect(okJson.data.fieldSources.byField.progress_class).toBe('row_verbatim');
+    expect(okJson.data.fieldSources.byField.total_eval).toBe('teacher_flag');
   });
 
-  test('plan refuses study_report_already_created, no_record_on_date, dailyrecord_not_saved, report_control_missing, report_target_drift, and report_target_ambiguous', async () => {
+  test('total_eval must be explicitly chosen by teacher (1..4 / A+|A|B|C), refuses omitted, 0, -선택-, free text, or flag/file conflict', async () => {
     const dir = makeTempDir();
-    const inputPath = writeReportInput(dir, unverifiedReportFields());
+    const w = makeWorld();
+    const clgOnlyPath = writeReportInput(dir, { clg_name_out: 'Synthetic Academy Branch' }, 'clg-only.json');
+
+    // Omitting total_eval refuses report_field_needs_teacher naming only total_eval (everything else grounded!)
+    const missing = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', clgOnlyPath],
+      makeOverrides(w, dir),
+    );
+    expect(missing.exitCode).toBe(EXIT_REFUSED);
+    const missingJson = JSON.parse(missing.stdout);
+    expect(missingJson.reasonCode).toBe('report_field_needs_teacher');
+    expect(missingJson.checked).toContain('total_eval');
+    expect(missingJson.checked).not.toContain('progress_class');
+    expect(missingJson.checked).not.toContain('today_homework');
+    expect(missingJson.checked).not.toContain('word_delivere');
+    expect(missingJson.checked).not.toContain('homework_rate');
+    expect(missingJson.checked).not.toContain('daily_test');
+    expect(missingJson.checked).not.toContain('clg_name_out');
+
+    // Invalid total_eval values (including 0 and -선택-) refuse daily_report_form_invalid with 0 LMS calls
+    for (const bad of ['0', '-선택-', '', 'D', 'B+', '5', 'Solid lesson mastery.']) {
+      const wBad = makeWorld();
+      const res = await runCli(
+        ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', bad, '--report-input', clgOnlyPath],
+        makeOverrides(wBad, dir),
+      );
+      expect(res.exitCode, `bad total_eval=${bad}`).toBe(EXIT_REFUSED);
+      expect(JSON.parse(res.stdout).reasonCode).toBe('daily_report_form_invalid');
+      expect(wBad.lmsReads).toHaveLength(0);
+    }
+
+    // Valid total_eval via --report-input (label or wire code)
+    const viaInputPath = writeReportInput(dir, { clg_name_out: 'Synthetic Academy Branch', total_eval: 'b' }, 'with-eval.json');
+    const viaInput = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', viaInputPath],
+      makeOverrides(w, dir),
+    );
+    expect(viaInput.exitCode).toBe(EXIT_OK);
+    const viaInputJson = JSON.parse(viaInput.stdout);
+    expect(viaInputJson.data.form.total_eval).toBe('3');
+    expect(viaInputJson.data.totalEval).toEqual({ code: '3', label: 'B' });
+    expect(viaInputJson.data.fieldSources.byField.total_eval).toBe('teacher_input');
+
+    // Conflict between --total-eval and --report-input.total_eval refuses with 0 LMS calls
+    const wConflict = makeWorld();
+    const conflict = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A+', '--report-input', viaInputPath],
+      makeOverrides(wConflict, dir),
+    );
+    expect(conflict.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(conflict.stdout).reasonCode).toBe('daily_report_form_invalid');
+    expect(wConflict.lmsReads).toHaveLength(0);
+  });
+
+  test('clg_name_out can be obtained once via guarded --clg-from-date (report_seq > 0), is scoped per collegeKey, and refuses report_seq 0 / foreign teacher / missing source', async () => {
+    const dir = makeTempDir();
+
+    // 1. Without cache or any clg source, plan refuses report_field_needs_teacher naming clg_name_out
+    const wNoClg = makeWorld();
+    const noClg = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A'],
+      makeOverrides(wNoClg, dir),
+    );
+    expect(noClg.exitCode).toBe(EXIT_REFUSED);
+    const noClgJson = JSON.parse(noClg.stdout);
+    expect(noClgJson.reasonCode).toBe('report_field_needs_teacher');
+    expect(noClgJson.checked).toContain('clg_name_out');
+    expect(noClgJson.checked).not.toContain('total_eval');
+
+    // 2. --clg-from-date pointing to a date whose row has report_seq=0 refuses study_report_not_created with 0 DailyReport GETs
+    const wZero = makeWorld({
+      rowsByDate: {
+        [PRIOR_DATE]: [
+          {
+            studentKey: '77001',
+            studentName: 'Student Alpha',
+            courseKey: '3001',
+            recordKey: '5401',
+            membershipKey: '3101',
+            attendance: 'Y',
+            progress: '- Prior',
+            homework: '',
+            lessonMemo: '',
+            dailyTest: '0',
+            homeworkRate: '4',
+            reportSeq: '0',
+          },
+        ],
+      },
+    });
+    const zeroSeed = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-date', PRIOR_DATE],
+      makeOverrides(wZero, dir),
+    );
+    expect(zeroSeed.exitCode).toBe(EXIT_UNAVAILABLE);
+    expect(JSON.parse(zeroSeed.stdout).reasonCode).toBe('study_report_not_created');
+    expect(wZero.lmsReads.filter((r) => r.path === COURSE_COMMON_SERVLET_PATH)).toHaveLength(0);
+
+    // 3. --clg-from-date pointing to a date with created report_seq=6600 fetches guarded DailyReport GET once and caches per collegeKey
+    const wLive = makeWorld();
+    const liveSeed = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-date', PRIOR_DATE],
+      makeOverrides(wLive, dir),
+    );
+    expect(liveSeed.exitCode).toBe(EXIT_OK);
+    const liveJson = JSON.parse(liveSeed.stdout);
+    expect(liveJson.data.form.clg_name_out).toBe('Synthetic Academy Branch');
+    expect(liveJson.data.fieldSources.byField.clg_name_out).toBe('daily_report_window_live');
+    const windowGets = wLive.lmsReads.filter((r) => r.path === COURSE_COMMON_SERVLET_PATH);
+    expect(windowGets).toHaveLength(1);
+    expect(windowGets[0]!.method).toBe('GET');
+    expect(windowGets[0]!.search).toContain('reqCmd=DailyReport');
+    expect(windowGets[0]!.search).toContain('report_seq=6600');
+    expect(windowGets[0]!.search).toContain(`the_date=${PRIOR_DATE}`);
+
+    // 4. Cached entry is bound to collegeKey 88001: a different collegeKey (88002) MUST NOT inherit it
+    const otherCollegePrincipal: AcademyPrincipal = { ...PRINCIPAL, collegeKey: '88002' };
+    const wOtherClg = makeWorld();
+    const otherClgTransport: SourceTransport = async (url, init) => {
+      const resp = await createLmsTransport(wOtherClg)(url, init);
+      const text = await resp.text();
+      return new Response(text.replaceAll('value="88001"', 'value="88002"'), {
+        status: resp.status,
+        headers: resp.headers,
+      });
+    };
+    const otherClgRes = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A'],
+      {
+        ...makeOverrides(wOtherClg, dir, BASE_TIME, otherCollegePrincipal),
+        transport: otherClgTransport,
+      },
+    );
+    expect(otherClgRes.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(otherClgRes.stdout).reasonCode).toBe('report_field_needs_teacher');
+    expect(JSON.parse(otherClgRes.stdout).checked).toContain('clg_name_out');
+
+    // 5. --clg-from-html with report_seq=0 or foreign tutor_pri_no refuses before any LMS call
+    const dir2 = makeTempDir();
+    const zeroHtml = writeExistingReportHtml(dir2, { reportSeq: '0' }, 'zero.html');
+    const wZeroHtml = makeWorld();
+    const zeroHtmlRes = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-html', zeroHtml],
+      makeOverrides(wZeroHtml, dir2),
+    );
+    expect(zeroHtmlRes.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(zeroHtmlRes.stdout).reasonCode).toBe('studyreport_branch_unverified');
+    expect(wZeroHtml.lmsReads).toHaveLength(0);
+
+    const foreignHtml = writeExistingReportHtml(dir2, { tutorPriNo: '99999' }, 'foreign.html');
+    const wForeignHtml = makeWorld();
+    const foreignHtmlRes = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-html', foreignHtml],
+      makeOverrides(wForeignHtml, dir2),
+    );
+    expect(foreignHtmlRes.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(foreignHtmlRes.stdout).reasonCode).toBe('prior_teacher_scope_forbidden');
+    expect(wForeignHtml.lmsReads).toHaveLength(0);
+
+    // 6. Conflicting flags: both --clg-from-html and --clg-from-date, or --clg-from-student alone
+    const bothFlags = await runCli(
+      [
+        'studyreport',
+        'plan',
+        '--date',
+        DATE,
+        '--student',
+        '77001',
+        '--total-eval',
+        'A',
+        '--clg-from-html',
+        zeroHtml,
+        '--clg-from-date',
+        PRIOR_DATE,
+      ],
+      makeOverrides(makeWorld(), dir2),
+    );
+    expect(bothFlags.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(bothFlags.stdout).reasonCode).toBe('studyreport_plan_invalid');
+
+    const orphanStudent = await runCli(
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-student', '77001'],
+      makeOverrides(makeWorld(), dir2),
+    );
+    expect(orphanStudent.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(orphanStudent.stdout).reasonCode).toBe('studyreport_plan_invalid');
+  });
+
+  test('plan refuses study_report_already_created, no_record_on_date, dailyrecord_not_saved, report_control_missing, report_target_drift, report_target_ambiguous, and mismatched identity keys', async () => {
+    const dir = makeTempDir();
+    const inputPath = writeReportInput(dir, { clg_name_out: 'Synthetic Academy Branch' });
 
     // Already created
     const wCreated = makeWorld();
     wCreated.rows[0]!.reportSeq = '6601';
     const createdRes = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--report-input', inputPath],
       makeOverrides(wCreated, dir),
     );
     expect(createdRes.exitCode).toBe(EXIT_REFUSED);
@@ -361,7 +732,7 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     // No record on date
     const wEmpty = makeWorld({ rows: [] });
     const emptyRes = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--report-input', inputPath],
       makeOverrides(wEmpty, dir),
     );
     expect(emptyRes.exitCode).toBe(EXIT_UNAVAILABLE);
@@ -372,7 +743,7 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     wBlank.rows[0]!.attendance = '';
     wBlank.rows[0]!.progress = '   ';
     const blankRes = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--report-input', inputPath],
       makeOverrides(wBlank, dir),
     );
     expect(blankRes.exitCode).toBe(EXIT_REFUSED);
@@ -385,7 +756,7 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     const wNoCtrl = makeWorld();
     wNoCtrl.rows[0]!.reportSeq = null;
     const noCtrlRes = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--report-input', inputPath],
       makeOverrides(wNoCtrl, dir),
     );
     expect(noCtrlRes.exitCode).toBe(EXIT_UNAVAILABLE);
@@ -395,7 +766,7 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     const wDrift = makeWorld();
     wDrift.rows[0]!.reportControlStudentKey = '77009';
     const driftRes = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--report-input', inputPath],
       makeOverrides(wDrift, dir),
     );
     expect(driftRes.exitCode).toBe(EXIT_UNAVAILABLE);
@@ -405,7 +776,7 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
     const wMulti = makeWorld();
     wMulti.rows.push({ ...wMulti.rows[0]!, recordKey: '5502', membershipKey: '3102' });
     const multiRes = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--report-input', inputPath],
       makeOverrides(wMulti, dir),
     );
     expect(multiRes.exitCode).toBe(EXIT_REFUSED);
@@ -413,9 +784,9 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
 
     // Mismatched identity key in --report-input
     const wMismatch = makeWorld();
-    const badInputPath = writeReportInput(dir, { ...unverifiedReportFields(), report_seq: '6601' }, 'bad-seq.json');
+    const badInputPath = writeReportInput(dir, { clg_name_out: 'Synthetic Academy Branch', report_seq: '6601' }, 'bad-seq.json');
     const badSeqRes = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', badInputPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--report-input', badInputPath],
       makeOverrides(wMismatch, dir),
     );
     expect(badSeqRes.exitCode).toBe(EXIT_REFUSED);
@@ -425,14 +796,14 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
 
 // spec: specs/edu-ops/dailyrecord-alimtalk.md#R13
 describe('dailyrecord_alimtalk_r13_studyreport_save_approval_and_drift_gates', () => {
-  test('save refuses missing approval, wrong approval, tampered plan, and expired plan with 0 HTTP requests', async () => {
+  test('save refuses missing approval, wrong approval, tampered form, tampered expiresAt, invalid total_eval, expired plan, and foreign teacher with 0 HTTP requests', async () => {
     const dir = makeTempDir();
     const w = makeWorld();
-    const inputPath = writeReportInput(dir, unverifiedReportFields());
+    const htmlPath = writeExistingReportHtml(dir);
     const planPath = join(dir, 'sr-plan.json');
 
     const planned = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath, '--out', planPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-html', htmlPath, '--out', planPath],
       makeOverrides(w, dir, BASE_TIME),
     );
     expect(planned.exitCode).toBe(EXIT_OK);
@@ -459,10 +830,10 @@ describe('dailyrecord_alimtalk_r13_studyreport_save_approval_and_drift_gates', (
     expect(w.lmsReads.length).toBe(readsAfterPlan);
     expect(w.postForms).toHaveLength(0);
 
-    // 3. Tampered plan payload -> approval_plan_mismatch, 0 HTTP
+    // 3. Tampered form.total_eval -> approval_plan_mismatch, 0 HTTP
     const tamperedPath = join(dir, 'tampered.json');
     const rawPlan = JSON.parse(readFileSync(planPath, 'utf8'));
-    rawPlan.form.total_eval = 'Tampered after approval';
+    rawPlan.form.total_eval = '1';
     writeFileSync(tamperedPath, JSON.stringify(rawPlan));
     const tampered = await runCli(
       ['studyreport', 'save', '--plan', tamperedPath, '--approve', planSha],
@@ -473,7 +844,35 @@ describe('dailyrecord_alimtalk_r13_studyreport_save_approval_and_drift_gates', (
     expect(w.lmsReads.length).toBe(readsAfterPlan);
     expect(w.postForms).toHaveLength(0);
 
-    // 4. Expired plan (>15m) -> approval_expired, 0 HTTP
+    // 4. Plan tampered with total_eval = '0' -> studyreport_plan_invalid, 0 HTTP
+    const zeroEvalPath = join(dir, 'zero-eval.json');
+    const zeroEvalPlan = JSON.parse(readFileSync(planPath, 'utf8'));
+    zeroEvalPlan.form.total_eval = '0';
+    writeFileSync(zeroEvalPath, JSON.stringify(zeroEvalPlan));
+    const zeroEval = await runCli(
+      ['studyreport', 'save', '--plan', zeroEvalPath, '--approve', planSha],
+      makeOverrides(w, dir, BASE_TIME + 1000),
+    );
+    expect(zeroEval.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(zeroEval.stdout).reasonCode).toBe('studyreport_plan_invalid');
+    expect(w.lmsReads.length).toBe(readsAfterPlan);
+    expect(w.postForms).toHaveLength(0);
+
+    // 5. Tampered expiresAt (extending an expired plan forward) -> approval_plan_mismatch, 0 HTTP!
+    const extendedPath = join(dir, 'extended-expiry.json');
+    const extendedPlan = JSON.parse(readFileSync(planPath, 'utf8'));
+    extendedPlan.expiresAt = new Date(BASE_TIME + STUDYREPORT_PLAN_TTL_MS + 3_600_000).toISOString();
+    writeFileSync(extendedPath, JSON.stringify(extendedPlan));
+    const extended = await runCli(
+      ['studyreport', 'save', '--plan', extendedPath, '--approve', planSha],
+      makeOverrides(w, dir, BASE_TIME + STUDYREPORT_PLAN_TTL_MS + 60_000),
+    );
+    expect(extended.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(extended.stdout).reasonCode).toBe('approval_plan_mismatch');
+    expect(w.lmsReads.length).toBe(readsAfterPlan);
+    expect(w.postForms).toHaveLength(0);
+
+    // 6. Expired plan (>15m) -> approval_expired, 0 HTTP
     const expired = await runCli(
       ['studyreport', 'save', '--plan', planPath, '--approve', planSha],
       makeOverrides(w, dir, BASE_TIME + STUDYREPORT_PLAN_TTL_MS + 1000),
@@ -482,16 +881,33 @@ describe('dailyrecord_alimtalk_r13_studyreport_save_approval_and_drift_gates', (
     expect(JSON.parse(expired.stdout).reasonCode).toBe('approval_expired');
     expect(w.lmsReads.length).toBe(readsAfterPlan);
     expect(w.postForms).toHaveLength(0);
+
+    // 7. Foreign teacher executing valid approved unexpired plan -> prior_teacher_scope_forbidden, 0 HTTP!
+    const foreignPrincipal: AcademyPrincipal = {
+      teacherLabel: 'Foreign Teacher',
+      teacherKey: '99002',
+      collegeKey: '88001',
+    };
+    const foreign = await runCli(
+      ['studyreport', 'save', '--plan', planPath, '--approve', planSha],
+      makeOverrides(w, dir, BASE_TIME + 1000, foreignPrincipal),
+    );
+    expect(foreign.exitCode).toBe(EXIT_REFUSED);
+    const foreignJson = JSON.parse(foreign.stdout);
+    expect(foreignJson.causeClass).toBe('permission_block');
+    expect(foreignJson.reasonCode).toBe('prior_teacher_scope_forbidden');
+    expect(w.lmsReads.length).toBe(readsAfterPlan);
+    expect(w.postForms).toHaveLength(0);
   });
 
   test('save re-reads DailyRecord and refuses report_target_drift or study_report_already_created with 0 write POSTs', async () => {
     const dir = makeTempDir();
     const w = makeWorld();
-    const inputPath = writeReportInput(dir, unverifiedReportFields());
+    const htmlPath = writeExistingReportHtml(dir);
     const planPath = join(dir, 'sr-plan.json');
 
     const planned = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath, '--out', planPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-html', htmlPath, '--out', planPath],
       makeOverrides(w, dir, BASE_TIME),
     );
     const planSha = JSON.parse(planned.stdout).data.planSha256 as string;
@@ -523,16 +939,17 @@ describe('dailyrecord_alimtalk_r13_studyreport_save_approval_and_drift_gates', (
 
 // spec: specs/edu-ops/dailyrecord-alimtalk.md#R14
 describe('dailyrecord_alimtalk_r14_studyreport_save_one_post_readback_and_next_step', () => {
-  test('approved save sends exactly one SetDailyReportData POST, confirms DailyReportView and live DailyRecord readback, sends 0 Alimtalks, prints next alimtalk plan command, and emits zero PII', async () => {
+  test('approved save sends exactly one SetDailyReportData POST with prefilled fields and wire total_eval, confirms DailyReportView and live DailyRecord readback, sends 0 Alimtalks, prints next alimtalk plan command, and emits zero PII', async () => {
     const dir = makeTempDir();
     const w = makeWorld();
-    const inputPath = writeReportInput(dir, unverifiedReportFields());
+    const htmlPath = writeExistingReportHtml(dir);
     const planPath = join(dir, 'sr-plan.json');
 
     const planned = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath, '--out', planPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-html', htmlPath, '--out', planPath],
       makeOverrides(w, dir, BASE_TIME),
     );
+    expect(planned.exitCode).toBe(EXIT_OK);
     const planSha = JSON.parse(planned.stdout).data.planSha256 as string;
 
     const saved = await runCli(
@@ -572,6 +989,13 @@ describe('dailyrecord_alimtalk_r14_studyreport_save_one_post_readback_and_next_s
     expect(posted.get('stu_pri_no')).toBe('77001');
     expect(posted.get('record_seq')).toBe('5501');
     expect(posted.get('cm_seq')).toBe('3101');
+    expect(posted.get('clg_name_out')).toBe('Synthetic Academy Branch');
+    expect(posted.get('progress_class')).toBe('- Synthetic Book 1-1 completed');
+    expect(posted.get('homework_rate')).toBe('A');
+    expect(posted.get('daily_test')).toBe('미실시');
+    expect(posted.get('today_homework')).toBe('- 2031-03-05까지\n- Synthetic Book 1-2 p.10-12');
+    expect(posted.get('word_delivere')).toBe('- Steady focus today.');
+    expect(posted.get('total_eval')).toBe('2');
     expect(w.gets).toHaveLength(1);
     expect(w.gets[0]).toContain('reqCmd=DailyReportView');
     expect(w.gets[0]).toContain('report_seq=6601');
@@ -588,10 +1012,10 @@ describe('dailyrecord_alimtalk_r15_studyreport_save_unverified_zero_retries', ()
   async function planAndSaveWith(over: Partial<StudyReportWorld>) {
     const dir = makeTempDir();
     const w = makeWorld(over);
-    const inputPath = writeReportInput(dir, unverifiedReportFields());
+    const htmlPath = writeExistingReportHtml(dir);
     const planPath = join(dir, 'sr-plan.json');
     const planned = await runCli(
-      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', inputPath, '--out', planPath],
+      ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--total-eval', 'A', '--clg-from-html', htmlPath, '--out', planPath],
       makeOverrides(w, dir, BASE_TIME),
     );
     const planSha = JSON.parse(planned.stdout).data.planSha256 as string;
@@ -668,17 +1092,22 @@ describe('dailyrecord_alimtalk_r15_studyreport_save_unverified_zero_retries', ()
 });
 
 describe('studyreport CLI help and uid 10000 worker delegation', () => {
-  test('help text documents studyreport plan and save without _review boilerplate', async () => {
+  test('help text documents studyreport plan prefill flags and save without _review boilerplate', async () => {
     const general = await runCli(['--help']);
     expect(general.exitCode).toBe(EXIT_OK);
     expect(general.stdout).toContain('studyreport plan');
+    expect(general.stdout).toContain('--total-eval');
     expect(general.stdout).toContain('studyreport save');
     expect(general.stdout).toContain('study_report_already_created');
     expect(general.stdout).toContain('report_field_needs_teacher');
 
     const planHelp = await runCli(['studyreport', 'plan', '--help']);
     expect(planHelp.exitCode).toBe(EXIT_OK);
+    expect(planHelp.stdout).toContain('--total-eval');
     expect(planHelp.stdout).toContain('--report-input');
+    expect(planHelp.stdout).toContain('--clg-from-html');
+    expect(planHelp.stdout).toContain('--clg-from-date');
+    expect(planHelp.stdout).toContain('--clg-from-student');
     expect(planHelp.stdout).toContain('--out');
 
     const saveHelp = await runCli(['studyreport', 'save', '--help']);
@@ -687,14 +1116,29 @@ describe('studyreport CLI help and uid 10000 worker delegation', () => {
     expect(saveHelp.stdout).toContain('--approve');
   });
 
-  test('root delegates studyreport plan/save to uid 10000 worker and resolves path flags', () => {
+  test('root delegates studyreport plan/save to uid 10000 worker and resolves path flags including --clg-from-html', () => {
     expect(shouldDelegateToWorker(['studyreport', 'plan', '--date', DATE, '--student', '77001'], 0)).toBe(true);
     expect(shouldDelegateToWorker(['studyreport', 'save', '--plan', '/var/lib/academy-read/edu-ops/files/p.json'], 0)).toBe(true);
     expect(shouldDelegateToWorker(['studyreport', '--help'], 0)).toBe(false);
 
     expect(
       prepareWorkerArgs(
-        ['studyreport', 'plan', '--date', DATE, '--student', '77001', '--report-input', 'in.json', '--out', 'out.json'],
+        [
+          'studyreport',
+          'plan',
+          '--date',
+          DATE,
+          '--student',
+          '77001',
+          '--total-eval',
+          'A',
+          '--report-input',
+          'in.json',
+          '--clg-from-html',
+          'existing.html',
+          '--out',
+          'out.json',
+        ],
         '/var/lib/academy-read/edu-ops/files',
       ),
     ).toEqual([
@@ -704,11 +1148,19 @@ describe('studyreport CLI help and uid 10000 worker delegation', () => {
       DATE,
       '--student',
       '77001',
+      '--total-eval',
+      'A',
       '--report-input',
       '/var/lib/academy-read/edu-ops/files/in.json',
+      '--clg-from-html',
+      '/var/lib/academy-read/edu-ops/files/existing.html',
       '--out',
       '/var/lib/academy-read/edu-ops/files/out.json',
     ]);
+
+    expect(() =>
+      prepareWorkerArgs(['studyreport', 'plan', '--clg-from-html', '/root/sr.html'], '/tmp'),
+    ).toThrow('worker_path_inaccessible');
 
     expect(() =>
       prepareWorkerArgs(['studyreport', 'save', '--plan', '/root/sr.json', '--approve', 'a'.repeat(64)], '/tmp'),

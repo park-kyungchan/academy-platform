@@ -553,18 +553,23 @@ Flags:
   --out <file>           New 0600 output file; refuses existing file (as root under /var/lib/academy-read/edu-ops/files/)
 
 Refusal codes: studyreport_view_invalid, studyreport_view_path_invalid, studyreport_view_path_forbidden, write_forbidden, output_exists, no_record_on_date, report_target_ambiguous.`,
-  'studyreport plan': `Usage: edu-ops studyreport plan --date <YYYY-MM-DD> --student <name|key> [--report-input <file>] [--out <file>]
+  'studyreport plan': `Usage: edu-ops studyreport plan --date <YYYY-MM-DD> --student <name|key> --total-eval <A+|A|B|C|1|2|3|4> [flags]
 
-Forced live DailyRecord read + 14-field #dailyForm validation -> emits deterministic planSha256 valid 15m (0 writes).
+Forced live DailyRecord read + 14-field #dailyForm prefill & validation -> emits planSha256 bound to form, row snapshot, and 15m expiresAt (0 writes).
+Prefills verbatim text fields (progress_class, today_homework, word_delivere) and observed code renderings (homework_rate: 4 -> A; daily_test: 0 -> 미실시) from the row; refuses ungrounded codes/fields rather than guessing.
 Sends NOTHING to parents.
 
 Flags:
-  --date <YYYY-MM-DD>    Lesson date (required)
-  --student <name|key>   Student key or name (required)
-  --report-input <file>  JSON file with DailyReportFormInput fields (required for unverified #dailyForm fields)
-  --out <file>           Save plan JSON (mode 0600)
+  --date <YYYY-MM-DD>       Lesson date (required)
+  --student <name|key>      Student key or name (required)
+  --total-eval <choice>     Teacher's explicit overall evaluation every time: A+|A|B|C or 1|2|3|4 (1=A+, 2=A, 3=B, 4=C; 0/-선택- refused; may also be supplied in --report-input)
+  --report-input <file>     Optional JSON file for ungrounded assessment codes, clg_name_out, total_eval, or explicit teacher overrides
+  --clg-from-html <file>    Saved #dailyForm HTML of an existing StudyReport (report_seq > 0, from studyreport view) to extract & cache clg_name_out once per collegeKey (0 extra LMS calls)
+  --clg-from-date <date>    Date with an existing created StudyReport (report_seq > 0) to read clg_name_out once via guarded DailyReport GET and cache per collegeKey (never opens report_seq 0)
+  --clg-from-student <s|k>  Optional student selector for --clg-from-date (default: --student)
+  --out <file>              Save plan JSON (mode 0600)
 
-Refusal codes: no_record_on_date, study_report_already_created, dailyrecord_not_saved, report_control_missing, report_target_drift, report_field_needs_teacher.`,
+Refusal codes: no_record_on_date, study_report_already_created, dailyrecord_not_saved, report_control_missing, report_target_drift, report_field_needs_teacher, daily_report_form_invalid, studyreport_branch_unverified.`,
   'studyreport save': `Usage: edu-ops studyreport save --plan <file> --approve <planSha256>
 
 Single-gate SetDailyReportData save (report_seq 0 -> positive report_seq; 0 auto-retries, DailyReportView + live DailyRecord readback).
@@ -926,8 +931,8 @@ Direct-API Read Commands (strictly read-only, 0 writes; pass --teacher <teacherK
   report official --view <v>            Direct JSON ReportViewServlet read
 
 Parent StudyReport & Alimtalk Dispatch Commands (single-gate --dry-run -> --approve):
-  studyreport plan --date <d> --student <name|key> [--report-input <f>] [--out <f>]
-                                        Forced live read + 14-field #dailyForm preview -> planSha256 (0 writes; sends nothing)
+  studyreport plan --date <d> --student <name|key> --total-eval <A+|A|B|C|1|2|3|4> [--report-input <f>] [--clg-from-html <f>|--clg-from-date <d>] [--out <f>]
+                                        Forced live read + grounded #dailyForm prefill -> planSha256 (0 writes; sends nothing)
   studyreport save --plan <f> --approve <sha256>
                                         Create StudyReport (SetDailyReportData, 0 auto-retries, readback; sends nothing) -> alimtalk plan
   studyreport view (--date <d> --student <name|key> | --report-seq <n> --get <path>) --out <f>
@@ -969,7 +974,7 @@ Lesson Run & Printing (gated):
 
 Key Refusal Codes (structured JSON with causeClass/reasonCode/checked/nextAction; never auto-retry unchanged):
   study_report_already_created StudyReport already exists on this DailyRecord row (update out of scope; use alimtalk plan)
-  report_field_needs_teacher   One or more unverified #dailyForm fields must be supplied via --report-input <file>
+  report_field_needs_teacher   One or more ungrounded/required #dailyForm fields (total_eval, clg_name_out, or unobserved assessment codes) need teacher input
   alimtalk_already_sent      Duplicate StudyReport dispatch blocked unless --allow-resend is explicitly approved
   alimtalk_not_cancellable   Already-delivered Alimtalk cannot be cancelled (only scheduled/reserved rows)
   class_target_deferred      Class-wide exam assign is refused; pass individual student keys (iden=1)
@@ -1792,7 +1797,16 @@ export async function runCli(
         if (sub === 'plan') {
           const parsed = parseFlagsStrict(subRest, {
             booleans: new Set(['dry-run']),
-            values: new Set(['date', 'student', 'report-input', 'out']),
+            values: new Set([
+              'date',
+              'student',
+              'total-eval',
+              'report-input',
+              'clg-from-html',
+              'clg-from-date',
+              'clg-from-student',
+              'out',
+            ]),
           });
           format = resolveOutputFormat(parsed.flags);
           assertMaxPositionals(parsed.positionals, 0, 'studyreport plan');
@@ -1800,11 +1814,16 @@ export async function runCli(
             {
               reader: () => buildRuntime(parsed.flags),
               alimtalk: buildAlimtalkRuntime(parsed.flags),
+              storeDir: preStoreDir,
             },
             {
               date: strFlag(parsed.flags, 'date') ?? '',
               student: strFlag(parsed.flags, 'student') ?? '',
+              totalEval: strFlag(parsed.flags, 'total-eval'),
               reportInputPath: strFlag(parsed.flags, 'report-input'),
+              clgFromHtmlPath: strFlag(parsed.flags, 'clg-from-html'),
+              clgFromDate: strFlag(parsed.flags, 'clg-from-date'),
+              clgFromStudent: strFlag(parsed.flags, 'clg-from-student'),
               outPath: strFlag(parsed.flags, 'out'),
             },
           );
