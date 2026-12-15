@@ -26,6 +26,8 @@ export const DISPATCH_KEYS=['reqCmd','p_process'] as const;
  * write operation of the client (`SetCismContentData`, `SaveTestPool`, `SaveLectureUseLog`, the journal `udt*` and `Set*` selectors, the exam saves) is absent on purpose. */
 const READ_SUPPLEMENT:readonly {path:string;operation:string;method:'GET'|'POST'}[]=[
   {path:'/servlet/controller.cct.tutor.CourseScheduleServlet',operation:'SelSglRecord',method:'GET'},
+  /** The StudyReport window the DayRecord page's `onDailyReport` opens (a form page; the save is `SetDailyReportData`). Read with an existing `report_seq` only: what the LMS does when it is opened with `report_seq` 0 is not proven. */
+  {path:'/servlet/controller.cct.common.CourseCommonServlet',operation:'DailyReport',method:'GET'},
   {path:'/servlet/controller.common.TestPageShowServlet',operation:'CategoryList',method:'GET'},
   {path:'/servlet/controller.common.TestPageShowExServlet',operation:'GetLectureList',method:'GET'},
   {path:'/servlet/controller.common.TestPageShowExServlet',operation:'GetLectureListLog',method:'GET'},
