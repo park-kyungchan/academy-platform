@@ -130,6 +130,16 @@ import {
 import type { CommandRunner } from './raster-pdf.ts';
 import type { ClinicPaperBackend } from './clinic-service.ts';
 import {
+  clinicApprovalsDir,
+  loadClinicPlan,
+  parseCustomPatListJson,
+  runClinicPlan,
+  runClinicReconcile,
+  runClinicSave,
+  type ClinicCommandOptions,
+} from './clinic.ts';
+import type { ClinicMode, ExpectedWireHashes } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts';
+import {
   EDU_OPS_VERSION,
   EXIT_OK,
   EXIT_REFUSED,
@@ -195,6 +205,15 @@ export interface CliRuntimeOverrides {
   cism?: {
     storeRoot?: string;
     backend?: CismBackend;
+  };
+  /** Tests only: standalone `clinic plan|save|reconcile` overrides. */
+  clinic?: {
+    ledgerPath?: string | null;
+    reprintRoot?: string | null;
+    evidenceRoot?: string | null;
+    approvalsDir?: string;
+    backend?: ClinicPaperBackend;
+    expectedWireHashes?: ExpectedWireHashes;
   };
   /** Tests only: the IPP transport, clock, sleep, poppler runner and config files of `print`. */
   print?: {
@@ -891,6 +910,8 @@ One student's lesson run with two gates (specs/edu-ops/lesson-and-print.md).
     --date <YYYY-MM-DD>       Lesson date (default: today, Asia/Seoul)
     --since <YYYY-MM-DD>      Clinic candidate window start (default: date - 14 days)
     --clinic-items <min>-<max> Take whole sections newest first up to this many predicted items
+    --clinic-mode multiply|divide  Clinic generation mode for G1 (default: multiply)
+    --clinic-count <n>        Count per clinic (multiply: 1..20 default 1; divide: 1..100 default 10)
     --dt-max-reads <n>        Paper headers read at most for the DT/ZT search (default 16; cache first)
     --out <file>              Write the plan (new 0600 file; as root under /var/lib/academy-read/edu-ops/files/)
   apply --plan <f> --gate G1 --approve <G1 planSha256>
@@ -902,6 +923,27 @@ One student's lesson run with two gates (specs/edu-ops/lesson-and-print.md).
     --dispose d4|d2|d6|line   Merged clinic layout (default d4)
     --target auto|pc|gcp      PDF router target
     --no-render               Save the clinics only`,
+  clinic: `Usage: edu-ops clinic <plan|save|reconcile> [flags]
+
+Gated clinic (multiply|divide|custom) and wrong-note (book_incorrect) paper writes (specs/edu-ops/clinic-paper.md).
+
+Subcommands:
+  plan                   Read-only review & plan -> emits planSha256 (0 writes; honors shared gated-write ledger)
+  save                   Single-gate save (--plan <f> --approve <sha256>; 1 POST, 0 auto-retries, readback, reprint cache)
+  reconcile              Read-only reconciliation of open attempts on the shared ledger (--plan <f>)
+
+Run "edu-ops clinic <subcommand> --help" for subcommand flags.`,
+  'clinic plan': `Usage:
+  edu-ops clinic plan <student> --testing-no <n> [--mode multiply|divide|custom] [--similar-count <n>] [--pat-list <json> | --pat-list-json <json>] [--advance] [--advance-count <n>] [--no-similar] [--out <plan.json>]
+  edu-ops clinic plan <student> --course-key <k> --book-no <n> [--testing-nos <n1,n2,...>] [--out <plan.json>]
+
+Read-only clinic/wrong-note review (0 writes): validates scope, checks shared ledger, observes wire hash, and writes planSha256 (valid 15 minutes).`,
+  'clinic save': `Usage: edu-ops clinic save --plan <plan.json> --approve <planSha256>
+
+Execute approved clinic/wrong-note save (1 POST, 0 auto-retries, read-only readback, permanent reprint cache).`,
+  'clinic reconcile': `Usage: edu-ops clinic reconcile --plan <plan.json>
+
+Strictly read-only reconciliation of open attempts on the shared gated-write ledger (0 writes).`,
   print: `Usage: edu-ops print plan --file <pdf>... | print apply --plan <f> --approve <sha> | print status [--printer]
 
 Prints local PDFs on the academy IPP printer through the teacher PC (specs/edu-ops/lesson-and-print.md).
@@ -1001,6 +1043,7 @@ Parent StudyReport & Alimtalk Dispatch Commands (single-gate --dry-run -> --appr
   alimtalk cancel --alim-key <k>        Cancel scheduled (reserved) Alimtalk (--dry-run | --approve; delivered -> alimtalk_not_cancellable)
 
 Interactive Monthly Exam Commands (fa testgubun: 1161=현행 월말평가, 1260=선행 월말평가; decoupled Save/Assign):
+  clinic plan|save|reconcile            Gated clinic (multiply|divide|custom) and wrong-note paper writes (plan -> approve -> save)
   exam draft --test-name <n> --test-gubun <1161|1260> [--target-count <n>]
                                         Create local JSON blueprint (max 60 items) with preview URLs & balance (0 writes)
   exam curate --draft <f> [--ops <f>]   Deterministic add/remove/swap/reorder/set_points curation (max 60 items, 100-pt check; 0 writes)
@@ -2442,7 +2485,7 @@ export async function runCli(
         if (sub === 'plan') {
           const parsed = parseFlagsStrict(rest.slice(1), {
             booleans: new Set(),
-            values: new Set(['date', 'since', 'clinic-items', 'dt-max-reads', 'out', 'student-key', 'student-name']),
+            values: new Set(['date', 'since', 'clinic-items', 'clinic-mode', 'clinic-count', 'dt-max-reads', 'out', 'student-key', 'student-name']),
           });
           format = resolveOutputFormat(parsed.flags);
           assertMaxPositionals(parsed.positionals, 1, 'lesson plan');
@@ -2461,12 +2504,23 @@ export async function runCli(
             if (!m || Number(m[1]) < 1 || Number(m[1]) > Number(m[2])) refuse('invalid_input', 'clinic_items_invalid', ['--clinic-items'], 'Use --clinic-items <min>-<max>, e.g. 10-15.');
             range = { min: Number(m[1]), max: Number(m[2]) };
           }
+          const clinicModeRaw = strFlag(parsed.flags, 'clinic-mode');
+          let clinicMode: 'multiply' | 'divide' | undefined;
+          if (clinicModeRaw !== undefined) {
+            if (clinicModeRaw !== 'multiply' && clinicModeRaw !== 'divide') {
+              refuse('invalid_input', 'clinic_mode_invalid', ['--clinic-mode'], 'Use --clinic-mode multiply|divide (for custom pattern lists use "edu-ops clinic plan --mode custom").');
+            }
+            clinicMode = clinicModeRaw;
+          }
+          const clinicCount = intFlag(parsed.flags, 'clinic-count');
           const out = strFlag(parsed.flags, 'out');
           const plan = await runLessonPlan(buildRuntime(parsed.flags), {
             ...sel,
             date: strFlag(parsed.flags, 'date'),
             since,
             range,
+            clinicMode,
+            clinicCount,
             dtMaxReads: intFlag(parsed.flags, 'dt-max-reads'),
             ...('ledgerPath' in lessonOpts ? { ledgerPath: lessonOpts.ledgerPath } : {}),
             ...('reprintRoot' in lessonOpts ? { reprintRoot: lessonOpts.reprintRoot } : {}),
@@ -2551,6 +2605,133 @@ export async function runCli(
           return finishWrite('lesson apply', lessonApplyAnswer(plan, stage, outputs), stage.uncertain ? 'clinic_save_unverified' : null);
         }
         refuse('invalid_input', 'unknown_subcommand', ['lesson'], 'Use "edu-ops lesson plan <student>" or "edu-ops lesson apply --plan <f> --gate G1 --approve <sha>".');
+      }
+
+      // ---- clinic plan|save|reconcile ----
+      if (cmd === 'clinic') {
+        const sub = rest[0];
+        const clinicOpts: ClinicCommandOptions = {
+          ...(overrides.clinic && 'ledgerPath' in overrides.clinic ? { ledgerPath: overrides.clinic.ledgerPath } : {}),
+          ...(overrides.clinic && 'reprintRoot' in overrides.clinic ? { reprintRoot: overrides.clinic.reprintRoot } : {}),
+          ...(overrides.clinic && 'evidenceRoot' in overrides.clinic ? { evidenceRoot: overrides.clinic.evidenceRoot } : {}),
+          ...(overrides.clinic?.approvalsDir !== undefined ? { approvalsDir: overrides.clinic.approvalsDir } : { approvalsDir: clinicApprovalsDir(preStoreDir) }),
+          ...(overrides.clinic?.backend ? { backend: overrides.clinic.backend } : {}),
+          ...(overrides.clinic?.expectedWireHashes ? { expectedWireHashes: overrides.clinic.expectedWireHashes } : {}),
+          ...(overrides.now ? { now: overrides.now } : {}),
+        };
+        if (sub === 'plan') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(['advance', 'no-similar']),
+            values: new Set([
+              'student-key',
+              'student-name',
+              'kind',
+              'testing-no',
+              'course-key',
+              'book-no',
+              'testing-nos',
+              'mode',
+              'similar-count',
+              'advance-count',
+              'pat-list',
+              'pat-list-json',
+              'out',
+            ]),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 1, 'clinic plan');
+          const sel = parseStudentSelectorArg(parsed.positionals[0]);
+          if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+          if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+          const testingNo = strFlag(parsed.flags, 'testing-no');
+          const courseKey = strFlag(parsed.flags, 'course-key');
+          const bookNo = strFlag(parsed.flags, 'book-no');
+          const kindRaw = strFlag(parsed.flags, 'kind');
+          const kind =
+            kindRaw === 'clinic' || kindRaw === 'book_incorrect'
+              ? kindRaw
+              : kindRaw !== undefined
+                ? refuse('invalid_input', 'clinic_input_invalid', ['--kind'], 'Use --kind clinic|book_incorrect.')
+                : courseKey !== undefined || bookNo !== undefined
+                  ? 'book_incorrect'
+                  : 'clinic';
+          const testingNosRaw = strFlag(parsed.flags, 'testing-nos');
+          const testingNos = testingNosRaw
+            ? testingNosRaw.split(',').map((s) => s.trim()).filter(Boolean)
+            : undefined;
+          const modeRaw = strFlag(parsed.flags, 'mode');
+          const patListPath = strFlag(parsed.flags, 'pat-list');
+          const patListJson = strFlag(parsed.flags, 'pat-list-json');
+          if (patListPath && patListJson) {
+            refuse('invalid_input', 'clinic_input_invalid', ['--pat-list', '--pat-list-json'], 'Pass --pat-list <file> or --pat-list-json <json>, not both.');
+          }
+          let patList;
+          if (patListPath || patListJson) {
+            let rawPat: unknown;
+            try {
+              rawPat = JSON.parse(patListPath ? readFileSync(patListPath, 'utf8') : patListJson!);
+            } catch {
+              refuse('invalid_input', 'clinic_input_invalid', [patListPath ?? '--pat-list-json'], 'Custom pattern list must be valid JSON.');
+            }
+            patList = parseCustomPatListJson(rawPat);
+          }
+          const isClinic = kind === 'clinic';
+          const clinicMode = isClinic ? ((modeRaw ?? (patList ? 'custom' : 'multiply')) as ClinicMode) : undefined;
+          const createAdvance = boolFlag(parsed.flags, 'advance') ? true : undefined;
+          const createSimilar = isClinic ? (boolFlag(parsed.flags, 'no-similar') ? false : true) : undefined;
+          const res = await runClinicPlan(
+            buildRuntime(parsed.flags),
+            {
+              student: sel.studentKey || sel.studentName ? sel : undefined,
+              kind,
+              testingNo,
+              courseKey,
+              bookNo,
+              testingNos,
+              clinicMode,
+              createSimilar,
+              similarCount: intFlag(parsed.flags, 'similar-count'),
+              createAdvance,
+              advanceCount: intFlag(parsed.flags, 'advance-count'),
+              patList,
+              outPath: strFlag(parsed.flags, 'out'),
+            },
+            clinicOpts,
+          );
+          return finish('clinic plan', res);
+        }
+        if (sub === 'save') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['plan', 'approve']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'clinic save');
+          const planPath = strFlag(parsed.flags, 'plan');
+          if (!planPath) refuse('invalid_input', 'clinic_plan_invalid', ['--plan'], 'Pass --plan <clinic plan file>.');
+          const approve = strFlag(parsed.flags, 'approve') ?? '';
+          const plan = loadClinicPlan(planPath);
+          const outcome = await runClinicSave(buildRuntime(parsed.flags), plan, approve, clinicOpts);
+          return finishWrite(
+            'clinic save',
+            outcome as unknown as Record<string, unknown>,
+            outcome.status === 'unverified' ? (outcome.reasonCode ?? 'clinic_save_unverified') : null,
+          );
+        }
+        if (sub === 'reconcile') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['plan']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'clinic reconcile');
+          const planPath = strFlag(parsed.flags, 'plan');
+          if (!planPath) refuse('invalid_input', 'clinic_plan_invalid', ['--plan'], 'Pass --plan <clinic plan file>.');
+          const plan = loadClinicPlan(planPath);
+          const res = await runClinicReconcile(buildRuntime(parsed.flags), plan, clinicOpts);
+          return finish('clinic reconcile', res);
+        }
+        refuse('invalid_input', 'unknown_subcommand', ['clinic'], 'Use "edu-ops clinic plan|save|reconcile".');
       }
 
       // ---- print plan|apply|status ----
