@@ -13,6 +13,12 @@ Read before preparing a lesson, making or printing a clinic paper, or counting i
 - Never estimate wrong counts from score x item count and never report them as facts.
 - Name each attempt with its date (`taken_date`) when listing wrong items or clinic candidates. An attempt of an earlier unit is reported as earlier work with its date, and a section the teacher judged complete is not proposed again (the teacher asked "1-2 필수예제는 예전 단원 아니야? 언제쯤 것이지?" when an old section was offered as today's).
 
+## Scores of attempts with 서술형 items
+- The server grades `des` (서술형) items as correct until the teacher grades them (`items[].result: O`, `score` = `maxScore`), so `score`, `correct_count` and `wrong_ordinals` of an attempt with 서술형 items are upper bounds. On 2026-12-15 an agent reported a 학력인증평가 as "서버 85점, 오답 1·4·7·13·14" and flagged a conflict with the DailyRecord's 62점; the 62점 was right (final score after the teacher graded the 6 서술형 items, 25~30, 4점 each), the server 85점 assumed them all correct.
+- Before quoting any score of an attempt, check `items[].type` for `des` (book sections can hold `des` items too). Then read `edu-academy-memory due` `written_grading` and `grades <slug>` (`score_of_record`): a `final` grade is the score; `서술형 채점 대기` is reported as such. Never present a server-vs-record difference as a "discrepancy" or a mistake of the record without this check.
+- The teacher's final score and the ordinals the teacher marked wrong in 서술형 are not on the server. Ask for them (one question) before a clinic is proposed from such an attempt, and record the final score with `edu-academy-memory grade ... --written --final-score` (the `due` command's `written_grading` then empties).
+- A parent-facing DailyRecord line gives the final score (`학력인증평가 응시, 결과 62점`) and never the words `채점`, `서버` or "서술형 정답 가정" (writing-rules T4).
+
 ## Similar clinics: how many items
 - `clinicMode: 'multiply'` with `similarCount` 1 (wire `similar.exam_cnt`) makes ONE similar item per pattern (`pat_no`) among the wrong items, not one per wrong item. A workbook type paper (one pattern) gives 1 item however many were wrong; a book section with wrongs in 5 patterns gives 5.
 - Predict: distinct `pat_no` of the wrong items (`examList[i].pat_no` of the paper). Confirm after save: the reprint cache entry (below) `printList[paper_type=similar].exam_list.length`. Report only the confirmed count.
