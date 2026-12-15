@@ -520,8 +520,12 @@ export async function runClinicSave(
 
   const reprintRoot = opts.reprintRoot === undefined ? DEFAULT_CLINIC_REPRINT_ROOT : opts.reprintRoot;
   let saved: Record<string, unknown>;
+  // Set only once ClinicPaperService.save runs: a failure before that point (owner session, login, student scope) has sent no
+  // write, so it releases the approval and refuses instead of reporting an unknown effect.
+  let saveInvoked = false;
   try {
     saved = await withClinicService(rt, 'write', opts, async (svc) => {
+      saveInvoked = true;
       return (await svc.save({
         reviewToken: plan.reviewToken,
         userApproved: true,
@@ -530,6 +534,11 @@ export async function runClinicSave(
       })) as Record<string, unknown>;
     });
   } catch (error) {
+    if (!saveInvoked) {
+      releaseClaim();
+      if (error instanceof GatedWriteRefusal) failClinicCode(error.code, ['clinic save', 'owner session']);
+      throw error;
+    }
     // ClinicPaperService rethrows only after the write POST was dispatched (uncertain effect).
     const unverified: ClinicSaveOutcome = {
       status: 'unverified',
@@ -549,11 +558,8 @@ export async function runClinicSave(
       automaticRetryAllowed: false,
       nextAction: 'The write may have left; the attempt stays open in the ledger. Run edu-ops clinic reconcile --plan <file> (read-only) before any follow-up; never retry automatically.',
     };
+    // Past this point the save ran, so the approval stays consumed whatever the error says.
     if (claimPath) updateApprovalFile(claimPath, { ...baseRecord, status: 'unverified', answer: unverified as unknown as Record<string, unknown> });
-    if (error instanceof EduOpsError && error.reasonCode === 'authentication_required') {
-      releaseClaim();
-      throw error;
-    }
     return unverified;
   }
 

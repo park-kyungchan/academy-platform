@@ -17,10 +17,13 @@ if [ "${EDU_OPS_WORKER_ALLOW_UNMERGED:-0}" != 1 ]; then
 fi
 rev=$(git -C "$repo" rev-parse --short=12 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)
 base=${EDU_OPS_WORKER_BASE:-/opt/edu-ops}
+case "$base" in /*) ;; *) echo "install_worker_base_not_absolute: $base" >&2; exit 2 ;; esac
+[ "$base" = / ] || base=${base%/}
 store=${EDU_OPS_WORKER_STORE_DIR:-/var/lib/academy-read/edu-ops}
 bun=${EDU_OPS_BUN_BIN:-/usr/local/bin/bun}
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+drive_tmp=
+trap 'rm -rf "$work"; [ -z "$drive_tmp" ] || rm -f "$drive_tmp"' EXIT
 # Packages stay external: bundled jsdom reads its own assets relative to the build-time source path,
 # which uid 10000 cannot read. The runtime packages come from the Academy app's own lockfile tree.
 "$bun" build "$tool/src/cli.ts" --target=bun --packages=external --outfile "$work/edu-ops.mjs" >/dev/null
@@ -74,15 +77,24 @@ if [ -n "$front" ]; then
   "$repo/scripts/install-edu-ops.sh" "$front" "$base/current/edu-ops.mjs" >/dev/null
 fi
 # Root wrappers for the Drive filing commands run the active release's copies (through current, so a rollback of
-# current moves them too). EDU_OPS_DRIVE_BIN_DIR="" skips them (tests, staging bases).
-drive_bin=${EDU_OPS_DRIVE_BIN_DIR-/usr/local/bin}
+# current moves them too). They default to /usr/local/bin only for the production base: a staging base (another
+# EDU_OPS_WORKER_BASE) writes no wrapper unless EDU_OPS_DRIVE_BIN_DIR names a directory; EDU_OPS_DRIVE_BIN_DIR="" skips them.
+# A release older than this step has no Drive bundle: after a rollback to one, a wrapper refuses drive_tool_missing_in_release
+# instead of failing with a module error (the first release that has them is academy-platform d7001e52).
+drive_default=
+[ "$base" != /opt/edu-ops ] || drive_default=/usr/local/bin
+drive_bin=${EDU_OPS_DRIVE_BIN_DIR-$drive_default}
 if [ -n "$drive_bin" ]; then
   install -d -m 0755 "$drive_bin"
+  # Paths go into the /bin/sh wrapper single-quoted, so a space or a shell character in them stays a literal path.
+  sh_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
   for s in $drive_tools; do
-    tmp="$drive_bin/.$s.tmp.$$"
-    printf '#!/bin/sh\n# Installed by tools/edu-ops/scripts/install-worker.sh: runs the Drive filing script of the active edu-ops release.\nexec %s --no-env-file %s "$@"\n' "$bun" "$base/current/$s.mjs" >"$tmp"
-    chmod 0755 "$tmp"
-    mv -f "$tmp" "$drive_bin/$s"
+    drive_tmp="$drive_bin/.$s.tmp.$$"
+    bundle=$(sh_quote "$base/current/$s.mjs")
+    printf '#!/bin/sh\n# Installed by tools/edu-ops/scripts/install-worker.sh: runs the Drive filing script of the active edu-ops release.\n[ -f %s ] || { echo '"'"'{"status":"failed","reasonCode":"drive_tool_missing_in_release"}'"'"'; exit 2; }\nexec %s --no-env-file %s "$@"\n' "$bundle" "$(sh_quote "$bun")" "$bundle" >"$drive_tmp"
+    chmod 0755 "$drive_tmp"
+    mv -f "$drive_tmp" "$drive_bin/$s"
+    drive_tmp=
   done
 fi
 printf '{"installed":"%s","sha256":"%s","storeDir":"%s"}\n' "$base/releases/$rev/edu-ops.mjs" \

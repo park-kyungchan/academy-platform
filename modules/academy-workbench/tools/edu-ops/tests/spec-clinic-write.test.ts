@@ -510,4 +510,35 @@ describe('edu-ops clinic plan|save|reconcile (specs/edu-ops/clinic-paper.md)', (
       advance: { create: 0 },
     });
   });
+
+  test('edu_ops_clinic_r5_owner_session_failure_before_save_refuses_and_keeps_the_approval', async () => {
+    const base = tmp();
+    const fake = makeFakeBackend({ itemCount: 4 });
+    const o = makeOverrides(base, fake.backend);
+    const planPath = join(base, 'session-fail-plan.json');
+    expect((await runCli(['clinic', 'plan', SK, '--testing-no', TN, '--mode', 'multiply', '--out', planPath], o)).exitCode).toBe(EXIT_OK);
+    const plan = JSON.parse(readFileSync(planPath, 'utf8')) as ClinicWritePlan;
+
+    // No fake backend: the save goes through the owner session, whose transport fails before any write is possible.
+    let calls = 0;
+    const failing: CliRuntimeOverrides = {
+      ...o,
+      transport: (async () => {
+        calls += 1;
+        throw new Error('network down');
+      }) as unknown as NonNullable<CliRuntimeOverrides['transport']>,
+      clinic: { ...o.clinic!, backend: undefined },
+    };
+    const refused = await runCli(['clinic', 'save', '--plan', planPath, '--approve', plan.planSha256], failing);
+    expect(refused.exitCode).not.toBe(EXIT_OK);
+    expect(refused.stdout).not.toContain('clinic_save_effect_unknown');
+    expect(refused.stdout).not.toContain('"status": "unverified"');
+    expect(fake.writes.length).toBe(0);
+    // The approval was released, not burned: the same plan saves once the session works.
+    expect(existsSync(join(base, 'approvals', `${plan.planSha256}.json`))).toBe(false);
+    const saved = await runCli(['clinic', 'save', '--plan', planPath, '--approve', plan.planSha256], o);
+    expect(saved.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(saved.stdout).data).toMatchObject({ status: 'saved', academyWrites: 1 });
+    expect(calls).toBeGreaterThan(0);
+  });
 });

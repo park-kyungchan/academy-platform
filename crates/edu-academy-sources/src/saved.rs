@@ -7,6 +7,11 @@ use edu_academy_core::{
 use std::{fs, path::Path};
 pub const AUDIT_PATH: &str = "private/student-audit-20261014/audit.json";
 pub const LESSON_PATH: &str = "private/lesson-20261014/overlay.json";
+/// Where a pinned owner-root snapshot (an immutable tree outside this repository, read by
+/// owner_root::OwnerRoot::saved and saved::load with a caller-given root) keeps its source-pin manifest.
+/// It names that snapshot's own layout, which still has this path; the repository copy under
+/// modules/academy-workbench/tools/academy-mcp went with the retired MCP server (PR #313), and nothing in
+/// the repository reads it. Do not change it unless every pinned snapshot is re-pinned.
 pub const PIN_PATH: &str = "tools/academy-mcp/architecture/source-pins.json";
 pub const FACETS: [&str; 9] = [
     "books",

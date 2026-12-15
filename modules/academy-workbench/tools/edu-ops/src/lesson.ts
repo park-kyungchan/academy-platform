@@ -32,7 +32,7 @@ import { EXIT_REFUSED, EXIT_UNAVAILABLE, EduOpsError, redactSensitive, refuse } 
  * and the DT/ZT section papers not yet taken (found from paper headers, Tier 0 cache first, never a blind scan). It emits gate G1
  * (the clinic saves) and G2 (the print list), each with its planSha256.
  * apply --gate G1 --approve <sha>: per clinic a fresh review then the save of the repo's gated clinic write path
- * (academy-mcp ClinicPaperService: review token, ledger, approval, read-only readback; printPdf false), then one merged clinic
+ * (src/clinic-service.ts ClinicPaperService: review token, ledger, approval, read-only readback; printPdf false), then one merged clinic
  * paper with section labels (student + answer) and every DT/ZT paper kept per paper as its original student_paper and
  * answer_paper. The PDFs are listed for G2; printing is its own gate (`edu-ops print plan`).
  */
@@ -869,7 +869,7 @@ export const reprintSimilarCount = (reprintRoot: string | null, attemptId: strin
 
 /**
  * The LMS part of G1: per approved clinic, a fresh review (read-only, token in the ledger), a check that the reviewed change is
- * exactly the approved multiply x1 change, then the save (userApproved true, printPdf false) and its read-only readback. The
+ * exactly the approved change (its mode and counts are bound in the G1 hash), then the save (userApproved true, printPdf false) and its read-only readback. The
  * confirmed item count is read back from the saved reprint entry. An unverified save stops every later save. Then the DT/ZT
  * print sources (student_paper and answer_paper of each planned paper; Tier 0 cache first).
  */
