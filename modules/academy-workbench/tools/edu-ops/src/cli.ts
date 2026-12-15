@@ -26,6 +26,7 @@ import {
   runAlimtalkSend,
   type AlimtalkCommandRuntime,
 } from './alimtalk.ts';
+import { runStudyReportPlan, runStudyReportSave } from './studyreport.ts';
 import { AcademyReadCache, type OntIndexRunner } from './cache.ts';
 import {
   runExamAssign,
@@ -525,6 +526,37 @@ Flags:
   --start-date <d>       Window start date
   --end-date <d>         Window end date
   --group-key <key>      Filter by class/group key`,
+  studyreport: `Usage: edu-ops studyreport <plan|save> [flags]
+
+Single-gate StudyReport creation (SetDailyReportData, report_seq 0 -> positive report_seq). Sends NOTHING to parents.
+
+Subcommands:
+  plan                   Forced live DailyRecord read + #dailyForm preview -> emits planSha256 (0 writes)
+  save                   Single-gate SetDailyReportData save (--plan <f> --approve <sha256>; 0 auto-retries, readback)
+
+Run "edu-ops studyreport <subcommand> --help" for subcommand flags.`,
+  'studyreport plan': `Usage: edu-ops studyreport plan --date <YYYY-MM-DD> --student <name|key> [--report-input <file>] [--out <file>]
+
+Forced live DailyRecord read + 14-field #dailyForm validation -> emits deterministic planSha256 valid 15m (0 writes).
+Sends NOTHING to parents.
+
+Flags:
+  --date <YYYY-MM-DD>    Lesson date (required)
+  --student <name|key>   Student key or name (required)
+  --report-input <file>  JSON file with DailyReportFormInput fields (required for unverified #dailyForm fields)
+  --out <file>           Save plan JSON (mode 0600)
+
+Refusal codes: no_record_on_date, study_report_already_created, dailyrecord_not_saved, report_control_missing, report_target_drift, report_field_needs_teacher.`,
+  'studyreport save': `Usage: edu-ops studyreport save --plan <file> --approve <planSha256>
+
+Single-gate SetDailyReportData save (report_seq 0 -> positive report_seq; 0 auto-retries, DailyReportView + live DailyRecord readback).
+Sends NOTHING to parents; prints "edu-ops alimtalk plan" on success as a separate approval gate.
+
+Flags:
+  --plan <file>          Saved plan JSON from "studyreport plan --out" (required)
+  --approve <sha256>     64-hex planSha256 approved by teacher (required)
+
+Refusal codes: user_approval_required, approval_plan_mismatch, approval_expired, study_report_already_created, report_target_drift.`,
   alimtalk: `Usage: edu-ops alimtalk <list|plan|send|cancel> [flags]
 
 Subcommands:
@@ -876,6 +908,10 @@ Direct-API Read Commands (strictly read-only, 0 writes; pass --teacher <teacherK
   report official --view <v>            Direct JSON ReportViewServlet read
 
 Parent StudyReport & Alimtalk Dispatch Commands (single-gate --dry-run -> --approve):
+  studyreport plan --date <d> --student <name|key> [--report-input <f>] [--out <f>]
+                                        Forced live read + 14-field #dailyForm preview -> planSha256 (0 writes; sends nothing)
+  studyreport save --plan <f> --approve <sha256>
+                                        Create StudyReport (SetDailyReportData, 0 auto-retries, readback; sends nothing) -> alimtalk plan
   alimtalk plan --date <d> (--student <name|key> | --target <report_seq>) [--reserve "YYYY-MM-DD HH:mm"] [--allow-resend]
                                         Dry-run plan + dedup check -> emits planSha256 (0 writes; refuses alimtalk_already_sent without --allow-resend)
   alimtalk send --plan <f> --approve <sha256> [--allow-resend]
@@ -912,6 +948,8 @@ Lesson Run & Printing (gated):
   print status [--printer]              Queue rows and printer jobs (read-only IPP)
 
 Key Refusal Codes (structured JSON with causeClass/reasonCode/checked/nextAction; never auto-retry unchanged):
+  study_report_already_created StudyReport already exists on this DailyRecord row (update out of scope; use alimtalk plan)
+  report_field_needs_teacher   One or more unverified #dailyForm fields must be supplied via --report-input <file>
   alimtalk_already_sent      Duplicate StudyReport dispatch blocked unless --allow-resend is explicitly approved
   alimtalk_not_cancellable   Already-delivered Alimtalk cannot be cancelled (only scheduled/reserved rows)
   class_target_deferred      Class-wide exam assign is refused; pass individual student keys (iden=1)
@@ -1191,6 +1229,7 @@ export async function runCli(
         commandName: string,
         data: Record<string, unknown>,
         uncertainReasonCode: string | null,
+        uncertainNextAction?: string,
       ): CliOutput => {
         if (uncertainReasonCode === null) {
           return finish(commandName, data);
@@ -1207,6 +1246,7 @@ export async function runCli(
           automaticRetryAllowed: false as const,
           checked: [commandName],
           nextAction:
+            uncertainNextAction ??
             'Write effect is uncertain; reconcile via read-only commands before taking further action. Never retry an uncertain write unchanged.',
           data,
         };
@@ -1722,6 +1762,71 @@ export async function runCli(
           groupKey: strFlag(parsed.flags, 'group-key'),
         });
         return finish('attendance', res.data, res.cache);
+      }
+
+      // ---- studyreport plan|save ----
+      if (cmd === 'studyreport') {
+        const sub = rest[0];
+        const subRest = rest.slice(1);
+
+        if (sub === 'plan') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(['dry-run']),
+            values: new Set(['date', 'student', 'report-input', 'out']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'studyreport plan');
+          const data = await runStudyReportPlan(
+            {
+              reader: () => buildRuntime(parsed.flags),
+              alimtalk: buildAlimtalkRuntime(parsed.flags),
+            },
+            {
+              date: strFlag(parsed.flags, 'date') ?? '',
+              student: strFlag(parsed.flags, 'student') ?? '',
+              reportInputPath: strFlag(parsed.flags, 'report-input'),
+              outPath: strFlag(parsed.flags, 'out'),
+            },
+          );
+          return finish('studyreport plan', data as unknown as Record<string, unknown>);
+        }
+
+        if (sub === 'save') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(),
+            values: new Set(['plan', 'approve']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'studyreport save');
+          const data = await runStudyReportSave(
+            {
+              reader: () => buildRuntime(parsed.flags),
+              alimtalk: buildAlimtalkRuntime(parsed.flags),
+            },
+            {
+              planPath: strFlag(parsed.flags, 'plan') ?? '',
+              approve: strFlag(parsed.flags, 'approve'),
+            },
+          );
+          const uncertainReason = data.status === 'unverified' ? data.reasonCode : null;
+          const uncertainNext =
+            data.status === 'unverified'
+              ? `StudyReport save effect is unknown (${data.reasonCode}); NEVER retry unchanged. Read the DailyRecord row first: ${data.readRowCommand}`
+              : undefined;
+          return finishWrite(
+            'studyreport save',
+            data as unknown as Record<string, unknown>,
+            uncertainReason,
+            uncertainNext,
+          );
+        }
+
+        refuse(
+          'invalid_input',
+          'unknown_subcommand',
+          ['studyreport'],
+          'Use "edu-ops studyreport plan|save".',
+        );
       }
 
       // ---- alimtalk list|plan|send|cancel ----
