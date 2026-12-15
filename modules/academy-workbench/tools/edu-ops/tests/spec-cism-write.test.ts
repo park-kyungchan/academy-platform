@@ -568,15 +568,23 @@ describe('edu-ops cism plan|save|reconcile (specs/edu-ops/cism-weekly.md)', () =
     expect(JSON.parse(rebound.stdout).reasonCode).toBe('cism_request_rebound');
     expect(fake.posts.length).toBe(postsAfterC);
 
-    // 5. A live save lock refuses cism_save_busy and keeps the approval; a stale one (dead pid) is replaced (N4).
+    // 5. A save lock held by another process refuses cism_save_busy and keeps the approval; once that process is gone the
+    // kernel has released it and the save runs (N4).
     const p5 = await planOf('p5', { requestRef: 'rq-e', instruction: 'Fill s_1', changes: [{ fieldName: 's_1', after: 'Value E', evidenceRefs: ['e5'] }] });
     const lockPath = join(base, 'cism-weekly', '.save.lock');
-    writeFileSync(lockPath, JSON.stringify({ pid: process.pid, startedAt: 'x' }) + '\n', { mode: 0o600 });
+    // One process holds the lock on its own descriptor (exec keeps it in the same process), so killing it releases the lock.
+    const holder = Bun.spawn(['sh', '-c', 'exec 9<>"$0"; flock -x 9; exec sleep 30', lockPath], { stdout: 'ignore', stderr: 'ignore' });
+    for (let i = 0; i < 100; i++) {
+      const probe = Bun.spawnSync(['flock', '-n', '-x', lockPath, 'true']);
+      if (probe.exitCode !== 0) break;
+      await Bun.sleep(20);
+    }
     const busy = await runCli(['cism', 'save', '--plan', p5.planPath, '--approve', p5.plan!.planSha256], o);
     expect(JSON.parse(busy.stdout).reasonCode).toBe('cism_save_busy');
     expect(existsSync(join(base, 'cism-weekly', 'approvals', `${p5.plan!.planSha256}.json`))).toBe(false);
-    writeFileSync(lockPath, JSON.stringify({ pid: 2147483646, startedAt: 'x' }) + '\n', { mode: 0o600 });
+    holder.kill();
+    await holder.exited;
     expect((await runCli(['cism', 'save', '--plan', p5.planPath, '--approve', p5.plan!.planSha256], o)).exitCode).toBe(EXIT_OK);
-    expect(existsSync(lockPath)).toBe(false);
+    expect(existsSync(lockPath)).toBe(true);
   });
 });

@@ -1,3 +1,4 @@
+import { dlopen, FFIType } from 'bun:ffi';
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -410,45 +411,43 @@ export function cismAbandonSha256(dispatchFile: string, record: CismDispatchReco
 }
 
 /**
- * One cism save at a time per store: an exclusive lock file holding the owner pid. A lock whose pid is gone is stale and is
- * replaced once; a live one refuses `cism_save_busy`. The root front already serialises through the account lock; this also
- * covers a run started directly as the worker uid (PR #313 review N4).
+ * One cism save at a time per store: a kernel advisory lock (flock(2), LOCK_EX | LOCK_NB) on `.save.lock`, a file that is
+ * never unlinked. The kernel releases it when the holder's file description closes or its process dies, so no pid is judged
+ * and no stale lock can remain; a held lock refuses `cism_save_busy` before the approval is claimed. The root front already
+ * serialises through the account lock; this also covers a run started directly as the worker uid (PR #313 review N4; the
+ * same pattern as the retired DailyRecordWorkflowStore.withLock).
  */
-function acquireCismSaveLock(storeRoot: string): () => void {
-  const path = join(storeRoot, '.save.lock');
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (exclusiveWriteJson(path, { pid: process.pid, startedAt: new Date().toISOString() })) {
-      return () => {
-        try {
-          unlinkSync(path);
-        } catch {
-          /* already gone */
-        }
-      };
-    }
-    let pid = 0;
-    try {
-      pid = Number(readSafeJson<{ pid?: unknown }>(path).pid) || 0;
-    } catch {
-      pid = 0;
-    }
-    let alive = false;
-    if (pid > 0) {
-      try {
-        process.kill(pid, 0);
-        alive = true;
-      } catch (error) {
-        alive = (error as NodeJS.ErrnoException).code === 'EPERM';
-      }
-    }
-    if (alive || attempt > 0) throw new Error('cism_save_busy');
-    try {
-      unlinkSync(path);
-    } catch {
-      /* raced with another remover */
-    }
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const LOCK_UN = 8;
+let libcFlock: ((fd: number, operation: number) => number) | null = null;
+function kernelFlock(): (fd: number, operation: number) => number {
+  if (!libcFlock) {
+    const lib = dlopen('libc.so.6', { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+    libcFlock = lib.symbols.flock as unknown as (fd: number, operation: number) => number;
   }
-  throw new Error('cism_save_busy');
+  return libcFlock;
+}
+
+function acquireCismSaveLock(storeRoot: string): () => void {
+  const fd = openSync(join(storeRoot, '.save.lock'), constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o077) !== 0 || st.uid !== process.getuid?.()) {
+      throw new Error('cism_store_unqualified');
+    }
+    if (kernelFlock()(fd, LOCK_EX | LOCK_NB) !== 0) throw new Error('cism_save_busy');
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  return () => {
+    try {
+      kernelFlock()(fd, LOCK_UN);
+    } finally {
+      closeSync(fd);
+    }
+  };
 }
 
 // ---- plan digest & validation -----------------------------------------------------------------------
