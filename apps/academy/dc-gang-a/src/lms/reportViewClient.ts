@@ -1,6 +1,6 @@
 /** The read-only report views of `ReportViewServlet` for the official StudyQ reports `diag`,
- * `new_diag`, `formative`, `ganga`, `na_score` and `smart_book` (specs/academy-mcp/direct-key-lookup.md R8,
- * specs/academy-mcp/pc-executor.md).
+ * `new_diag`, `formative`, `ganga`, `na_score` and `smart_book` (docs/academy-mcp/specs/direct-key-lookup.md R8,
+ * docs/academy-mcp/specs/pc-executor.md).
  *
  * Request: `POST /servlet/controller.common.ReportViewServlet` with a form body whose first member
  * is `p_process=<View>`, the form of `StudyLink.exe` (0x4692e0):
@@ -15,7 +15,7 @@
  * any other page with `report_view_unqualified`.
  *
  * The JSON object of the answer is passed verbatim to `StudyQReport.exe` on the PC
- * (specs/academy-mcp/pc-executor.md); nothing here projects it. No error here holds a student name,
+ * (docs/academy-mcp/specs/pc-executor.md); nothing here projects it. No error here holds a student name,
  * a record text or a key value. */
 import {readInputRecord} from '../contracts/readInputRecord';
 import {isLoginOrSessionPage} from './courseBookReport';

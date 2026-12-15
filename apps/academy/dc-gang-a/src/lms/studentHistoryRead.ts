@@ -1,5 +1,5 @@
 /**
- * Read-only student handover history reads (specs/academy-mcp/student-history.md):
+ * Read-only student handover history reads (docs/academy-mcp/specs/student-history.md):
  * - view `enrollment`: GetMyCourseList (via MobileRedirectServlet) -> teachers[], courses[], optional diff
  * - view `assessment`: appTestingList + GetStudentClassStatusList (+ optional GetMyCourseUnitList)
  * - view `prestudy`: GetMyPreStudyList -> prestudy[] carrying prior teacherKey, stripping video URLs/file_path

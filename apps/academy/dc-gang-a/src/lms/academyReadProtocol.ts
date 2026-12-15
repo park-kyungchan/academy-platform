@@ -142,7 +142,7 @@ export interface StoredSourceRecord {
   sourceTitle: string; studentKey: string; studentName: string; courseKey: string; bookNo: string;
   paperKey: string; attemptKey: string; score: number; items: StoredSourceItem[];
   /** Present, and null, only when the paper search carried another paper number for this attempt than `paperKey`
-   * (specs/academy-mcp/direct-key-lookup.md R14): the record's paper number is then not tied to one source row. */
+   * (docs/academy-mcp/specs/direct-key-lookup.md R14): the record's paper number is then not tied to one source row. */
   paperNo?: null;
   sourceDate: {literal:string|null;precision:'month_day'|'unknown';meaning:'source_apply_date_not_exact_grade_time'};
 }

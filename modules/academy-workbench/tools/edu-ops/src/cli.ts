@@ -567,13 +567,17 @@ Persist approved CISM weekly changes (fresh write session, durable pre-POST disp
 Flags:
   --plan <file>          CISM plan file produced by "edu-ops cism plan"
   --approve <sha256>     64-hex planSha256 approved by the teacher`,
-  'cism reconcile': `Usage: edu-ops cism reconcile (--plan <plan.json> | --date <YYYY-MM-DD>)
+  'cism reconcile': `Usage: edu-ops cism reconcile (--plan <plan.json> | --date <YYYY-MM-DD>) [--abandon <dispatchFile> --approve <abandonSha256>]
 
-Read-only reconciliation of legacy and v4 CISM dispatches against live CISM state (0 writes).
+Read-only reconciliation of legacy and v4 CISM dispatches against live CISM state (0 LMS writes).
+An uncertain dispatch lists its abandonSha256; after the teacher checked the LMS page and approved it,
+--abandon closes that one dispatch with a local receipt so the field can be planned again (0 LMS writes).
 
 Flags:
   --plan <file>          CISM plan file to reconcile
-  --date <YYYY-MM-DD>    Target week date to reconcile`,
+  --date <YYYY-MM-DD>    Target week date to reconcile
+  --abandon <file>       dispatchFile of one uncertain dispatch to close (needs --approve)
+  --approve <sha256>     its abandonSha256 as printed by this command`,
   attendance: `Usage: edu-ops attendance [flags]
 
 Tier 2 (10m TTL) monthly/window attendance log (0 writes).
@@ -1919,17 +1923,26 @@ export async function runCli(
         if (sub === 'reconcile') {
           const parsed = parseFlagsStrict(rest.slice(1), {
             booleans: new Set(),
-            values: new Set(['plan', 'date']),
+            values: new Set(['plan', 'date', 'abandon', 'approve']),
           });
           format = resolveOutputFormat(parsed.flags);
           assertMaxPositionals(parsed.positionals, 0, 'cism reconcile');
           const planPath = strFlag(parsed.flags, 'plan');
           const date = strFlag(parsed.flags, 'date');
+          const abandon = strFlag(parsed.flags, 'abandon');
+          const approveAbandon = strFlag(parsed.flags, 'approve');
+          if ((abandon && !approveAbandon) || (!abandon && approveAbandon)) {
+            refuse('invalid_input', 'cism_abandon_target_invalid', ['cism reconcile', '--abandon', '--approve'], 'Pass --abandon <dispatchFile> together with --approve <abandonSha256>.');
+          }
           if (!planPath && !date) {
             refuse('invalid_input', 'cism_reconcile_target_required', ['cism reconcile'], 'Pass --plan <file> or --date <YYYY-MM-DD>.');
           }
           const plan = planPath ? loadCismPlan(planPath) : undefined;
-          const res = await runCismReconcile(buildRuntime(parsed.flags), { plan, date }, cismOpts);
+          const res = await runCismReconcile(
+            buildRuntime(parsed.flags),
+            { plan, date, ...(abandon ? { abandon } : {}), ...(approveAbandon ? { approve: approveAbandon } : {}) },
+            cismOpts,
+          );
           return finish('cism reconcile', res);
         }
         refuse('invalid_input', 'unknown_subcommand', ['cism'], 'Use "edu-ops cism get|plan|save|reconcile".');

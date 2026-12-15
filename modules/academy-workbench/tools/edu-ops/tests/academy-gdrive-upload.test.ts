@@ -5,7 +5,7 @@ import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {DEFAULT_FOLDERS_CONFIG,DEFAULT_RCLONE_CONFIG,classifyRcloneError,driveTarget,loadDriveFolders,uploadToDrive,type DriveFolders,type UploadOptions} from '../scripts/academy-gdrive-upload.ts';
 
-// scripts/academy-gdrive-upload.ts (specs/academy-mcp/pc-executor.md PC-R4) against a fake `rclone` shell script: no network, no Drive, no credential.
+// scripts/academy-gdrive-upload.ts (docs/academy-mcp/specs/pc-executor.md PC-R4) against a fake `rclone` shell script: no network, no Drive, no credential.
 const script=resolve(import.meta.dir,'../scripts/academy-gdrive-upload.ts');
 let base:string,root:string,outside:string,state:string,fake:string,pdf:string,foldersPath:string;
 // Synthetic Drive folder IDs: the real ones live only in the host-owned config file, never in this repository.

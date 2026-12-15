@@ -7,7 +7,7 @@ export const CISM_NARRATIVES=['i_1','i_2','s_1','s_2','s_3','s_4','m_1','m_2'] a
 export type CismField={fieldRef:string;kind:'narrative'|'class_mode'|'think_note'|'week_test';label:string;value:string;studentName:string|null;groupName:string|null;source:{fieldName:string;studentKey?:string;membershipKey?:string;groupKey?:string}};
 /** One row of the block data: column numbers `"1"`… to text, as `makeCISMJSonData` of the CismChartMain page writes them. */
 export type CismBlockRow=Record<string,string>;
-/** The object `makeCISMJSonData` of the CismChartMain page builds and hands to the StudyQ executor (specs/academy-mcp/pc-executor.md). */
+/** The object `makeCISMJSonData` of the CismChartMain page builds and hands to the StudyQ executor (docs/academy-mcp/specs/pc-executor.md). */
 export type CismBlockData={block1:CismBlockRow[];block2:CismBlockRow[];block3:CismBlockRow[];block4:CismBlockRow[];block5:CismBlockRow[];block6:CismBlockRow[]};
 export type CismBlockRead={date:string;periodStart:string;periodEnd:string;weekLabel:string;blockData:CismBlockData};
 export type CismReport={date:string;periodStart:string;periodEnd:string;weekLabel:string;teacherLabel:string;teacherKey:string;wireSha256:string;reportSha256:string;observedAt:string;fields:CismField[];sourceMode:'live_source';pdfGenerated:false;blockData?:CismBlockData};

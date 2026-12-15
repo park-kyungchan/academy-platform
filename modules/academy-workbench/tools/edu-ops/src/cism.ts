@@ -1,3 +1,4 @@
+import { dlopen, FFIType } from 'bun:ffi';
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -185,6 +186,8 @@ const SAFE_CISM_INVALID = new Set([
   'cism_existing_value_preserved',
   'cism_report_drift',
   'cism_wire_drift',
+  'cism_request_rebound',
+  'cism_abandon_target_invalid',
 ]);
 
 const SAFE_CISM_PERMISSION = new Set([
@@ -207,6 +210,7 @@ const SAFE_CISM_UNAVAILABLE = new Set([
   'cism_readback_mismatch',
   'cism_source_port_unavailable',
   'authentication_required',
+  'cism_save_busy',
 ]);
 
 function mapCismError(error: unknown, checked: readonly string[]): never {
@@ -253,6 +257,12 @@ function cismNextAction(code: string): string {
       return 'This CISM approval was already consumed by an unsettled run; run edu-ops cism reconcile --plan <file> (read-only) and never replay it.';
     case 'prior_teacher_scope_forbidden':
       return 'CISM writes are restricted to the signed-in teacher principal.';
+    case 'cism_request_rebound':
+      return 'This requestRef was already used for another instruction or an earlier dispatch on the same field; plan again with a new requestRef (each teacher request gets its own).';
+    case 'cism_save_busy':
+      return 'Another cism save is running on this store; wait for it to finish, then read the week (edu-ops cism get --date <d> --fresh) before planning again.';
+    case 'cism_abandon_target_invalid':
+      return 'Abandon only an uncertain dispatch listed by edu-ops cism reconcile, with the abandonSha256 it printed, after the teacher checked the LMS page.';
     default:
       return 'Check the input and live CISM state (edu-ops cism get --date <d> --fresh) before trying again.';
   }
@@ -345,6 +355,8 @@ function settleExecution(
   field: CismField,
   execution: { record: CismDispatchRecord; donePath: string },
 ): boolean {
+  const abandoned = readAbandonReceipt(execution);
+  if (abandoned) return true;
   let receipt: { fieldRef?: unknown; after?: unknown } | null = null;
   try {
     receipt = readSafeJson<{ fieldRef?: unknown; after?: unknown }>(execution.donePath);
@@ -371,6 +383,71 @@ function settleExecution(
     observedAt: report.observedAt,
   });
   return true;
+}
+
+/** `<dispatch>.abandoned.json`: the teacher's approved closing of an uncertain dispatch (`cism reconcile --abandon`). */
+function abandonPathOf(donePath: string): string {
+  return donePath.replace(/\.persisted\.json$/, '.abandoned.json');
+}
+
+function readAbandonReceipt(execution: { record: CismDispatchRecord; donePath: string }): { abandonedAt: string } | null {
+  const path = abandonPathOf(execution.donePath);
+  try {
+    lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error('cism_store_unqualified');
+  }
+  const receipt = readSafeJson<{ fieldRef?: unknown; after?: unknown; abandonedAt?: unknown }>(path);
+  if (receipt.fieldRef !== execution.record.fieldRef || receipt.after !== execution.record.after || typeof receipt.abandonedAt !== 'string') {
+    throw new Error('cism_store_unqualified');
+  }
+  return { abandonedAt: receipt.abandonedAt };
+}
+
+/** The digest the teacher approves to close one uncertain dispatch: binds the dispatch file, its record and the live value. */
+export function cismAbandonSha256(dispatchFile: string, record: CismDispatchRecord, liveValue: string, periodStart: string): string {
+  return sha256Hex(JSON.stringify({ schema: 'edu-ops.cism-abandon/1', dispatchFile, record, liveValue, periodStart }));
+}
+
+/**
+ * One cism save at a time per store: a kernel advisory lock (flock(2), LOCK_EX | LOCK_NB) on `.save.lock`, a file that is
+ * never unlinked. The kernel releases it when the holder's file description closes or its process dies, so no pid is judged
+ * and no stale lock can remain; a held lock refuses `cism_save_busy` before the approval is claimed. The root front already
+ * serialises through the account lock; this also covers a run started directly as the worker uid (PR #313 review N4; the
+ * same pattern as the retired DailyRecordWorkflowStore.withLock).
+ */
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const LOCK_UN = 8;
+let libcFlock: ((fd: number, operation: number) => number) | null = null;
+function kernelFlock(): (fd: number, operation: number) => number {
+  if (!libcFlock) {
+    const lib = dlopen('libc.so.6', { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+    libcFlock = lib.symbols.flock as unknown as (fd: number, operation: number) => number;
+  }
+  return libcFlock;
+}
+
+function acquireCismSaveLock(storeRoot: string): () => void {
+  const fd = openSync(join(storeRoot, '.save.lock'), constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o077) !== 0 || st.uid !== process.getuid?.()) {
+      throw new Error('cism_store_unqualified');
+    }
+    if (kernelFlock()(fd, LOCK_EX | LOCK_NB) !== 0) throw new Error('cism_save_busy');
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  return () => {
+    try {
+      kernelFlock()(fd, LOCK_UN);
+    } finally {
+      closeSync(fd);
+    }
+  };
 }
 
 // ---- plan digest & validation -----------------------------------------------------------------------
@@ -720,12 +797,29 @@ export async function runCismSave(
   verifyCismPlanApproval(plan, approve, rt.principal.teacherKey, clock());
 
   const approvalsDir = join(storeRoot, 'approvals');
+  let releaseLock: () => void;
   try {
     assertQualifiedDir(storeRoot);
     assertQualifiedDir(approvalsDir);
+    releaseLock = acquireCismSaveLock(storeRoot);
   } catch (error) {
     return mapCismError(error, ['cism save', 'store']);
   }
+  try {
+    return await runCismSaveLocked(rt, plan, storeRoot, approvalsDir, clock, opts);
+  } finally {
+    releaseLock();
+  }
+}
+
+async function runCismSaveLocked(
+  rt: ReaderRuntime,
+  plan: CismWritePlan,
+  storeRoot: string,
+  approvalsDir: string,
+  clock: () => number,
+  opts: CismCommandOptions,
+): Promise<CismSaveOutcome> {
 
   const nowIso = new Date(clock()).toISOString();
   const claimPath = join(approvalsDir, `${plan.planSha256}.json`);
@@ -788,7 +882,15 @@ export async function runCismSave(
           if (!settleExecution(current, field, execution)) {
             throw new Error('cism_uncertain_dispatch');
           }
+          // A requestRef names one teacher request: reusing it for a field it already wrote is a duplicate submission.
+          if (execution.record.requestRef === plan.requestRef) throw new Error('cism_request_rebound');
         }
+      }
+      // The requestRef is bound to its instruction once, in the same `<hash>.request.json` the retired MCP wrote.
+      const requestPath = resolve(storeRoot, `${cismHash([current.teacherKey, plan.requestRef])}.request.json`);
+      if (!exclusiveWriteJson(requestPath, { requestRef: plan.requestRef, instruction: plan.instruction })) {
+        const bound = readSafeJson<{ requestRef?: unknown; instruction?: unknown }>(requestPath);
+        if (bound.requestRef !== plan.requestRef || bound.instruction !== plan.instruction) throw new Error('cism_request_rebound');
       }
 
       for (let i = 0; i < plan.changes.length; i++) {
@@ -930,7 +1032,7 @@ export async function runCismSave(
  */
 export async function runCismReconcile(
   rt: ReaderRuntime,
-  input: { plan?: CismWritePlan; date?: string },
+  input: { plan?: CismWritePlan; date?: string; abandon?: string; approve?: string },
   opts: CismCommandOptions = {},
 ): Promise<Record<string, unknown>> {
   const storeRoot = opts.storeRoot ?? DEFAULT_CISM_STORE_ROOT;
@@ -947,26 +1049,45 @@ export async function runCismReconcile(
       fieldRef: string;
       fieldName: string;
       dispatchFile: string;
-      status: 'persisted' | 'uncertain';
+      status: 'persisted' | 'uncertain' | 'abandoned';
       requestRef: string | null;
       planSha256: string | null;
       reviewDigest: string | null;
+      abandonSha256?: string;
     }[] = [];
+    let abandoned: string | null = null;
     for (const field of report.fields) {
       if (targetRefs && !targetRefs.has(field.fieldRef)) continue;
       for (const execution of fieldExecutionFiles(storeRoot, report.teacherKey, report.periodStart, field.fieldRef)) {
-        const persisted = settleExecution(report, field, execution);
+        const wasAbandoned = readAbandonReceipt(execution) !== null;
+        let status: 'persisted' | 'uncertain' | 'abandoned' = wasAbandoned ? 'abandoned' : settleExecution(report, field, execution) ? 'persisted' : 'uncertain';
+        const abandonSha256 = status === 'uncertain' ? cismAbandonSha256(execution.name, execution.record, field.value, report.periodStart) : undefined;
+        if (status === 'uncertain' && input.abandon === execution.name) {
+          // The teacher checked the LMS page and approved closing this dispatch: record it, never touch the LMS.
+          if (input.approve !== abandonSha256) throw new Error('cism_abandon_target_invalid');
+          if (!exclusiveWriteJson(abandonPathOf(execution.donePath), {
+            fieldRef: execution.record.fieldRef,
+            after: execution.record.after,
+            liveValue: field.value,
+            abandonSha256,
+            abandonedAt: report.observedAt,
+          })) throw new Error('cism_abandon_target_invalid');
+          status = 'abandoned';
+          abandoned = execution.name;
+        }
         dispatches.push({
           fieldRef: field.fieldRef,
           fieldName: field.source.fieldName,
           dispatchFile: execution.name,
-          status: persisted ? 'persisted' : 'uncertain',
+          status,
           requestRef: execution.record.requestRef ?? null,
           planSha256: execution.record.planSha256 ?? null,
           reviewDigest: execution.record.reviewDigest ?? null,
+          ...(status === 'uncertain' ? { abandonSha256 } : {}),
         });
       }
     }
+    if (input.abandon && abandoned === null) throw new Error('cism_abandon_target_invalid');
     const uncertainCount = dispatches.filter((d) => d.status === 'uncertain').length;
     if (input.plan && uncertainCount === 0) {
       const claimPath = join(storeRoot, 'approvals', `${input.plan.planSha256}.json`);
@@ -988,11 +1109,12 @@ export async function runCismReconcile(
       ...(input.plan ? { planSha256: input.plan.planSha256 } : {}),
       dispatches,
       uncertainCount,
+      ...(abandoned ? { abandoned } : {}),
       lmsWrites: 0,
       automaticRetryAllowed: false,
       nextAction:
         uncertainCount > 0
-          ? 'One or more CISM dispatches are still uncertain (live LMS value differs from dispatched value). Inspect the LMS CISM page directly with the teacher; do not overwrite automatically.'
+          ? 'One or more CISM dispatches are still uncertain (live LMS value differs from dispatched value). Inspect the LMS CISM page directly with the teacher; do not overwrite automatically. When the teacher confirms the write did not land (or the field was edited by hand), close it with: edu-ops cism reconcile --date <d> --abandon <dispatchFile> --approve <abandonSha256> (records a receipt only; 0 LMS writes).'
           : 'All recorded CISM dispatches for this scope are settled.',
     };
   } catch (error) {

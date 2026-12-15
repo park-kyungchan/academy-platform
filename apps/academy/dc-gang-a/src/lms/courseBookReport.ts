@@ -1,12 +1,12 @@
 /** `getCourseBookReport` of `TextBookManageServlet`: the official course-book report of one
- * student, course and book (specs/academy-mcp/direct-key-lookup.md R3, R4).
+ * student, course and book (docs/academy-mcp/specs/direct-key-lookup.md R3, R4).
  *
  * Request: `POST /servlet/controller.coursemanage.TextBookManageServlet`, form body
  * `reqCmd=getCourseBookReport&course_key=<k>&book_no=<n>&student_pri_no=<s>`. The answer is an
  * envelope `<body>SERVER_RET = OK<BR>{...json...}<END_DATA></body>`; its blocks are indexed by
  * the column numbers of the source (`block1[0]['1']` is the book title). The report is verified
  * against the request and kept as the server answered it (`raw`): the PC executor
- * (specs/academy-mcp/pc-executor.md) passes it verbatim to `StudyQReport.exe`. The few values read
+ * (docs/academy-mcp/specs/pc-executor.md) passes it verbatim to `StudyQReport.exe`. The few values read
  * here (the book title, the student, the period and the two averages) serve the title check and the
  * report summary only. No error of this module holds a student name, a record text or a key value. */
 import {readInputRecord} from '../contracts/readInputRecord';

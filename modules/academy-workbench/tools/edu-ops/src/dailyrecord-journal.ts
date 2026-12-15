@@ -115,7 +115,12 @@ export class DailyRecordJournalBackend {
   ) {}
 
   authenticateOwner(): Promise<unknown> {
-    return (this.#ready ??= Promise.resolve().then(() => this.client.authenticate(this.credential())));
+    // A failed login names one cause (the raw client code stays out of the answer, as in the retired backend).
+    return (this.#ready ??= Promise.resolve()
+      .then(() => this.client.authenticate(this.credential()))
+      .catch(() => {
+        throw new Error('source_authentication_failed');
+      }));
   }
 
   async readDailyRecord(scope: Readonly<DailyRecordScope>, subject: { displayName: string }): Promise<DailyRecordReadResult> {
@@ -174,6 +179,16 @@ export class DailyRecordJournalBackend {
     const fields = Object.fromEntries(
       DAILYRECORD_FIELDS.map((field) => [field, typeof state.fields[field] === 'string' ? state.fields[field]! : null]),
     ) as Record<DailyRecordField, string | null>;
+    // The read-side shape checks of the retired backend: a 64-hex wire digest, plain identifiers, and values of at most 8192
+    // characters. A read that fails them is not used for a write.
+    const ids = [row.recordKey, row.courseKey, row.membershipKey, ...(prior ? [prior.recordKey] : [])];
+    if (
+      !/^[a-f0-9]{64}$/.test(String(state.wireDigest)) ||
+      ids.some((id) => typeof id !== 'string' || !id || id.length > 256 || /[\u0000-\u001f\u007f]/.test(id)) ||
+      Object.values(fields).some((v) => v !== null && v.length > 8192)
+    ) {
+      throw new Error('native_dailyrecord_read_invalid');
+    }
     return {
       target: { recordId: row.recordKey, courseId: row.courseKey, membershipId: row.membershipKey },
       previousTarget: prior ? { lessonDate: prior.date, recordId: prior.recordKey } : null,

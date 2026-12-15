@@ -518,4 +518,73 @@ describe('edu-ops cism plan|save|reconcile (specs/edu-ops/cism-weekly.md)', () =
     expect(posted.get('field_value')).toBe('Real wire test narrative');
     expect(state.i_1).toBe('Real wire test narrative');
   });
+
+  test('edu_ops_cism_r5_abandon_request_rebound_dispatch_after_plan_and_save_lock', async () => {
+    const base = tmp();
+    const fake = makeFakeBackend();
+    const o = makeOverrides(base, fake.backend);
+    const planOf = async (name: string, body: Record<string, unknown>) => {
+      const inPath = join(base, `${name}-in.json`);
+      const planPath = join(base, `${name}-plan.json`);
+      writeFileSync(inPath, JSON.stringify(body));
+      const r = await runCli(['cism', 'plan', '--date', DATE, '--input', inPath, '--out', planPath], o);
+      return { r, planPath, plan: r.exitCode === EXIT_OK ? (JSON.parse(readFileSync(planPath, 'utf8')) as CismWritePlan) : null };
+    };
+
+    // 1. Two plans on the same field before any save; the first save leaves an uncertain dispatch.
+    const p1 = await planOf('p1', { requestRef: 'rq-a', instruction: 'Fill i_1', changes: [{ fieldName: 'i_1', after: 'Value A', evidenceRefs: ['e1'] }] });
+    const p2 = await planOf('p2', { requestRef: 'rq-b', instruction: 'Fill i_1 too', changes: [{ fieldName: 'i_1', after: 'Value B', evidenceRefs: ['e2'] }] });
+    expect(p1.plan && p2.plan).toBeTruthy();
+    fake.setMode('throw_after_auth', 0);
+    expect((await runCli(['cism', 'save', '--plan', p1.planPath, '--approve', p1.plan!.planSha256], o)).exitCode).toBe(EXIT_UNAVAILABLE);
+    fake.setMode('ok');
+    // A dispatch that appeared after p2 was planned blocks p2's save before any POST (N12).
+    const postsBefore = fake.posts.length;
+    const blocked = await runCli(['cism', 'save', '--plan', p2.planPath, '--approve', p2.plan!.planSha256], o);
+    expect(JSON.parse(blocked.stdout).reasonCode).toBe('cism_uncertain_dispatch');
+    expect(fake.posts.length).toBe(postsBefore);
+
+    // 2. Reconcile lists the uncertain dispatch with its abandonSha256; a wrong digest refuses, the right one closes it.
+    const rec = JSON.parse((await runCli(['cism', 'reconcile', '--date', DATE], o)).stdout).data;
+    const open = rec.dispatches.find((d: { status: string }) => d.status === 'uncertain');
+    expect(open.abandonSha256).toMatch(/^[0-9a-f]{64}$/);
+    const wrong = await runCli(['cism', 'reconcile', '--date', DATE, '--abandon', open.dispatchFile, '--approve', '0'.repeat(64)], o);
+    expect(JSON.parse(wrong.stdout).reasonCode).toBe('cism_abandon_target_invalid');
+    const half = await runCli(['cism', 'reconcile', '--date', DATE, '--abandon', open.dispatchFile], o);
+    expect(JSON.parse(half.stdout).reasonCode).toBe('cism_abandon_target_invalid');
+    const closed = JSON.parse((await runCli(['cism', 'reconcile', '--date', DATE, '--abandon', open.dispatchFile, '--approve', open.abandonSha256], o)).stdout).data;
+    expect(closed).toMatchObject({ abandoned: open.dispatchFile, uncertainCount: 0, lmsWrites: 0 });
+    expect(fake.posts.length).toBe(postsBefore);
+
+    // 3. The field can be planned and saved again once the teacher closed it.
+    const p3 = await planOf('p3', { requestRef: 'rq-c', instruction: 'Fill i_1 again', changes: [{ fieldName: 'i_1', after: 'Value C', evidenceRefs: ['e3'] }] });
+    expect(p3.plan).toBeTruthy();
+    expect((await runCli(['cism', 'save', '--plan', p3.planPath, '--approve', p3.plan!.planSha256], o)).exitCode).toBe(EXIT_OK);
+
+    // 4. A requestRef reused for another instruction refuses before any POST (N3).
+    const p4 = await planOf('p4', { requestRef: 'rq-c', instruction: 'Something else', changes: [{ fieldName: 's_1', after: 'Value D', evidenceRefs: ['e4'] }] });
+    const postsAfterC = fake.posts.length;
+    const rebound = await runCli(['cism', 'save', '--plan', p4.planPath, '--approve', p4.plan!.planSha256], o);
+    expect(JSON.parse(rebound.stdout).reasonCode).toBe('cism_request_rebound');
+    expect(fake.posts.length).toBe(postsAfterC);
+
+    // 5. A save lock held by another process refuses cism_save_busy and keeps the approval; once that process is gone the
+    // kernel has released it and the save runs (N4).
+    const p5 = await planOf('p5', { requestRef: 'rq-e', instruction: 'Fill s_1', changes: [{ fieldName: 's_1', after: 'Value E', evidenceRefs: ['e5'] }] });
+    const lockPath = join(base, 'cism-weekly', '.save.lock');
+    // One process holds the lock on its own descriptor (exec keeps it in the same process), so killing it releases the lock.
+    const holder = Bun.spawn(['sh', '-c', 'exec 9<>"$0"; flock -x 9; exec sleep 30', lockPath], { stdout: 'ignore', stderr: 'ignore' });
+    for (let i = 0; i < 100; i++) {
+      const probe = Bun.spawnSync(['flock', '-n', '-x', lockPath, 'true']);
+      if (probe.exitCode !== 0) break;
+      await Bun.sleep(20);
+    }
+    const busy = await runCli(['cism', 'save', '--plan', p5.planPath, '--approve', p5.plan!.planSha256], o);
+    expect(JSON.parse(busy.stdout).reasonCode).toBe('cism_save_busy');
+    expect(existsSync(join(base, 'cism-weekly', 'approvals', `${p5.plan!.planSha256}.json`))).toBe(false);
+    holder.kill();
+    await holder.exited;
+    expect((await runCli(['cism', 'save', '--plan', p5.planPath, '--approve', p5.plan!.planSha256], o)).exitCode).toBe(EXIT_OK);
+    expect(existsSync(lockPath)).toBe(true);
+  });
 });

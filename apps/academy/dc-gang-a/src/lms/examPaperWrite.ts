@@ -5,7 +5,7 @@ import {DIAGNOST_MANAGE_PATH,OBJECT_SELECT_PATH,TESTPAGE_SELECT_PATH,examHangPat
 import {MAX_EXAM_KEY,paperNoQualified} from './paperPrintRead';
 
 /**
- * The wire protocol of the gated FA and unit-exam creation and assignment (specs/academy-mcp/gated-writes.md, `academy_exam_paper_review`
+ * The wire protocol of the gated FA and unit-exam creation and assignment (docs/academy-mcp/specs/gated-writes.md, `academy_exam_paper_review`
  * and `_save`): the pinned page hashes, the qualification of a review request into one frozen change, the exact requests of the three
  * save steps (A stage the items, B save the paper, C assign it) and the checks of their answers. Pure: no request is sent here (the
  * service of src/exam-write-tools.ts sends them through its port).

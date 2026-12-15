@@ -150,7 +150,7 @@ export const ROUTE_REGISTRY_PATH = resolve(
 );
 
 /**
- * The six read-only report views of ReportViewServlet (specs/academy-mcp/direct-key-lookup.md R8):
+ * The six read-only report views of ReportViewServlet (docs/academy-mcp/specs/direct-key-lookup.md R8):
  * each is a read only as `POST /servlet/controller.common.ReportViewServlet` with `p_process=<View>`
  * in the form body (StudyLink.exe 0x4692e0); any other view name, or another method, is not classed
  * read. Their form bodies are pinned in reportViewClient.ts.
@@ -170,7 +170,7 @@ function reportViewLegacyRoute(view: string): [string, LmsRouteDefinition] {
     evidenceGrade: 'decompiled-client', evidence_grade: 'decompiled-client',
     evidenceDate: '2026-11-28', evidence_date: '2026-11-28',
     joinKeyNames: Object.freeze([...keys]), join_key_names: Object.freeze([...keys]),
-    sourceRefs: Object.freeze(['specs/academy-mcp/direct-key-lookup.md#R8']), source_refs: Object.freeze(['specs/academy-mcp/direct-key-lookup.md#R8']),
+    sourceRefs: Object.freeze(['docs/academy-mcp/specs/direct-key-lookup.md#R8']), source_refs: Object.freeze(['docs/academy-mcp/specs/direct-key-lookup.md#R8']),
     safeToProbe: true, safe_to_probe: true,
     requiredParams: ['p_process', ...keys.filter(k => k !== 'p_limit_date')], optionalParams: keys.includes('p_limit_date') ? ['p_limit_date'] : [],
     responseFormat: 'HTML',
@@ -178,7 +178,7 @@ function reportViewLegacyRoute(view: string): [string, LmsRouteDefinition] {
 }
 
 /**
- * The thirteen read routes of specs/academy-mcp/lms-reads.md: the schedule pages of `academy_lms_schedule_get`
+ * The thirteen read routes of docs/academy-mcp/specs/lms-reads.md: the schedule pages of `academy_lms_schedule_get`
  * (AttendanceServlet Main, CourseManageServlet StudySchedule, its UserSearch search POST and the CourseStudyManager
  * search GET), the prestudy pages
  * of `academy_prestudy_get` (WebUnPreStudy, WebCtPreStudy, TeacherPrestudySummary, WebPreStudy and the AI
@@ -227,7 +227,7 @@ function lmsReadLegacyRoute(def: typeof LMS_READ_ROUTES[number]): [string, LmsRo
     evidenceGrade: 'live-route', evidence_grade: 'live-route',
     evidenceDate: '2026-11-28', evidence_date: '2026-11-28',
     joinKeyNames: Object.freeze([...def.keys]), join_key_names: Object.freeze([...def.keys]),
-    sourceRefs: Object.freeze(['specs/academy-mcp/lms-reads.md']), source_refs: Object.freeze(['specs/academy-mcp/lms-reads.md']),
+    sourceRefs: Object.freeze(['docs/academy-mcp/specs/lms-reads.md']), source_refs: Object.freeze(['docs/academy-mcp/specs/lms-reads.md']),
     safeToProbe: true, safe_to_probe: true,
     requiredParams: [], optionalParams: [...def.keys],
     responseFormat: 'HTML',
@@ -398,8 +398,8 @@ export class LmsRouteRegistry {
         evidence_date: '2026-11-27',
         joinKeyNames: Object.freeze(['answerNoteResult']),
         join_key_names: Object.freeze(['answerNoteResult']),
-        sourceRefs: Object.freeze(['specs/academy-mcp/direct-key-lookup.md#R3']),
-        source_refs: Object.freeze(['specs/academy-mcp/direct-key-lookup.md#R3']),
+        sourceRefs: Object.freeze(['docs/academy-mcp/specs/direct-key-lookup.md#R3']),
+        source_refs: Object.freeze(['docs/academy-mcp/specs/direct-key-lookup.md#R3']),
         safeToProbe: true,
         safe_to_probe: true,
         requiredParams: ['answerNoteResult'],
@@ -431,8 +431,8 @@ export class LmsRouteRegistry {
         evidence_date: '2026-11-27',
         joinKeyNames: Object.freeze(['course_key', 'book_no', 'student_pri_no']),
         join_key_names: Object.freeze(['course_key', 'book_no', 'student_pri_no']),
-        sourceRefs: Object.freeze(['specs/academy-mcp/direct-key-lookup.md#R3']),
-        source_refs: Object.freeze(['specs/academy-mcp/direct-key-lookup.md#R3']),
+        sourceRefs: Object.freeze(['docs/academy-mcp/specs/direct-key-lookup.md#R3']),
+        source_refs: Object.freeze(['docs/academy-mcp/specs/direct-key-lookup.md#R3']),
         safeToProbe: true,
         safe_to_probe: true,
         requiredParams: ['course_key', 'book_no', 'student_pri_no'],
@@ -464,8 +464,8 @@ export class LmsRouteRegistry {
         evidence_date: '2026-11-28',
         joinKeyNames: Object.freeze(['p_no', 'p_option_type']),
         join_key_names: Object.freeze(['p_no', 'p_option_type']),
-        sourceRefs: Object.freeze(['specs/academy-mcp/pc-paper-executor.md#R5']),
-        source_refs: Object.freeze(['specs/academy-mcp/pc-paper-executor.md#R5']),
+        sourceRefs: Object.freeze(['docs/academy-mcp/specs/pc-paper-executor.md#R5']),
+        source_refs: Object.freeze(['docs/academy-mcp/specs/pc-paper-executor.md#R5']),
         safeToProbe: true,
         safe_to_probe: true,
         requiredParams: ['p_no', 'p_option_type'],
@@ -1044,7 +1044,7 @@ export function assertSafeRead(routeIdOrOperation: string): void {
   LmsRouteRegistry.assertSafeRead(routeIdOrOperation);
 }
 
-/** The class of one ReportViewServlet request (specs/academy-mcp/direct-key-lookup.md R8): `read` only for
+/** The class of one ReportViewServlet request (docs/academy-mcp/specs/direct-key-lookup.md R8): `read` only for
  * a POST whose `p_process` is one of the six report views; any other view name or method is `write`. */
 export function reportViewRequestEffect(method: string | undefined, view: unknown): 'read' | 'write' {
   return (method ?? 'GET').toUpperCase() === 'POST' && typeof view === 'string'
@@ -1056,14 +1056,14 @@ export function reportViewRoutes(): LmsRouteDefinition[] {
   return REPORT_VIEW_NAMES.map(view => ({ ...reportViewLegacyRoute(view)[1] }));
 }
 
-/** The nine read routes of specs/academy-mcp/lms-reads.md, each `semanticEffect: 'read'` and `safeToProbe: true`. */
+/** The nine read routes of docs/academy-mcp/specs/lms-reads.md, each `semanticEffect: 'read'` and `safeToProbe: true`. */
 export function lmsReadServletRoutes(): LmsRouteDefinition[] {
   return LMS_READ_ROUTES.map(def => ({ ...lmsReadLegacyRoute(def)[1] }));
 }
 
 /**
  * The six read-only MobileRedirectServlet (request_servlet, reqCmd) pairs of
- * specs/academy-mcp/student-history.md: every other request_servlet/reqCmd or HTTP method is classed write.
+ * docs/academy-mcp/specs/student-history.md: every other request_servlet/reqCmd or HTTP method is classed write.
  */
 export const MOBILE_REDIRECT_PATH = '/servlet/controller.common.MobileRedirectServlet';
 export const STUDENT_HISTORY_MOBILE_READ_COMMANDS: readonly {servlet: string; reqCmd: string; reason: string}[] = [
@@ -1097,8 +1097,8 @@ export function studentHistoryReadRoutes(): LmsRouteDefinition[] {
     evidenceDate: '2026-11-29', evidence_date: '2026-11-29',
     joinKeyNames: Object.freeze(['request_servlet', 'reqCmd']),
     join_key_names: Object.freeze(['request_servlet', 'reqCmd']),
-    sourceRefs: Object.freeze(['specs/academy-mcp/student-history.md#R3']),
-    source_refs: Object.freeze(['specs/academy-mcp/student-history.md#R3']),
+    sourceRefs: Object.freeze(['docs/academy-mcp/specs/student-history.md#R3']),
+    source_refs: Object.freeze(['docs/academy-mcp/specs/student-history.md#R3']),
     safeToProbe: true, safe_to_probe: true,
     requiredParams: ['request_servlet', 'reqCmd'], optionalParams: [],
     responseFormat: 'JSON',
@@ -1107,7 +1107,7 @@ export function studentHistoryReadRoutes(): LmsRouteDefinition[] {
 
 /**
  * The two pages whose inline handlers the gated clinic write pins by `wireSha256`
- * (specs/academy-mcp/gated-writes.md "Wire hash"): both are plain GETs that change no data, classed read by their
+ * (docs/academy-mcp/specs/gated-writes.md "Wire hash"): both are plain GETs that change no data, classed read by their
  * named route. Standalone, like `LMS_READ_ROUTES`: nothing here loads the canonical route registry file.
  */
 export const CLINIC_READ_ROUTES: readonly {id: string; path: string; param: 'p_process' | 'reqCmd'; operation: string; method: 'GET'}[] = [
@@ -1126,7 +1126,7 @@ const exactCreate = (member: unknown, value: 0 | 1): boolean =>
   member !== null && typeof member === 'object' && !Array.isArray(member) &&
   Object.keys(member).length === 1 && (member as Record<string, unknown>).create === value;
 /**
- * True only for the vendor's report request exactly as probed (TASK-4b, one teacher-approved call; specs/academy-mcp/gated-writes.md
+ * True only for the vendor's report request exactly as probed (TASK-4b, one teacher-approved call; docs/academy-mcp/specs/gated-writes.md
  * "Request classes"): operation `getStudyResultSingleTestingSingleUser`, a condition with exactly the keys of
  * VENDOR_REPORT_CONDITION_KEYS, `score`, `incorrect`, `similar` and `advance` each exactly `{create:0}` and `report` exactly `{create:1}`.
  */
@@ -1140,7 +1140,7 @@ export function isVendorReportRequest(operation: string, condition: unknown): bo
 }
 
 /**
- * The class of one POST of `TestpageSelectExServlet` (specs/academy-mcp/gated-writes.md "Request classes").
+ * The class of one POST of `TestpageSelectExServlet` (docs/academy-mcp/specs/gated-writes.md "Request classes").
  * The score view and the paper-creation request share an operation name and differ in the `create` flags of
  * the `condition` form member: the request is `read` only when the form holds exactly one `condition`, it parses to a JSON
  * object and none of `incorrect.create`, `similar.create`, `advance.create`, `report.create` equals 1; any such flag equal to 1, an
@@ -1177,7 +1177,7 @@ export function clinicRequestEffect(method: string | undefined, path: string, op
 }
 
 /**
- * The routes of the gated FA and unit-exam write (specs/academy-mcp/gated-writes.md "Request classes", `academy_exam_paper_review` and
+ * The routes of the gated FA and unit-exam write (docs/academy-mcp/specs/gated-writes.md "Request classes", `academy_exam_paper_review` and
  * `_save`), in two standalone lists like `CLINIC_READ_ROUTES`: nothing here loads the canonical route registry file, and
  * `endpointCandidates.ts`, the catalog and the function-relation map are not edited. A route is classed by its path, operation and
  * HTTP method, never by the method alone: a GET can write (the allocating `p_process=Auto` page, `SaveMunhang`, the assignment save).
@@ -1222,7 +1222,7 @@ export function examRouteClass(method: string | undefined, path: string, operati
   if (path === TESTPAGE_SELECT_EX_PATH) return operation === 'getTestExamList' ? 'read' : null;
   return examMatches(EXAM_READ_ROUTES, verb, path, operation) ? 'read' : null;
 }
-/** The class of one request of the exam pair: a route neither list names is write (specs/academy-mcp/gated-writes.md "Request classes"). */
+/** The class of one request of the exam pair: a route neither list names is write (docs/academy-mcp/specs/gated-writes.md "Request classes"). */
 export const examRequestEffect = (method: string | undefined, path: string, operation: string): 'read' | 'write' => examRouteClass(method, path, operation) ?? 'write';
 /** The path (without query) and operation (`p_process`, else `reqCmd`, of the query) of a request path. */
 export function examRouteOf(pathWithQuery: string): {path: string; operation: string} {
@@ -1231,7 +1231,7 @@ export function examRouteOf(pathWithQuery: string): {path: string; operation: st
 }
 
 /**
- * Verified direct-API servlet paths and read-only operations (specs/academy-mcp/direct-reads.md DR-R1..DR-R4).
+ * Verified direct-API servlet paths and read-only operations (docs/academy-mcp/specs/direct-reads.md DR-R1..DR-R4).
  * Direct web-session reads POST directly to `/servlet/controller.<package>.<Class>` and NEVER route via
  * MobileRedirectServlet. Every unknown or mutating operation defaults fail-closed to 'write'.
  */
@@ -1333,8 +1333,8 @@ export function directServletReadRoutes(): LmsRouteDefinition[] {
       evidence_date: '2026-12-04',
       joinKeyNames: Object.freeze([def.nameParam]),
       join_key_names: Object.freeze([def.nameParam]),
-      sourceRefs: Object.freeze(['specs/academy-mcp/direct-reads.md#DR-R1']),
-      source_refs: Object.freeze(['specs/academy-mcp/direct-reads.md#DR-R1']),
+      sourceRefs: Object.freeze(['docs/academy-mcp/specs/direct-reads.md#DR-R1']),
+      source_refs: Object.freeze(['docs/academy-mcp/specs/direct-reads.md#DR-R1']),
       safeToProbe: true,
       safe_to_probe: true,
       requiredParams: [def.nameParam],

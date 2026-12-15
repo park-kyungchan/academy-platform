@@ -1,4 +1,4 @@
-/** Read-only LMS schedule pages (specs/academy-mcp/lms-reads.md): attendance, the study schedule and the
+/** Read-only LMS schedule pages (docs/academy-mcp/specs/lms-reads.md): attendance, the study schedule and the
  * course study manager. Each view is one request of one servlet page (a GET, or the study schedule's own
  * UserSearch POST); this module qualifies the caller's input before any request, builds the request, and parses
  * the page fail closed:
@@ -184,7 +184,7 @@ export const hasAllStudyScheduleFilters = (input: LmsScheduleInput): boolean =>
   input.view === 'study_schedule' && [input.gradeNo, input.groupKey, input.studentKey, input.courseKey].every(v => v !== undefined);
 
 export interface LmsScheduleRequest {path: string; method: 'GET' | 'POST'; body?: string}
-/** The request of one view, in the page's own parameter names (specs/academy-mcp/lms-reads.md "Routes"):
+/** The request of one view, in the page's own parameter names (docs/academy-mcp/specs/lms-reads.md "Routes"):
  * - attendance: GET AttendanceServlet Main with the month and filters;
  * - study_schedule with all four filters: the POST of the page's search, `reqCmd=UserSearch` with `grade_no`,
  *   `cls_no`, `student_no` and `course` in the form body; with any of them missing: the start page GET with the

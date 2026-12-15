@@ -27,7 +27,7 @@ export interface TextbookSectionRow {
   attemptKey: string;
   sourceDateLiteral: string | null;
   sources: readonly ('wrong_answer_note' | 'student_paper_search')[];
-  /** The paper number of the one source row this row is tied to (specs/academy-mcp/direct-key-lookup.md R14): `paperKey`,
+  /** The paper number of the one source row this row is tied to (docs/academy-mcp/specs/direct-key-lookup.md R14): `paperKey`,
    * or null when another source row of the same attempt carries a different paper number. */
   paperNo: string | null;
 }
