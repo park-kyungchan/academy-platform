@@ -27,6 +27,7 @@ import {
   type AlimtalkCommandRuntime,
 } from './alimtalk.ts';
 import { runStudyReportPlan, runStudyReportSave } from './studyreport.ts';
+import { runStudyReportView } from './studyreport-view.ts';
 import { AcademyReadCache, type OntIndexRunner } from './cache.ts';
 import {
   runExamAssign,
@@ -526,15 +527,32 @@ Flags:
   --start-date <d>       Window start date
   --end-date <d>         Window end date
   --group-key <key>      Filter by class/group key`,
-  studyreport: `Usage: edu-ops studyreport <plan|save> [flags]
+  studyreport: `Usage: edu-ops studyreport <plan|save|view> [flags]
 
-Single-gate StudyReport creation (SetDailyReportData, report_seq 0 -> positive report_seq). Sends NOTHING to parents.
+Single-gate StudyReport creation (SetDailyReportData, report_seq 0 -> positive report_seq) and read-only diagnostic view. Sends NOTHING to parents.
 
 Subcommands:
   plan                   Forced live DailyRecord read + #dailyForm preview -> emits planSha256 (0 writes)
   save                   Single-gate SetDailyReportData save (--plan <f> --approve <sha256>; 0 auto-retries, readback)
+  view                   Strictly read-only diagnostic (0 writes, 0 cache/ledger writes): DayRecord row + scripts OR guarded /servlet/controller.cct. GET
 
 Run "edu-ops studyreport <subcommand> --help" for subcommand flags.`,
+  'studyreport view': `Usage:
+  edu-ops studyreport view --date <YYYY-MM-DD> --student <name|key> --out <file>
+  edu-ops studyreport view --report-seq <n> --get <path-and-query> --out <file>
+
+Strictly read-only diagnostic (0 writes, 0 auto-retries, 0 cache/ledger writes).
+Mode 1 (--date, --student, --out): live DailyRecord row keys, 6 fields, and allowlisted inline <script> function sources written to a new 0600 file; stdout prints a short receipt only.
+Mode 2 (--report-seq, --get, --out): single guarded read-only GET under /servlet/controller.cct. (refuses full URLs, external hosts, non-GET, mutating reqCmd/p_process, and any route the read guard classifies as non-read); raw body written to a new 0600 file; stdout prints HTTP receipt and form structure only (never values).
+
+Flags:
+  --date <YYYY-MM-DD>    Lesson date (Mode 1)
+  --student <name|key>   Student key or name (Mode 1)
+  --report-seq <n>       Positive numeric report_seq (Mode 2)
+  --get <path-and-query> Server-relative /servlet/controller.cct.* path+query (Mode 2)
+  --out <file>           New 0600 output file; refuses existing file (as root under /var/lib/academy-read/edu-ops/files/)
+
+Refusal codes: studyreport_view_invalid, studyreport_view_path_invalid, studyreport_view_path_forbidden, write_forbidden, output_exists, no_record_on_date, report_target_ambiguous.`,
   'studyreport plan': `Usage: edu-ops studyreport plan --date <YYYY-MM-DD> --student <name|key> [--report-input <file>] [--out <file>]
 
 Forced live DailyRecord read + 14-field #dailyForm validation -> emits deterministic planSha256 valid 15m (0 writes).
@@ -912,6 +930,8 @@ Parent StudyReport & Alimtalk Dispatch Commands (single-gate --dry-run -> --appr
                                         Forced live read + 14-field #dailyForm preview -> planSha256 (0 writes; sends nothing)
   studyreport save --plan <f> --approve <sha256>
                                         Create StudyReport (SetDailyReportData, 0 auto-retries, readback; sends nothing) -> alimtalk plan
+  studyreport view (--date <d> --student <name|key> | --report-seq <n> --get <path>) --out <f>
+                                        Read-only diagnostic (0 writes): DayRecord row + scripts OR guarded /servlet/controller.cct. GET -> new 0600 file
   alimtalk plan --date <d> (--student <name|key> | --target <report_seq>) [--reserve "YYYY-MM-DD HH:mm"] [--allow-resend]
                                         Dry-run plan + dedup check -> emits planSha256 (0 writes; refuses alimtalk_already_sent without --allow-resend)
   alimtalk send --plan <f> --approve <sha256> [--allow-resend]
@@ -1821,11 +1841,39 @@ export async function runCli(
           );
         }
 
+        if (sub === 'view') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(),
+            values: new Set(['date', 'student', 'report-seq', 'get', 'out']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'studyreport view');
+          const { principal, credential } = resolvePrincipalAndCredential();
+          const data = await runStudyReportView(
+            {
+              principal,
+              credential,
+              transport: overrides.transport,
+              alimtalkTransport: overrides.alimtalkTransport,
+              cacheOnly: boolFlag(parsed.flags, 'cache-only'),
+              now: overrides.now,
+            },
+            {
+              date: strFlag(parsed.flags, 'date'),
+              student: strFlag(parsed.flags, 'student'),
+              reportSeq: strFlag(parsed.flags, 'report-seq'),
+              get: strFlag(parsed.flags, 'get'),
+              outPath: strFlag(parsed.flags, 'out'),
+            },
+          );
+          return finish('studyreport view', data as unknown as Record<string, unknown>);
+        }
+
         refuse(
           'invalid_input',
           'unknown_subcommand',
           ['studyreport'],
-          'Use "edu-ops studyreport plan|save".',
+          'Use "edu-ops studyreport plan|save|view".',
         );
       }
 
