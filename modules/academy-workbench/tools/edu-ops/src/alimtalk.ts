@@ -113,7 +113,7 @@ export function mapAlimtalkRefusal(error: unknown, checked: readonly string[]): 
   throw error;
 }
 
-function readJsonObjectFile(filePath: string, checked: readonly string[]): Record<string, unknown> {
+export function readJsonObjectFile(filePath: string, checked: readonly string[]): Record<string, unknown> {
   let raw: string;
   try {
     raw = readFileSync(filePath, 'utf8');
@@ -218,7 +218,7 @@ function buildClientBackedAlimtalkTransport(
   };
 }
 
-async function withAlimtalkTransport<T>(
+export async function withAlimtalkTransport<T>(
   rt: AlimtalkCommandRuntime,
   mode: 'read' | 'write',
   fn: (transport: DailyReportAlimtalkTransport) => Promise<T>,
