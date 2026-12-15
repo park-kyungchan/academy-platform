@@ -5,12 +5,12 @@ description: "Use when the teacher prepares, holds or closes a counseling with a
 
 # Academy counseling
 
-The user is the teacher. A counseling is one conversation with a parent or a student about one student, on one date. The memory keeps it as one object keyed `<slug>|<date>` with the status `prepared`, `held` or `closed`. The command `edu-academy-memory` reads and writes it; its subcommands, output and refusal codes are in the README of the crate `edu-academy-memory`. Lesson work and its rules (one `academy_operations` call at a time, the one LMS account, effects only at the teacher's request, failures) are those of the skill `academy-lesson-day`: this skill adds only the counseling.
+The user is the teacher. A counseling is one conversation with a parent or a student about one student, on one date. The memory keeps it as one object keyed `<slug>|<date>` with the status `prepared`, `held` or `closed`. The command `edu-academy-memory` reads and writes it; its subcommands, output and refusal codes are in the README of the crate `edu-academy-memory`. Lesson work and its rules (one `edu-ops` call at a time, the one LMS account, effects only at the teacher's request, failures) are those of the skill `academy-lesson-day`: this skill adds only the counseling.
 
 ## 1. Prepare
 
 1. `edu-academy-memory brief <slug>`: the student's card, bindings, newest observations and notes, open reminders, newest counselings and open inquiries (`## inquiries (open)`). Read `consultations/<slug>.md` of edu-lessons, where one exists, as the skill `academy-lesson-day` reads it. Do not read the per-student memory files under `students/<slug>/`. The brief's `memory_as_of` is the last lesson date the memory closed: name it in the form's background, and treat an observation of a later date as not yet closed.
-2. A live read only for a fact the form needs that the brief does not hold, or that the teacher asks to be read fresh, as section 2 of `academy-lesson-day` says: `due` first, the binding's exact keys, one call at a time, `observed` after each read. A DailyRecord is read with `academy_dailyrecord_get` as that section's part "DailyRecord reads" says, and an observation older than a newer reading of the same date is stale there: the form uses the newer reading, after it was written back.
+2. A live read only for a fact the form needs that the brief does not hold, or that the teacher asks to be read fresh, as section 2 of `academy-lesson-day` says: `due` first, the binding's exact keys, one call at a time, `observed` after each read. A DailyRecord is read with `edu-ops dailyrecord get` as that section's part "DailyRecord reads" says, and an observation older than a newer reading of the same date is stale there: the form uses the newer reading, after it was written back.
 3. Write the form in Korean, in these sections, in this order; leave out a line no labelled source fills, and label each fact as `academy-lesson-day` labels it:
 
 ```text

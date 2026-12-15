@@ -1,5 +1,6 @@
 # Academy MCP v3 External LMS Governance & Read-API Probe Report (Zero-PII)
 
+> **Historical status:** The legacy `academy_operations` MCP server referenced below has been retired; its verified LMS governance boundaries and read APIs are carried forward by `edu-ops` (`modules/academy-workbench/tools/edu-ops`). This document is kept as the zero-PII LMS probe evidence record.
 > **Captured:** `2026-12-06T06:54:24Z` .. `2026-12-06T06:56:00Z` (outside weekday lesson window, serialized 1-call-at-a-time, `0` LMS writes, `0` student PII, `0` credentials).
 > **Evidence Artifacts (host task dir):** `/root/workspace/work/academy-mcp-v2-backlog/probe_v3_governance_out.json`, `/root/workspace/work/academy-mcp-v2-backlog/probe_v3_followup_out.json`, `/root/workspace/work/academy-mcp-v2-backlog/wave0-evidence.json`.
 
