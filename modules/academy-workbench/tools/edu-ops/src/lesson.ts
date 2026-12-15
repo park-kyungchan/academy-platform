@@ -8,7 +8,7 @@ import {
 import { clinicWireObjects } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts';
 import { GatedWriteRefusal } from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger.ts';
 import { paperPrintItem, type PaperPrintCase } from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead.ts';
-import { ClinicPaperService, type ClinicPaperBackend } from '../../academy-mcp/src/clinic-write-tools.ts';
+import { ClinicPaperService, type ClinicPaperBackend } from './clinic-service.ts';
 import { runCli as runPdfRouterCli, type CliDeps as PdfCliDeps } from '../../edu-ops-pdf/src/index.ts';
 import {
   CLINIC_ATTEMPT_ID_RE,

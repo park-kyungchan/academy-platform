@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { loadDefaultTextbookIndex, lookupTextbookToc, type TextbookIndex } from '../../academy-mcp/src/textbook-toc.ts';
+import { loadDefaultTextbookIndex, lookupTextbookToc, type TextbookIndex } from './textbook-toc.ts';
 
 /**
- * The pinned textbook structure (academy-mcp data/textbook-structure.json, docs/textbook-structure.md) that names a DailyRecord
- * line's book (bookDisplay) and unit (recordLabel, M5). No LMS request and no network. The installed bundle keeps the file
- * beside itself under data/ (scripts/install-worker.sh); a checkout reads academy-mcp's copy.
+ * The pinned textbook structure (`edu-ops/data/textbook-structure.json`) that names a DailyRecord
+ * line's book (`bookDisplay`) and unit (`recordLabel`, M5). No LMS request and no network. The installed bundle keeps the file
+ * beside itself under `data/` (`scripts/install-worker.sh`); a checkout reads `edu-ops/data/textbook-structure.json`.
  */
 
 export interface StructureUnitRow {
@@ -30,7 +30,7 @@ export function dailyRecordStructurePath(env: Record<string, string | undefined>
   const candidates = [
     env.EDU_OPS_TEXTBOOK_STRUCTURE_PATH || null,
     resolve(here, 'data/textbook-structure.json'),
-    resolve(here, '../../academy-mcp/data/textbook-structure.json'),
+    resolve(here, '../data/textbook-structure.json'),
   ].filter((p): p is string => typeof p === 'string');
   return candidates.find((p) => existsSync(p)) ?? null;
 }

@@ -120,7 +120,7 @@ import {
   type IppTransport,
 } from './print.ts';
 import type { CommandRunner } from './raster-pdf.ts';
-import type { ClinicPaperBackend } from '../../academy-mcp/src/clinic-write-tools.ts';
+import type { ClinicPaperBackend } from './clinic-service.ts';
 import {
   EDU_OPS_VERSION,
   EXIT_OK,

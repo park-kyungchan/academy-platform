@@ -6,7 +6,7 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "install_worker_requires_root" >&2; exit 2; }
 tool=$(cd -P "$(dirname "$0")/.." && pwd)
 repo=$(git -C "$tool" rev-parse --show-toplevel)
-if [ -n "$(git -C "$repo" status --porcelain -- modules/academy-workbench/tools/edu-ops modules/academy-workbench/tools/academy-mcp/src modules/academy-workbench/tools/academy-mcp/data apps/academy)" ]; then
+if [ -n "$(git -C "$repo" status --porcelain -- modules/academy-workbench/tools/edu-ops apps/academy)" ]; then
   echo "install_worker_dirty_tree" >&2; exit 2
 fi
 # installed = merged: only origin/main installs, unless a staging run says so explicitly.
@@ -32,11 +32,6 @@ for entry in "$deps"/* "$deps"/@*; do
   case "$name" in playwright|playwright-core|typescript|bun-types|@types|@typescript|.bin|'@*') continue ;; esac
   cp -a "$entry" "$work/node_modules/"
 done
-# `lesson apply` saves clinics through academy-mcp's gated clinic service (src/clinic-write-tools.ts), whose one runtime
-# package outside the Academy app is zod, taken from academy-mcp's own lockfile tree.
-mcp_deps="$repo/modules/academy-workbench/tools/academy-mcp/node_modules"
-[ -d "$mcp_deps/zod" ] || { echo "install_worker_deps_missing: run bun install --frozen-lockfile in modules/academy-workbench/tools/academy-mcp" >&2; exit 2; }
-[ -e "$work/node_modules/zod" ] || cp -a "$mcp_deps/zod" "$work/node_modules/"
 # A fresh release directory every time: the active release is never modified in place, and
 # current flips only after the new release is complete.
 install -d -o root -g root -m 0755 "$base" "$base/releases"
@@ -44,10 +39,10 @@ partial="$base/releases/.$rev.partial"
 rm -rf "$partial"
 install -d -o root -g root -m 0755 "$partial"
 install -o root -g root -m 0644 "$work/edu-ops.mjs" "$partial/edu-ops.mjs"
-# `dailyrecord draft|check` name books and units from academy-mcp's pinned textbook structure; the bundle reads it from data/
+# `dailyrecord draft|check` name books and units from edu-ops's pinned textbook structure; the bundle reads it from data/
 # beside itself (src/dailyrecord-structure.ts).
 install -d -o root -g root -m 0755 "$partial/data"
-install -o root -g root -m 0644 "$repo/modules/academy-workbench/tools/academy-mcp/data/textbook-structure.json" "$partial/data/textbook-structure.json"
+install -o root -g root -m 0644 "$tool/data/textbook-structure.json" "$partial/data/textbook-structure.json"
 printf '{"sourceCommit":"%s","builtAt":"%s"}\n' "$(git -C "$repo" rev-parse HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$work/provenance.json"
 install -o root -g root -m 0644 "$work/provenance.json" "$partial/provenance.json"
 cp -a "$work/node_modules" "$partial/node_modules"
