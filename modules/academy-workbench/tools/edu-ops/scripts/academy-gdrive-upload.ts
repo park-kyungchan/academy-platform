@@ -7,7 +7,7 @@
  *   (`ACADEMY_GDRIVE_UPLOAD_TEST=1`); in production either one refuses `test_override_refused`.
  * - The source is a regular, non-link `%PDF-` file under `<ownerArtifactsRoot>/official-reports/`, `<ownerArtifactsRoot>/print-pdfs/` or `/tmp/`.
  * - The target folder ID of each `--kind` (`course_book`, `cism`) is NOT in the source: it is read from the host-owned JSON file
- *   `/root/.config/academy-mcp/gdrive-folders.json` (`{"book_report":"<drive folder id>","cism":"<drive folder id>"[,"student_paper_root":"<path>"]}`,
+ *   `/root/.config/edu-ops/gdrive-folders.json` (`{"book_report":"<drive folder id>","cism":"<drive folder id>"[,"student_paper_root":"<path>"]}`,
  *   a regular file, owner = this user or root, mode `0600` or stricter). Refusals: `gdrive_folders_config_missing`, `_insecure`, `_invalid`, `_override_forbidden`.
  *   `--folders-config <path>` / `ACADEMY_GDRIVE_FOLDERS_CONFIG` replace the path in tests only. `student_paper` is the path `<student_paper_root>/<student>` and, with `--date`, `<student_paper_root>/<student>/<YYYY-MM-DD>`
  *   (default root `04-학생별`), relative to the root of the remote `gdrive-academy:`, which is its `root_folder_id` when rclone.conf sets one (the folders are made first, `rclone mkdir`, which keeps what exists).
@@ -33,7 +33,7 @@ export const RCLONE_REMOTE='gdrive-academy';
 export const DEFAULT_RCLONE_CONFIG='/root/.config/rclone/rclone.conf';
 export const OWNER_ARTIFACTS_ROOT='/opt/data/profiles/dc-gang-a-dev/artifacts';
 export const DEFAULT_ALLOW_ROOTS=[OWNER_ARTIFACTS_ROOT+'/official-reports',OWNER_ARTIFACTS_ROOT+'/print-pdfs','/tmp'] as const;
-export const DEFAULT_FOLDERS_CONFIG='/root/.config/academy-mcp/gdrive-folders.json';
+export const DEFAULT_FOLDERS_CONFIG='/root/.config/edu-ops/gdrive-folders.json';
 export const STUDENT_PAPER_ROOT='04-학생별';
 const LESSON_DATE=/^20[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$/;
 export type UploadKind='course_book'|'cism'|'student_paper';

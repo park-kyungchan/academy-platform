@@ -24,6 +24,12 @@ trap 'rm -rf "$work"' EXIT
 # Packages stay external: bundled jsdom reads its own assets relative to the build-time source path,
 # which uid 10000 cannot read. The runtime packages come from the Academy app's own lockfile tree.
 "$bun" build "$tool/src/cli.ts" --target=bun --packages=external --outfile "$work/edu-ops.mjs" >/dev/null
+# The Drive filing commands (academy-gdrive-upload, academy-paper-file) ship in the same release, so one install,
+# one provenance and one rollback cover them too. They import no package, so each bundles into one file.
+drive_tools="academy-gdrive-upload academy-paper-file"
+for s in $drive_tools; do
+  "$bun" build "$tool/scripts/$s.ts" --target=bun --outfile "$work/$s.mjs" >/dev/null
+done
 deps="$repo/apps/academy/dc-gang-a/node_modules"
 [ -d "$deps/jsdom" ] || { echo "install_worker_deps_missing: run bun install --frozen-lockfile in apps/academy/dc-gang-a" >&2; exit 2; }
 mkdir "$work/node_modules"
@@ -39,6 +45,9 @@ partial="$base/releases/.$rev.partial"
 rm -rf "$partial"
 install -d -o root -g root -m 0755 "$partial"
 install -o root -g root -m 0644 "$work/edu-ops.mjs" "$partial/edu-ops.mjs"
+for s in $drive_tools; do
+  install -o root -g root -m 0644 "$work/$s.mjs" "$partial/$s.mjs"
+done
 # `dailyrecord draft|check` name books and units from edu-ops's pinned textbook structure; the bundle reads it from data/
 # beside itself (src/dailyrecord-structure.ts).
 install -d -o root -g root -m 0755 "$partial/data"
@@ -63,6 +72,18 @@ done
 front=${EDU_OPS_FRONT_BIN-/usr/local/bin/edu-ops}
 if [ -n "$front" ]; then
   "$repo/scripts/install-edu-ops.sh" "$front" "$base/current/edu-ops.mjs" >/dev/null
+fi
+# Root wrappers for the Drive filing commands run the active release's copies (through current, so a rollback of
+# current moves them too). EDU_OPS_DRIVE_BIN_DIR="" skips them (tests, staging bases).
+drive_bin=${EDU_OPS_DRIVE_BIN_DIR-/usr/local/bin}
+if [ -n "$drive_bin" ]; then
+  install -d -m 0755 "$drive_bin"
+  for s in $drive_tools; do
+    tmp="$drive_bin/.$s.tmp.$$"
+    printf '#!/bin/sh\n# Installed by tools/edu-ops/scripts/install-worker.sh: runs the Drive filing script of the active edu-ops release.\nexec %s --no-env-file %s "$@"\n' "$bun" "$base/current/$s.mjs" >"$tmp"
+    chmod 0755 "$tmp"
+    mv -f "$tmp" "$drive_bin/$s"
+  done
 fi
 printf '{"installed":"%s","sha256":"%s","storeDir":"%s"}\n' "$base/releases/$rev/edu-ops.mjs" \
   "$(sha256sum "$base/releases/$rev/edu-ops.mjs" | cut -d' ' -f1)" "$store"

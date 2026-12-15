@@ -66,7 +66,7 @@ Stop once answered.
 
 ### Book Report & Drive filing
 
-Only when teacher asks. Use `edu-ops report book <studentKey> --course-key <k> --book-no <n> --out <json>` + `edu-ops pdf report --report-type course_book --input <json> --output <pdf>` (2-tier `.exe` router; for other reports use `edu-ops report official` / `edu-ops report formative`). File PDFs via `academy-gdrive-upload` (no `--config`: the tool pins `/root/.config/rclone/rclone.conf` itself and refuses the flag `test_override_refused`; `[gdrive-academy]`, `/root/.config/academy-mcp/gdrive-folders.json` with `<configured-drive-folder-id>`, refuses `gdrive_folders_config_missing`; readback verifies `Size` equals local bytes; filename `교재 학습 리포트 <학생이름> <교재명> <기간> (<버전/날짜>).pdf`; Claude Code fallback uses hosted Google Drive connector). See [references/reports-drive.md](references/reports-drive.md) when executing.
+Only when teacher asks. Use `edu-ops report book <studentKey> --course-key <k> --book-no <n> --out <json>` + `edu-ops pdf report --report-type course_book --input <json> --output <pdf>` (2-tier `.exe` router; for other reports use `edu-ops report official` / `edu-ops report formative`). File PDFs via `academy-gdrive-upload` (no `--config`: the tool pins `/root/.config/rclone/rclone.conf` itself and refuses the flag `test_override_refused`; `[gdrive-academy]`, `/root/.config/edu-ops/gdrive-folders.json` with `<configured-drive-folder-id>`, refuses `gdrive_folders_config_missing`; readback verifies `Size` equals local bytes; filename `교재 학습 리포트 <학생이름> <교재명> <기간> (<버전/날짜>).pdf`; Claude Code fallback uses hosted Google Drive connector). See [references/reports-drive.md](references/reports-drive.md) when executing.
 
 | Kind | Drive folder | Required flags |
 | --- | --- | --- |

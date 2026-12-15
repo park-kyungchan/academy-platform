@@ -212,7 +212,7 @@ describe('academy-gdrive-upload (PC-R4)',()=>{
 
   test('pc_executor_pcr4_bl1_folder_ids_come_only_from_a_secure_host_owned_config_file',async()=>{
     reset();
-    expect(DEFAULT_FOLDERS_CONFIG).toBe('/root/.config/academy-mcp/gdrive-folders.json');
+    expect(DEFAULT_FOLDERS_CONFIG).toBe('/root/.config/edu-ops/gdrive-folders.json');
     const write=(name:string,content:string,mode:number)=>{const f=join(base,name);writeFileSync(f,content,{mode});chmodSync(f,mode);return f;};
     const good=JSON.stringify({book_report:BOOK_ID,cism:CISM_ID});
     expect(loadDriveFolders(write('ok.json',good,0o600))).toEqual({bookReport:BOOK_ID,cism:CISM_ID,studentPaperRoot:'04-학생별'});
