@@ -5,10 +5,10 @@ import {
   executeWithOwnerSession,
   runInRequestMode,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
-import { clinicWireObjects } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts';
+import { clinicWireObjects, type ClinicMode, type CustomPattern } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts';
 import { GatedWriteRefusal } from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger.ts';
 import { paperPrintItem, type PaperPrintCase } from '../../../../../apps/academy/dc-gang-a/src/lms/paperPrintRead.ts';
-import { ClinicPaperService, type ClinicPaperBackend } from '../../academy-mcp/src/clinic-write-tools.ts';
+import { ClinicPaperService, type ClinicPaperBackend } from './clinic-service.ts';
 import { runCli as runPdfRouterCli, type CliDeps as PdfCliDeps } from '../../edu-ops-pdf/src/index.ts';
 import {
   CLINIC_ATTEMPT_ID_RE,
@@ -375,6 +375,18 @@ export async function discoverDtPapers(
 
 // ---- gates --------------------------------------------------------------------------------------------
 
+export interface ClinicGateChange {
+  kind: 'clinic';
+  studentKey: string;
+  testingNo: string;
+  clinicMode: ClinicMode;
+  createSimilar?: boolean;
+  similarCount?: number;
+  createAdvance?: boolean;
+  advanceCount?: number;
+  patList?: CustomPattern[];
+}
+
 export interface ClinicGateEntry {
   testingNo: string;
   paperNo: string | null;
@@ -382,7 +394,7 @@ export interface ClinicGateEntry {
   takenDate: string;
   wrongOrdinals: number[];
   predictedItems: number | null;
-  change: { kind: 'clinic'; studentKey: string; testingNo: string; clinicMode: 'multiply'; createSimilar: true; similarCount: 1 };
+  change: ClinicGateChange;
 }
 
 /** G1 approval hash; the plan's createdAt makes every plan its own single-use approval (and fixes the "saved after the plan" line). */
@@ -432,6 +444,8 @@ export interface LessonPlanParts {
   sections: LessonSection[];
   since: string;
   range?: { min: number; max: number };
+  clinicMode?: 'multiply' | 'divide';
+  clinicCount?: number;
   dt: DtDiscovery;
   lmsCalls: number;
   /** Reads the cache could not answer in an offline (--cache-only) plan. */
@@ -449,7 +463,29 @@ export function g3Gate(studentKey: string, date: string): { kind: 'dailyrecord';
 
 /** Pure: builds the plan and its two gate hashes from what the reads found. */
 export function buildLessonPlan(p: LessonPlanParts): LessonPlan {
-  const sel = selectClinics(p.sections, p.since, p.range);
+  const mode: 'multiply' | 'divide' = p.clinicMode ?? 'multiply';
+  const count = p.clinicCount ?? (mode === 'divide' ? 10 : 1);
+  if (mode === 'multiply' && (!Number.isSafeInteger(count) || count < 1 || count > 20)) {
+    refuse('invalid_input', 'clinic_count_invalid', ['--clinic-count'], 'For --clinic-mode multiply, --clinic-count must be an integer 1..20.');
+  }
+  if (mode === 'divide' && (!Number.isSafeInteger(count) || count < 1 || count > 100)) {
+    refuse('invalid_input', 'clinic_count_invalid', ['--clinic-count'], 'For --clinic-mode divide, --clinic-count must be an integer 1..100.');
+  }
+  const adjustedSections =
+    mode === 'multiply' && count === 1
+      ? p.sections
+      : p.sections.map((s) => ({
+          ...s,
+          predictedItems:
+            mode === 'divide'
+              ? s.wrongOrdinals.length > 0
+                ? count
+                : 0
+              : s.predictedItems !== null
+                ? s.predictedItems * count
+                : null,
+        }));
+  const sel = selectClinics(adjustedSections, p.since, p.range);
   const clinics: ClinicGateEntry[] = sel.selected.map((s) => ({
     testingNo: s.testingNo,
     paperNo: s.paperNo,
@@ -457,7 +493,7 @@ export function buildLessonPlan(p: LessonPlanParts): LessonPlan {
     takenDate: s.takenDate,
     wrongOrdinals: s.wrongOrdinals,
     predictedItems: s.predictedItems,
-    change: { kind: 'clinic', studentKey: p.studentKey, testingNo: s.testingNo, clinicMode: 'multiply', createSimilar: true, similarCount: 1 },
+    change: { kind: 'clinic', studentKey: p.studentKey, testingNo: s.testingNo, clinicMode: mode, createSimilar: true, similarCount: count },
   }));
   const createdAt = new Date(p.nowMs).toISOString();
   const g1 = g1Sha256(p.studentKey, p.date, clinics, createdAt);
@@ -525,6 +561,8 @@ export interface LessonPlanInput {
   date?: string;
   since?: string;
   range?: { min: number; max: number };
+  clinicMode?: 'multiply' | 'divide';
+  clinicCount?: number;
   dtMaxReads?: number;
   ledgerPath?: string | null;
   reprintRoot?: string | null;
@@ -632,6 +670,8 @@ export async function runLessonPlan(rt: ReaderRuntime, input: LessonPlanInput, r
     sections,
     since: input.since ?? addDays(date, -DEFAULT_CLINIC_WINDOW_DAYS),
     range: input.range,
+    clinicMode: input.clinicMode,
+    clinicCount: input.clinicCount,
     dt,
     lmsCalls,
     unavailable,
@@ -680,8 +720,20 @@ export function approvedClinics(plan: LessonPlan, gate: string, approve: string,
   if (g1 !== plan.gates.G1.planSha256 || approve !== g1) refuse('invalid_input', 'approval_plan_mismatch', ['--approve', '--plan'], 'The approved sha does not match the plan G1; plan again and ask again.');
   if (nowMs > Date.parse(plan.gates.G1.expiresAt)) refuse('invalid_input', 'approval_expired', ['--plan'], 'The G1 approval is older than 60 minutes; plan again and ask again.');
   for (const c of plan.gates.G1.clinics) {
-    if (c.change.studentKey !== plan.student.studentKey || c.change.testingNo !== c.testingNo || c.change.clinicMode !== 'multiply' || c.change.similarCount !== 1) {
-      refuse('invalid_input', 'lesson_plan_invalid', ['G1'], 'A G1 change differs from the multiply x1 clinic of its section.');
+    if (c.change.kind !== 'clinic' || c.change.studentKey !== plan.student.studentKey || c.change.testingNo !== c.testingNo) {
+      refuse('invalid_input', 'lesson_plan_invalid', ['G1'], 'A G1 change does not match the student or testingNo of its section.');
+    }
+    try {
+      clinicWireObjects({
+        clinicMode: c.change.clinicMode,
+        createSimilar: c.change.createSimilar,
+        similarCount: c.change.similarCount,
+        createAdvance: c.change.createAdvance,
+        advanceCount: c.change.advanceCount,
+        patList: c.change.patList,
+      });
+    } catch {
+      refuse('invalid_input', 'lesson_plan_invalid', ['G1'], 'A G1 clinic change has an invalid mode, count, or pattern list.');
     }
   }
   if (!only) return plan.gates.G1.clinics;
@@ -905,7 +957,19 @@ export async function applyLessonLms(rt: ReaderRuntime, plan: LessonPlan, clinic
             stage.clinics.push({ ...base, status: 'refused', reasonCode: str(review.reasonCode ?? review.code) || 'clinic_review_refused' });
             continue;
           }
-          const expected = { kind: 'clinic', studentKey: c.change.studentKey, testingNo: c.change.testingNo, ...clinicWireObjects({ clinicMode: 'multiply', createSimilar: true, similarCount: 1, createAdvance: undefined, advanceCount: undefined, patList: undefined }) };
+          const expected = {
+            kind: 'clinic',
+            studentKey: c.change.studentKey,
+            testingNo: c.change.testingNo,
+            ...clinicWireObjects({
+              clinicMode: c.change.clinicMode,
+              createSimilar: c.change.createSimilar,
+              similarCount: c.change.similarCount,
+              createAdvance: c.change.createAdvance,
+              advanceCount: c.change.advanceCount,
+              patList: c.change.patList,
+            }),
+          };
           if (stableJson(review.change) !== stableJson(expected)) {
             stage.clinics.push({ ...base, status: 'refused', reasonCode: 'reviewed_change_differs_from_approved' });
             continue;

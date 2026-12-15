@@ -28,6 +28,14 @@ import {
 } from './alimtalk.ts';
 import { runStudyReportBranch, runStudyReportPlan, runStudyReportSave } from './studyreport.ts';
 import { runStudyReportView } from './studyreport-view.ts';
+import {
+  loadCismPlan,
+  runCismPlan,
+  runCismReconcile,
+  runCismSave,
+  type CismBackend,
+  type CismCommandOptions,
+} from './cism.ts';
 import { AcademyReadCache, type OntIndexRunner } from './cache.ts';
 import {
   runExamAssign,
@@ -120,7 +128,17 @@ import {
   type IppTransport,
 } from './print.ts';
 import type { CommandRunner } from './raster-pdf.ts';
-import type { ClinicPaperBackend } from '../../academy-mcp/src/clinic-write-tools.ts';
+import type { ClinicPaperBackend } from './clinic-service.ts';
+import {
+  clinicApprovalsDir,
+  loadClinicPlan,
+  parseCustomPatListJson,
+  runClinicPlan,
+  runClinicReconcile,
+  runClinicSave,
+  type ClinicCommandOptions,
+} from './clinic.ts';
+import type { ClinicMode, ExpectedWireHashes } from '../../../../../apps/academy/dc-gang-a/src/lms/clinicPaperWrite.ts';
 import {
   EDU_OPS_VERSION,
   EXIT_OK,
@@ -182,6 +200,20 @@ export interface CliRuntimeOverrides {
     ledgerRoot?: string;
     /** The legacy MCP workflow store read for open dispatches (default LEGACY_WORKFLOW_STORE; null: not read). */
     legacyStore?: string | null;
+  };
+  /** Tests only: CISM write store and backend overrides for `cism plan|save|reconcile`. */
+  cism?: {
+    storeRoot?: string;
+    backend?: CismBackend;
+  };
+  /** Tests only: standalone `clinic plan|save|reconcile` overrides. */
+  clinic?: {
+    ledgerPath?: string | null;
+    reprintRoot?: string | null;
+    evidenceRoot?: string | null;
+    approvalsDir?: string;
+    backend?: ClinicPaperBackend;
+    expectedWireHashes?: ExpectedWireHashes;
   };
   /** Tests only: the IPP transport, clock, sleep, poppler runner and config files of `print`. */
   print?: {
@@ -505,10 +537,13 @@ Flags:
   --dates <d1,d2,...>    Comma-separated dates
   --for-write            Bypass cache and fetch live authoritative record + reportSeq
   --teacher <teacherKey> Colleague/transfer read scope`,
-  cism: `Usage: edu-ops cism get [--date <d> | --month <YYYY-MM>] [--teacher <k>]
+  cism: `Usage: edu-ops cism <get|plan|save|reconcile> [flags]
 
 Subcommands:
-  get                    Read Tier 1 weekly/monthly CISM report (0 writes)`,
+  get                    Read Tier 1 weekly/monthly CISM report (0 writes)
+  plan                   Live CISM read + change validation -> emits planSha256 (0 writes)
+  save                   Single-gate CISM write (--plan <f> --approve <sha256>; 0 auto-retries, readback)
+  reconcile              Read-only dispatch reconciliation against live CISM (--plan <f> | --date <d>)`,
   'cism get': `Usage: edu-ops cism get [flags]
 
 Read Tier 1 weekly/monthly CISM report (0 writes).
@@ -517,6 +552,28 @@ Flags:
   --date <YYYY-MM-DD>    Date inside target week
   --month <YYYY-MM>      Target month
   --teacher <teacherKey> Colleague/transfer read scope`,
+  'cism plan': `Usage: edu-ops cism plan --date <YYYY-MM-DD> --input <changes.json> [--out <plan.json>]
+
+Read live CISM report (0 writes), validate changes & existing-value preservation, check legacy and v4 dispatches, and emit planSha256 (valid 15 minutes).
+
+Flags:
+  --date <YYYY-MM-DD>    Date inside target week (required)
+  --input <file>         JSON file {instruction, requestRef?, changes: [{fieldRef|fieldName, after, before?, edit?, evidenceRefs}]}
+  --out <file>           Write plan to a new 0600 file`,
+  'cism save': `Usage: edu-ops cism save --plan <plan.json> --approve <planSha256>
+
+Persist approved CISM weekly changes (fresh write session, durable pre-POST dispatch, 1 POST/field, 0 auto-retries, live readback).
+
+Flags:
+  --plan <file>          CISM plan file produced by "edu-ops cism plan"
+  --approve <sha256>     64-hex planSha256 approved by the teacher`,
+  'cism reconcile': `Usage: edu-ops cism reconcile (--plan <plan.json> | --date <YYYY-MM-DD>)
+
+Read-only reconciliation of legacy and v4 CISM dispatches against live CISM state (0 writes).
+
+Flags:
+  --plan <file>          CISM plan file to reconcile
+  --date <YYYY-MM-DD>    Target week date to reconcile`,
   attendance: `Usage: edu-ops attendance [flags]
 
 Tier 2 (10m TTL) monthly/window attendance log (0 writes).
@@ -853,6 +910,8 @@ One student's lesson run with two gates (specs/edu-ops/lesson-and-print.md).
     --date <YYYY-MM-DD>       Lesson date (default: today, Asia/Seoul)
     --since <YYYY-MM-DD>      Clinic candidate window start (default: date - 14 days)
     --clinic-items <min>-<max> Take whole sections newest first up to this many predicted items
+    --clinic-mode multiply|divide  Clinic generation mode for G1 (default: multiply)
+    --clinic-count <n>        Count per clinic (multiply: 1..20 default 1; divide: 1..100 default 10)
     --dt-max-reads <n>        Paper headers read at most for the DT/ZT search (default 16; cache first)
     --out <file>              Write the plan (new 0600 file; as root under /var/lib/academy-read/edu-ops/files/)
   apply --plan <f> --gate G1 --approve <G1 planSha256>
@@ -864,6 +923,27 @@ One student's lesson run with two gates (specs/edu-ops/lesson-and-print.md).
     --dispose d4|d2|d6|line   Merged clinic layout (default d4)
     --target auto|pc|gcp      PDF router target
     --no-render               Save the clinics only`,
+  clinic: `Usage: edu-ops clinic <plan|save|reconcile> [flags]
+
+Gated clinic (multiply|divide|custom) and wrong-note (book_incorrect) paper writes (specs/edu-ops/clinic-paper.md).
+
+Subcommands:
+  plan                   Read-only review & plan -> emits planSha256 (0 writes; honors shared gated-write ledger)
+  save                   Single-gate save (--plan <f> --approve <sha256>; 1 POST, 0 auto-retries, readback, reprint cache)
+  reconcile              Read-only reconciliation of open attempts on the shared ledger (--plan <f>)
+
+Run "edu-ops clinic <subcommand> --help" for subcommand flags.`,
+  'clinic plan': `Usage:
+  edu-ops clinic plan <student> --testing-no <n> [--mode multiply|divide|custom] [--similar-count <n>] [--pat-list <json> | --pat-list-json <json>] [--advance] [--advance-count <n>] [--no-similar] [--out <plan.json>]
+  edu-ops clinic plan <student> --course-key <k> --book-no <n> [--testing-nos <n1,n2,...>] [--out <plan.json>]
+
+Read-only clinic/wrong-note review (0 writes): validates scope, checks shared ledger, observes wire hash, and writes planSha256 (valid 15 minutes).`,
+  'clinic save': `Usage: edu-ops clinic save --plan <plan.json> --approve <planSha256>
+
+Execute approved clinic/wrong-note save (1 POST, 0 auto-retries, read-only readback, permanent reprint cache).`,
+  'clinic reconcile': `Usage: edu-ops clinic reconcile --plan <plan.json>
+
+Strictly read-only reconciliation of open attempts on the shared gated-write ledger (0 writes).`,
   print: `Usage: edu-ops print plan --file <pdf>... | print apply --plan <f> --approve <sha> | print status [--printer]
 
 Prints local PDFs on the academy IPP printer through the teacher PC (specs/edu-ops/lesson-and-print.md).
@@ -941,7 +1021,7 @@ Direct-API Read Commands (strictly read-only, 0 writes; pass --teacher <teacherK
   catalog [--school-level middle]       Tier 0 textbook PDF catalog (elementary|middle|high)
   prestudy [<student>]                  Tier 2 (10m TTL) pre-study videos & expired AI reports (--teacher <k>)
   dailyrecord get <student>             DailyRecord (Tier 1 past / Tier 2 today; --for-write bypasses cache; --teacher <k>)
-  cism get [--date|--month]             Tier 1 weekly/monthly CISM report (--teacher <k> colleague scope)
+  cism get|plan|save|reconcile          Weekly/monthly CISM read (--teacher <k>) and gated write (plan -> approve -> save)
   attendance [--date|--month]           Tier 2 (10m TTL) monthly/window attendance log
   alimtalk list [<student>]             Tier 1 read-only Alimtalk dispatch history (keys & status only)
   report book <student>                 Direct JSON course book report (block1..12)
@@ -963,6 +1043,7 @@ Parent StudyReport & Alimtalk Dispatch Commands (single-gate --dry-run -> --appr
   alimtalk cancel --alim-key <k>        Cancel scheduled (reserved) Alimtalk (--dry-run | --approve; delivered -> alimtalk_not_cancellable)
 
 Interactive Monthly Exam Commands (fa testgubun: 1161=현행 월말평가, 1260=선행 월말평가; decoupled Save/Assign):
+  clinic plan|save|reconcile            Gated clinic (multiply|divide|custom) and wrong-note paper writes (plan -> approve -> save)
   exam draft --test-name <n> --test-gubun <1161|1260> [--target-count <n>]
                                         Create local JSON blueprint (max 60 items) with preview URLs & balance (0 writes)
   exam curate --draft <f> [--ops <f>]   Deterministic add/remove/swap/reorder/set_points curation (max 60 items, 100-pt check; 0 writes)
@@ -1771,23 +1852,87 @@ export async function runCli(
         return finish('dailyrecord get', res.data, res.cache);
       }
 
-      // ---- cism get ----
+      // ---- cism get|plan|save|reconcile ----
       if (cmd === 'cism') {
-        if (rest[0] !== 'get') {
-          refuse('invalid_input', 'unknown_subcommand', ['cism'], 'Wave 1 supports "edu-ops cism get".');
+        const sub = rest[0];
+        const cismOpts: CismCommandOptions = {
+          ...(overrides.cism?.storeRoot !== undefined ? { storeRoot: overrides.cism.storeRoot } : {}),
+          ...(overrides.cism?.backend !== undefined ? { backend: overrides.cism.backend } : {}),
+          ...(overrides.now ? { now: overrides.now } : {}),
+        };
+        if (sub === 'get') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['date', 'month', 'teacher']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'cism get');
+          const res = await readCism(buildRuntime(parsed.flags), {
+            date: strFlag(parsed.flags, 'date'),
+            month: strFlag(parsed.flags, 'month'),
+            teacherKey: strFlag(parsed.flags, 'teacher'),
+          });
+          return finish('cism get', res.data, res.cache);
         }
-        const parsed = parseFlagsStrict(rest.slice(1), {
-          booleans: new Set(),
-          values: new Set(['date', 'month', 'teacher']),
-        });
-        format = resolveOutputFormat(parsed.flags);
-        assertMaxPositionals(parsed.positionals, 0, 'cism get');
-        const res = await readCism(buildRuntime(parsed.flags), {
-          date: strFlag(parsed.flags, 'date'),
-          month: strFlag(parsed.flags, 'month'),
-          teacherKey: strFlag(parsed.flags, 'teacher'),
-        });
-        return finish('cism get', res.data, res.cache);
+        if (sub === 'plan') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['date', 'input', 'out']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'cism plan');
+          const date = strFlag(parsed.flags, 'date');
+          const inputPath = strFlag(parsed.flags, 'input');
+          if (!date) refuse('invalid_input', 'cism_date_rejected', ['--date'], 'Pass --date YYYY-MM-DD.');
+          if (!inputPath) refuse('invalid_input', 'cism_input_invalid', ['--input'], 'Pass --input <changes.json>.');
+          let rawInput: unknown;
+          try {
+            rawInput = JSON.parse(readFileSync(inputPath, 'utf8'));
+          } catch {
+            refuse('invalid_input', 'cism_input_invalid', [inputPath], 'The --input file cannot be read as JSON.');
+          }
+          const plan = await runCismPlan(
+            buildRuntime(parsed.flags),
+            { date, rawInput, outPath: strFlag(parsed.flags, 'out') },
+            cismOpts,
+          );
+          return finish('cism plan', plan as unknown as Record<string, unknown>);
+        }
+        if (sub === 'save') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['plan', 'approve']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'cism save');
+          const planPath = strFlag(parsed.flags, 'plan');
+          if (!planPath) refuse('invalid_input', 'cism_plan_invalid', ['--plan'], 'Pass --plan <cism plan file>.');
+          const approve = strFlag(parsed.flags, 'approve') ?? '';
+          const plan = loadCismPlan(planPath);
+          const outcome = await runCismSave(buildRuntime(parsed.flags), plan, approve, cismOpts);
+          return finishWrite(
+            'cism save',
+            outcome as unknown as Record<string, unknown>,
+            outcome.status === 'unverified' ? (outcome.reasonCode ?? 'cism_save_unverified') : null,
+          );
+        }
+        if (sub === 'reconcile') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['plan', 'date']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'cism reconcile');
+          const planPath = strFlag(parsed.flags, 'plan');
+          const date = strFlag(parsed.flags, 'date');
+          if (!planPath && !date) {
+            refuse('invalid_input', 'cism_reconcile_target_required', ['cism reconcile'], 'Pass --plan <file> or --date <YYYY-MM-DD>.');
+          }
+          const plan = planPath ? loadCismPlan(planPath) : undefined;
+          const res = await runCismReconcile(buildRuntime(parsed.flags), { plan, date }, cismOpts);
+          return finish('cism reconcile', res);
+        }
+        refuse('invalid_input', 'unknown_subcommand', ['cism'], 'Use "edu-ops cism get|plan|save|reconcile".');
       }
 
       // ---- attendance ----
@@ -2340,7 +2485,7 @@ export async function runCli(
         if (sub === 'plan') {
           const parsed = parseFlagsStrict(rest.slice(1), {
             booleans: new Set(),
-            values: new Set(['date', 'since', 'clinic-items', 'dt-max-reads', 'out', 'student-key', 'student-name']),
+            values: new Set(['date', 'since', 'clinic-items', 'clinic-mode', 'clinic-count', 'dt-max-reads', 'out', 'student-key', 'student-name']),
           });
           format = resolveOutputFormat(parsed.flags);
           assertMaxPositionals(parsed.positionals, 1, 'lesson plan');
@@ -2359,12 +2504,23 @@ export async function runCli(
             if (!m || Number(m[1]) < 1 || Number(m[1]) > Number(m[2])) refuse('invalid_input', 'clinic_items_invalid', ['--clinic-items'], 'Use --clinic-items <min>-<max>, e.g. 10-15.');
             range = { min: Number(m[1]), max: Number(m[2]) };
           }
+          const clinicModeRaw = strFlag(parsed.flags, 'clinic-mode');
+          let clinicMode: 'multiply' | 'divide' | undefined;
+          if (clinicModeRaw !== undefined) {
+            if (clinicModeRaw !== 'multiply' && clinicModeRaw !== 'divide') {
+              refuse('invalid_input', 'clinic_mode_invalid', ['--clinic-mode'], 'Use --clinic-mode multiply|divide (for custom pattern lists use "edu-ops clinic plan --mode custom").');
+            }
+            clinicMode = clinicModeRaw;
+          }
+          const clinicCount = intFlag(parsed.flags, 'clinic-count');
           const out = strFlag(parsed.flags, 'out');
           const plan = await runLessonPlan(buildRuntime(parsed.flags), {
             ...sel,
             date: strFlag(parsed.flags, 'date'),
             since,
             range,
+            clinicMode,
+            clinicCount,
             dtMaxReads: intFlag(parsed.flags, 'dt-max-reads'),
             ...('ledgerPath' in lessonOpts ? { ledgerPath: lessonOpts.ledgerPath } : {}),
             ...('reprintRoot' in lessonOpts ? { reprintRoot: lessonOpts.reprintRoot } : {}),
@@ -2449,6 +2605,133 @@ export async function runCli(
           return finishWrite('lesson apply', lessonApplyAnswer(plan, stage, outputs), stage.uncertain ? 'clinic_save_unverified' : null);
         }
         refuse('invalid_input', 'unknown_subcommand', ['lesson'], 'Use "edu-ops lesson plan <student>" or "edu-ops lesson apply --plan <f> --gate G1 --approve <sha>".');
+      }
+
+      // ---- clinic plan|save|reconcile ----
+      if (cmd === 'clinic') {
+        const sub = rest[0];
+        const clinicOpts: ClinicCommandOptions = {
+          ...(overrides.clinic && 'ledgerPath' in overrides.clinic ? { ledgerPath: overrides.clinic.ledgerPath } : {}),
+          ...(overrides.clinic && 'reprintRoot' in overrides.clinic ? { reprintRoot: overrides.clinic.reprintRoot } : {}),
+          ...(overrides.clinic && 'evidenceRoot' in overrides.clinic ? { evidenceRoot: overrides.clinic.evidenceRoot } : {}),
+          ...(overrides.clinic?.approvalsDir !== undefined ? { approvalsDir: overrides.clinic.approvalsDir } : { approvalsDir: clinicApprovalsDir(preStoreDir) }),
+          ...(overrides.clinic?.backend ? { backend: overrides.clinic.backend } : {}),
+          ...(overrides.clinic?.expectedWireHashes ? { expectedWireHashes: overrides.clinic.expectedWireHashes } : {}),
+          ...(overrides.now ? { now: overrides.now } : {}),
+        };
+        if (sub === 'plan') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(['advance', 'no-similar']),
+            values: new Set([
+              'student-key',
+              'student-name',
+              'kind',
+              'testing-no',
+              'course-key',
+              'book-no',
+              'testing-nos',
+              'mode',
+              'similar-count',
+              'advance-count',
+              'pat-list',
+              'pat-list-json',
+              'out',
+            ]),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 1, 'clinic plan');
+          const sel = parseStudentSelectorArg(parsed.positionals[0]);
+          if (strFlag(parsed.flags, 'student-key')) sel.studentKey = strFlag(parsed.flags, 'student-key');
+          if (strFlag(parsed.flags, 'student-name')) sel.studentName = strFlag(parsed.flags, 'student-name');
+          const testingNo = strFlag(parsed.flags, 'testing-no');
+          const courseKey = strFlag(parsed.flags, 'course-key');
+          const bookNo = strFlag(parsed.flags, 'book-no');
+          const kindRaw = strFlag(parsed.flags, 'kind');
+          const kind =
+            kindRaw === 'clinic' || kindRaw === 'book_incorrect'
+              ? kindRaw
+              : kindRaw !== undefined
+                ? refuse('invalid_input', 'clinic_input_invalid', ['--kind'], 'Use --kind clinic|book_incorrect.')
+                : courseKey !== undefined || bookNo !== undefined
+                  ? 'book_incorrect'
+                  : 'clinic';
+          const testingNosRaw = strFlag(parsed.flags, 'testing-nos');
+          const testingNos = testingNosRaw
+            ? testingNosRaw.split(',').map((s) => s.trim()).filter(Boolean)
+            : undefined;
+          const modeRaw = strFlag(parsed.flags, 'mode');
+          const patListPath = strFlag(parsed.flags, 'pat-list');
+          const patListJson = strFlag(parsed.flags, 'pat-list-json');
+          if (patListPath && patListJson) {
+            refuse('invalid_input', 'clinic_input_invalid', ['--pat-list', '--pat-list-json'], 'Pass --pat-list <file> or --pat-list-json <json>, not both.');
+          }
+          let patList;
+          if (patListPath || patListJson) {
+            let rawPat: unknown;
+            try {
+              rawPat = JSON.parse(patListPath ? readFileSync(patListPath, 'utf8') : patListJson!);
+            } catch {
+              refuse('invalid_input', 'clinic_input_invalid', [patListPath ?? '--pat-list-json'], 'Custom pattern list must be valid JSON.');
+            }
+            patList = parseCustomPatListJson(rawPat);
+          }
+          const isClinic = kind === 'clinic';
+          const clinicMode = isClinic ? ((modeRaw ?? (patList ? 'custom' : 'multiply')) as ClinicMode) : undefined;
+          const createAdvance = boolFlag(parsed.flags, 'advance') ? true : undefined;
+          const createSimilar = isClinic ? (boolFlag(parsed.flags, 'no-similar') ? false : true) : undefined;
+          const res = await runClinicPlan(
+            buildRuntime(parsed.flags),
+            {
+              student: sel.studentKey || sel.studentName ? sel : undefined,
+              kind,
+              testingNo,
+              courseKey,
+              bookNo,
+              testingNos,
+              clinicMode,
+              createSimilar,
+              similarCount: intFlag(parsed.flags, 'similar-count'),
+              createAdvance,
+              advanceCount: intFlag(parsed.flags, 'advance-count'),
+              patList,
+              outPath: strFlag(parsed.flags, 'out'),
+            },
+            clinicOpts,
+          );
+          return finish('clinic plan', res);
+        }
+        if (sub === 'save') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['plan', 'approve']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'clinic save');
+          const planPath = strFlag(parsed.flags, 'plan');
+          if (!planPath) refuse('invalid_input', 'clinic_plan_invalid', ['--plan'], 'Pass --plan <clinic plan file>.');
+          const approve = strFlag(parsed.flags, 'approve') ?? '';
+          const plan = loadClinicPlan(planPath);
+          const outcome = await runClinicSave(buildRuntime(parsed.flags), plan, approve, clinicOpts);
+          return finishWrite(
+            'clinic save',
+            outcome as unknown as Record<string, unknown>,
+            outcome.status === 'unverified' ? (outcome.reasonCode ?? 'clinic_save_unverified') : null,
+          );
+        }
+        if (sub === 'reconcile') {
+          const parsed = parseFlagsStrict(rest.slice(1), {
+            booleans: new Set(),
+            values: new Set(['plan']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'clinic reconcile');
+          const planPath = strFlag(parsed.flags, 'plan');
+          if (!planPath) refuse('invalid_input', 'clinic_plan_invalid', ['--plan'], 'Pass --plan <clinic plan file>.');
+          const plan = loadClinicPlan(planPath);
+          const res = await runClinicReconcile(buildRuntime(parsed.flags), plan, clinicOpts);
+          return finish('clinic reconcile', res);
+        }
+        refuse('invalid_input', 'unknown_subcommand', ['clinic'], 'Use "edu-ops clinic plan|save|reconcile".');
       }
 
       // ---- print plan|apply|status ----

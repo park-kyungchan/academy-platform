@@ -49,7 +49,7 @@ A DailyRecord (`수업일지`, `일지`) is the record of one student's lesson t
 
 **Aligning an old record** (wording and form only, facts unchanged): put the new text in a fields JSON or text file and run `edu-ops dailyrecord check --file <new> --original <old>`; `fact_dropped` or `fact_added` means a fact changed. Save it through the notes (`[<field>:replace:only]`, on the teacher's word to replace that field) and draft/apply.
 
-The deprecated MCP save (`academy_dailyrecord_review`, `academy_dailyrecord_save`) is not used for G3; only an attempt it left unsettled is settled with its own reconcile.
+The legacy MCP DailyRecord server (`academy_dailyrecord_review` / `academy_dailyrecord_save`) has been retired. `edu-ops dailyrecord apply` still inspects the legacy workflow store read-only and refuses with `dailyrecord_attempt_unsettled` if a historical unsettled dispatch remains on the target record field until reconciled.
 
 ## 3. Report to the teacher
 

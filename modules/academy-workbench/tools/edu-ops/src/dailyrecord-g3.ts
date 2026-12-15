@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { join } from 'node:path';
 import { AcademyHttpClient, runInRequestMode, type SourceTransport } from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
 import { journalHttpActionDigest, type JournalHttpAction } from '../../../../../apps/academy/dc-gang-a/src/lms/lessonJournalHttp.ts';
-import { NativeDailyRecordBackend, nativeOwnerArtifactsRoot } from '../../academy-mcp/src/native-dailyrecord-backend.ts';
+import {
+  DailyRecordJournalBackend,
+  NATIVE_OWNER_ARTIFACTS_ROOT,
+  type JournalSourcePort,
+} from './dailyrecord-journal.ts';
 import {
   CODE_FIELDS,
   DAILYRECORD_FIELDS,
@@ -41,7 +45,7 @@ import {
   type StudentSelector,
 } from './readers.ts';
 import { DEFAULT_WORKER_STORE_DIR } from './delegate.ts';
-import { unresolvedOnField, type DailyRecordWorkflowStore } from '../../academy-mcp/src/dailyrecord-workflow.ts';
+import { openLegacyWorkflowView, unresolvedLegacyExecutions } from './legacy-workflow-read.ts';
 import { EduOpsError, KEY_DIGITS, refuse } from './types.ts';
 
 /**
@@ -95,18 +99,18 @@ export interface JournalSession {
 }
 export type JournalOpener = <T>(rt: ReaderRuntime, mode: 'read' | 'write', fn: (s: JournalSession) => Promise<T>) => Promise<{ value: T; lmsCalls: number }>;
 
-/** The source port the legacy backend reads and writes through: AcademyHttpClient, or a synthetic one in tests. */
-export type JournalSourcePort = ConstructorParameters<typeof NativeDailyRecordBackend>[0];
+/** The source port the journal backend reads and writes through: AcademyHttpClient, or a synthetic one in tests. */
+export type { JournalSourcePort };
 
-/** One session over one backend (one login): the legacy native backend's read and save, unchanged. */
+/** One session over one backend (one login): read and save over AcademyHttpClient.applyJournalAction. */
 export function journalSessionOver(
   client: JournalSourcePort,
   rt: ReaderRuntime,
   resolve: (sel: StudentSelector) => Promise<{ studentKey: string; studentName: string | null }>,
 ): JournalSession {
-  const backend = new NativeDailyRecordBackend(
+  const backend = new DailyRecordJournalBackend(
     client,
-    { teacherId: rt.principal.teacherKey, teacherLabel: rt.principal.teacherLabel, collegeKey: rt.principal.collegeKey, students: [], sourceBundleSha256: '0'.repeat(64) },
+    { teacherId: rt.principal.teacherKey, teacherLabel: rt.principal.teacherLabel, collegeKey: rt.principal.collegeKey },
     rt.credential,
   );
   const scope = (studentKey: string, date: string) => ({ sourceNamespace: 'academy.lms.dayrecord' as const, teacherId: rt.principal.teacherKey, studentId: studentKey, lessonDate: date });
@@ -116,18 +120,11 @@ export function journalSessionOver(
       return resolve(sel);
     },
     async read(studentKey, studentName, date) {
-      const res = await backend.readDailyRecord(scope(studentKey, date), undefined, { displayName: studentName });
-      const o = res.observation;
-      const fields = Object.fromEntries(
-        DAILYRECORD_FIELDS.map((f) => {
-          const x = o.fields[f] as { state: string; value?: string } | undefined;
-          return [f, x && x.state === 'known' && typeof x.value === 'string' ? x.value : null];
-        }),
-      ) as Record<DailyRecordField, string | null>;
+      const o = await backend.readDailyRecord(scope(studentKey, date), { displayName: studentName });
       return {
         target: { recordKey: o.target.recordId, courseKey: o.target.courseId, membershipKey: o.target.membershipId },
         previous: o.previousTarget ? { lessonDate: o.previousTarget.lessonDate, recordKey: o.previousTarget.recordId } : null,
-        fields,
+        fields: o.fields,
         wireDigest: o.wireDigest,
         observedAt: o.observedAt,
       };
@@ -948,8 +945,8 @@ export function verifyDraftApproval(plan: DailyRecordDraft, approve: string, now
  * these G3 attempts too (academy-mcp src/g3-attempt-ledger.ts), so neither path passes the other's open attempt.
  */
 export const DAILYRECORD_LEDGER_ROOT = join(DEFAULT_WORKER_STORE_DIR, 'edu-ops-dailyrecord');
-/** The legacy MCP DailyRecord workflow store (dailyrecord-server.ts nativeDefaultStore). */
-export const LEGACY_WORKFLOW_STORE = nativeOwnerArtifactsRoot + 'dailyrecord-workflow';
+/** The retired legacy MCP DailyRecord workflow store (read-only check so unsettled legacy dispatches stay blocked). */
+export const LEGACY_WORKFLOW_STORE = NATIVE_OWNER_ARTIFACTS_ROOT + 'dailyrecord-workflow';
 export const DAILYRECORD_ATTEMPT_SCHEMA = 'edu-ops.dailyrecord-attempt/2' as const;
 export const DAILYRECORD_RESOLUTION_SCHEMA = 'edu-ops.dailyrecord-resolution/1' as const;
 const approvalsDirOf = (root: string) => join(root, 'approvals');
@@ -1018,42 +1015,16 @@ export function openAttempts(root: string, studentKey: string, targets: readonly
  */
 export function legacyOpenAttempts(storeRoot: string | null, teacherKey: string, studentKey: string, date: string, targets: readonly { field: string; effectRecordKey: string }[]): string[] {
   if (!storeRoot) return [];
-  const code = (e: unknown) => (e as NodeJS.ErrnoException).code;
+  let view;
   try {
-    statSync(storeRoot);
-  } catch (error) {
-    if (code(error) === 'ENOENT') return [];
+    view = openLegacyWorkflowView(storeRoot);
+  } catch {
     return refuse('permission_block', 'legacy_ledger_unreadable', ['legacy_store'], 'The legacy DailyRecord workflow store cannot be read; run apply through edu-ops (the uid 10000 worker). Nothing was written.');
   }
-  const sha = (t: string) => createHash('sha256').update(t, 'utf8').digest('hex');
-  const view = {
-    ledger(group: string): string[] {
-      const dir = join(storeRoot, 'ledger', sha(group));
-      let names: string[];
-      try {
-        names = readdirSync(dir).filter((n) => n.endsWith('.json') && !n.startsWith('.'));
-      } catch (error) {
-        if (code(error) === 'ENOENT') return [];
-        throw error;
-      }
-      return names.map((n) => JSON.parse(readFileSync(join(dir, n), 'utf8')) as { group: string; key: string }).filter((e) => e.group === group).map((e) => e.key).sort();
-    },
-    get(kind: string, id: string): unknown {
-      let text: string;
-      try {
-        text = readFileSync(join(storeRoot, kind, sha(kind + '\n' + id) + '.json'), 'utf8');
-      } catch (error) {
-        if (code(error) === 'ENOENT') return null;
-        throw error;
-      }
-      const parsed = JSON.parse(text) as { kind: unknown; id: unknown; record: unknown };
-      if (parsed.kind !== kind || parsed.id !== id) throw new Error('workflow_store_record_identity_conflict');
-      return parsed.record;
-    },
-  };
+  if (!view) return [];
   const scope = { sourceNamespace: 'academy.lms.dayrecord', teacherId: teacherKey, studentId: studentKey, lessonDate: date };
   try {
-    return targets.filter((t) => unresolvedOnField(view as unknown as DailyRecordWorkflowStore, scope, t.field as never, t.effectRecordKey).length > 0).map((t) => t.field);
+    return targets.filter((t) => unresolvedLegacyExecutions(view, scope, t.field as DailyRecordField, t.effectRecordKey).length > 0).map((t) => t.field);
   } catch {
     return refuse('permission_block', 'legacy_ledger_unreadable', ['legacy_store'], 'The legacy DailyRecord workflow store cannot be read; run apply through edu-ops (the uid 10000 worker). Nothing was written.');
   }

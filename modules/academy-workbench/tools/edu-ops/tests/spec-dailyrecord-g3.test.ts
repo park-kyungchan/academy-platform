@@ -29,7 +29,28 @@ import { runDailyRecordCheck } from '../src/dailyrecord-check.ts';
 import { DAILYRECORD_RULES, compareFacts, parseTeacherNotes, textUnits, validateRecord, validateTextField } from '../src/dailyrecord-rules.ts';
 import { resolveStructureBook } from '../src/dailyrecord-structure.ts';
 import { shouldDelegateToWorker } from '../src/delegate.ts';
-import { DailyRecordWorkflowStore, executionKey, ledgerGroup } from '../../academy-mcp/src/dailyrecord-workflow.ts';
+import { createHash } from 'node:crypto';
+import { legacyExecutionKey, legacyLedgerGroup } from '../src/legacy-workflow-read.ts';
+
+/** Test fixture writer for the retired legacy MCP DailyRecord workflow store format (exact SHA-256 key layout). */
+class LegacyWorkflowFixtureStore {
+  constructor(readonly root: string) {
+    for (const d of ['', 'execution', 'outcome', 'reconciliation', 'ledger', 'locks']) {
+      mkdirSync(join(root, d), { recursive: true, mode: 0o700 });
+    }
+  }
+  #sha(t: string): string {
+    return createHash('sha256').update(t, 'utf8').digest('hex');
+  }
+  addToLedger(group: string, key: string): void {
+    const dir = join(this.root, 'ledger', this.#sha(group));
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, this.#sha(key) + '.json'), JSON.stringify({ group, key }) + '\n', { mode: 0o600 });
+  }
+  publishOnce(kind: string, id: string, record: unknown): void {
+    writeFileSync(join(this.root, kind, this.#sha(kind + '\n' + id) + '.json'), JSON.stringify({ kind, id, record }) + '\n', { mode: 0o600 });
+  }
+}
 import { buildLessonPlan } from '../src/lesson.ts';
 import type { ReaderRuntime } from '../src/readers.ts';
 import { EXIT_OK, EXIT_REFUSED, EXIT_UNAVAILABLE } from '../src/types.ts';
@@ -638,10 +659,10 @@ describe('edu_ops_dailyrecord_g3_review_r2_repairs', () => {
     rmSync(join(base, 'ledger'), { recursive: true });
     // A legacy MCP dispatch on record 13's progress (another lesson date, no outcome recorded): unresolvedOnField blocks G3 too.
     const legacy = join(base, 'legacy-store');
-    const store = new DailyRecordWorkflowStore(legacy);
+    const store = new LegacyWorkflowFixtureStore(legacy);
     const scope = { sourceNamespace: 'academy.lms.dayrecord', teacherId: PRINCIPAL.teacherKey, studentId: SK, lessonDate: '2031-03-03' };
-    const key = executionKey('synthetic-request', scope as never, 'progress', '13', '', '- 다른 문안');
-    store.addToLedger(ledgerGroup(scope as never), key);
+    const key = legacyExecutionKey('synthetic-request', scope, 'progress', '13', '', '- 다른 문안');
+    store.addToLedger(legacyLedgerGroup(scope), key);
     store.publishOnce('execution', key, { requestRef: 'synthetic-request', scope, field: 'progress', attribution: {}, reviewDigest: 'r', attemptId: 'a', effectRecordKey: '13', beforeSha256: 'b', afterSha256: 'c', actionDigest: 'd', recordedAt: '2031-03-03T00:00:00Z' });
     const o = overrides(base, s, ONE_SECTION);
     o.dailyrecord!.legacyStore = legacy;
@@ -763,10 +784,10 @@ describe('edu_ops_dailyrecord_g3_review_r3_repairs', () => {
     expect(readdirSync(empty)).toEqual([]);
     // A legacy store with an unresolved dispatch: found, and still nothing is created in it.
     const legacy = join(base, 'legacy');
-    const store = new DailyRecordWorkflowStore(legacy);
+    const store = new LegacyWorkflowFixtureStore(legacy);
     const scope = { sourceNamespace: 'academy.lms.dayrecord', teacherId: PRINCIPAL.teacherKey, studentId: SK, lessonDate: '2031-03-03' };
-    const key = executionKey('synthetic-request', scope as never, 'progress', '13', '', '- 다른 문안');
-    store.addToLedger(ledgerGroup(scope as never), key);
+    const key = legacyExecutionKey('synthetic-request', scope, 'progress', '13', '', '- 다른 문안');
+    store.addToLedger(legacyLedgerGroup(scope), key);
     store.publishOnce('execution', key, { requestRef: 'synthetic-request', scope, field: 'progress', attribution: {}, reviewDigest: 'r', attemptId: 'a', effectRecordKey: '13', beforeSha256: 'b', afterSha256: 'c', actionDigest: 'd', recordedAt: '2031-03-03T00:00:00Z' });
     rmSync(join(legacy, 'locks'), { recursive: true });
     const listing = () => readdirSync(legacy).sort().join(',');
@@ -785,8 +806,8 @@ describe('edu_ops_dailyrecord_g3_review_r3_repairs', () => {
     expect(code).toBe('legacy_ledger_unreadable');
     // A malformed ledger entry is not "no dispatch" either.
     const bad = join(base, 'bad');
-    const badStore = new DailyRecordWorkflowStore(bad);
-    badStore.addToLedger(ledgerGroup(scope as never), key);
+    const badStore = new LegacyWorkflowFixtureStore(bad);
+    badStore.addToLedger(legacyLedgerGroup(scope), key);
     const entryDir = join(bad, 'ledger', readdirSync(join(bad, 'ledger'))[0]!);
     writeFileSync(join(entryDir, readdirSync(entryDir)[0]!), '{not json');
     expect(() => legacyOpenAttempts(bad, PRINCIPAL.teacherKey, SK, DATE, t)).toThrow('legacy_ledger_unreadable');

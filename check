@@ -5,9 +5,9 @@
 #   ./check             every part: python, typescript, then rust over the default members
 #   ./check all         every part: python, typescript, then rust over the whole workspace; the default
 #                       members equal the workspace members, so it does what ./check does
-#   ./check python      offline teacher harness, lesson eval and academy-mcp Python tests (needs
+#   ./check python      offline teacher harness, lesson eval and content Python tests (needs
 #                       python3; no build lock, fixture directory, Cargo, or Bun)
-#   ./check rust        format, clippy, i6, academy-mcp install scripts, deliver-host script test,
+#   ./check rust        format, clippy, i6, deliver-host script test,
 #                       build, tests: the default members
 #   ./check typescript  `bun install --frozen-lockfile --ignore-scripts` in the directory of every
 #                       bun.lock outside imported/ (with `--offline` when BUN_INSTALL_CACHE_DIR is
@@ -19,15 +19,16 @@
 #                       files, so each file runs once, less the quarantine list below; one line per
 #                       lock, per project and per package, and a non-zero end when any of them fails.
 #                       It needs bun and neither the build lock nor a fixture directory.
-# The step `i6` runs everywhere: it scans specs/ and the sources of the Academy server
-# (modules/academy-workbench/tools/academy-mcp/src, apps/academy/dc-gang-a/src) for secret values
-# (privacy check I6, specs/academy-mcp/pc-paper-executor.md R18; with CHECK_STUDYQ_ROSTER=<file of
-# names, one per line> it also scans for those names and prints file names only).
+# The step `i6` runs everywhere: it scans specs/ and the Academy TypeScript sources
+# (modules/academy-workbench/tools/edu-ops/src, modules/academy-workbench/tools/edu-ops-pdf/src,
+# apps/academy/dc-gang-a/src) for secret values (privacy check I6, specs/check.md R2; with
+# CHECK_STUDYQ_ROSTER=<file of names, one per line> it also scans for those names and prints file
+# names only).
 # CHECK_I6_ROOTS=<dir>[:<dir>...] makes `check` run only `i6` over those directories (used by the
 # tests of the scan).
-# The tests of the Academy server (modules/academy-workbench/tools/academy-mcp) run in the typescript
-# part, with the package modules/academy-workbench, the same on the host and in CI (CI installs bun
-# 1.4.3 before this file; a missing bun fails with bun_missing).
+# The tests of `edu-ops` and `edu-ops-pdf` run in the typescript part, with the package
+# modules/academy-workbench, the same on the host and in CI (CI installs bun 1.4.3 before this file;
+# a missing bun fails with bun_missing).
 # Outside CI, on the host that has the build lock, it takes that lock (one Cargo
 # build at a time on the host) and refuses to build under 10,240 MiB free. It
 # makes its own fixture parent: a fresh mode-0700 directory under CHECK_FIXTURE_BASE
@@ -100,7 +101,6 @@ fi
 # in that file, fails.
 bun_test_quarantine=(
   'apps/academy|dc-gang-a/docs/textbook-sample-schema.test.ts||*|check-F1'
-  'apps/academy|dc-gang-a/tests/lms/academyFollowupComposition.test.ts||MCP C2: strict unknown/foreign/principal/date/query inputs stop before authentication or source reads|check-F2'
   'modules/academy-workbench|context/academy-inquiry/context.test.ts||*|check-F3'
 )
 
@@ -158,9 +158,8 @@ bun_test_package() {
   [ "$rc" -eq 0 ] && [ "$stale" -eq 0 ]
 }
 
-# The typescript part. The installs run with --ignore-scripts: the one lifecycle script of the
-# repository's own packages (academy-mcp's postinstall) installs apps/academy/dc-gang-a, which has a
-# bun.lock of its own and so its own line, and a dependency's scripts are untrusted and never run.
+# The typescript part. The installs run with --ignore-scripts so untrusted dependency lifecycle
+# scripts never run.
 check_typescript() {
   command -v bun >/dev/null || { echo "bun_missing@check:$LINENO: bun is not on PATH" >&2; return 4; }
   local failed=0 rc out lock dir project tsc=node_modules/typescript/bin/tsc
@@ -220,13 +219,12 @@ check_typescript() {
       failed=1
     fi
   done
-  bash scripts/test-academy-mcp-install.sh || failed=1
   return "$failed"
 }
 check_python() {
   command -v python3 >/dev/null || { echo "python_missing@check:$LINENO: python3 is not on PATH" >&2; return 4; }
   local failed=0 rc suite
-  for suite in crates/edu-academy-teacher/harness evals/lesson/tests modules/academy-workbench/tools/academy-mcp/tests content/tests; do
+  for suite in crates/edu-academy-teacher/harness evals/lesson/tests content/tests; do
     rc=0
     python3 -B -m unittest discover -s "$suite" </dev/null || rc=$?
     if [ "$rc" -eq 0 ]; then
@@ -294,7 +292,7 @@ fi
 cargo fmt --all -- --check
 cargo clippy ${scope[@]+"${scope[@]}"} --all-targets --locked -- -D warnings
 echo "check: i6"
-i6_scan specs modules/academy-workbench/tools/academy-mcp/src apps/academy/dc-gang-a/src || { echo "i6: failed" >&2; exit 5; }
+i6_scan specs modules/academy-workbench/tools/edu-ops/src modules/academy-workbench/tools/edu-ops-pdf/src apps/academy/dc-gang-a/src || { echo "i6: failed" >&2; exit 5; }
 bash scripts/test-deliver-host.sh
 cargo build ${scope[@]+"${scope[@]}"} --bins --examples --locked
 # shellcheck source=scripts/rust-test-env.sh
