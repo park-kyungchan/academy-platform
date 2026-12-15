@@ -197,7 +197,7 @@ jobs:
             BASE_SHA="$(git rev-parse "${HEAD_SHA}^1" 2>/dev/null || true)"
           fi
           if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mts' '*.cts' '*.mjs' '*.cjs' '**/package.json' 'package.json' '**/bun.lock' 'bun.lock' '**/tsconfig*.json' 'tsconfig*.json' 'apps/**' 'modules/**' 'releases/**' 'scripts/test-academy-mcp-install.sh' 'check' '.github/workflows/rust.yml' ':!imported/**' ':!docs/**' ':!**/README.md' ':!README.md'; then
+            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mts' '*.cts' '*.mjs' '*.cjs' '**/package.json' 'package.json' '**/bun.lock' 'bun.lock' '**/tsconfig*.json' 'tsconfig*.json' 'apps/**' 'modules/**' 'releases/**' 'check' '.github/workflows/rust.yml' ':!imported/**' ':!docs/**' ':!**/README.md' ':!README.md'; then
               run_typescript=false
             fi
           fi
@@ -303,7 +303,7 @@ jobs:
           fi
           if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             # imported/ is never built or tested here: a change there alone does not run the build either.
-            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- '*.rs' '**/Cargo.toml' 'Cargo.toml' 'Cargo.lock' 'rust-toolchain.toml' '.cargo/**' 'crates/**' ':!crates/edu-academy-teacher/harness/**' 'ontology/**' 'specs/**' 'scripts/**' 'modules/academy-workbench/tools/academy-mcp/src/**' 'modules/academy-workbench/tools/academy-mcp/install/**' 'apps/academy/dc-gang-a/src/**' 'check' '.github/workflows/rust.yml' ':!imported/**' ':!docs/**' ':!**/README.md' ':!README.md'; then
+            if git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- '*.rs' '**/Cargo.toml' 'Cargo.toml' 'Cargo.lock' 'rust-toolchain.toml' '.cargo/**' 'crates/**' ':!crates/edu-academy-teacher/harness/**' 'ontology/**' 'specs/**' 'scripts/**' 'modules/academy-workbench/tools/edu-ops/src/**' 'modules/academy-workbench/tools/edu-ops-pdf/src/**' 'apps/academy/dc-gang-a/src/**' 'check' '.github/workflows/rust.yml' ':!imported/**' ':!docs/**' ':!**/README.md' ':!README.md'; then
               run_cargo=false
             fi
           fi

@@ -16,10 +16,14 @@ runs the same steps on the host and in CI: no step depends on `CI`.
   cover the whole workspace, with no argument the default members (which equal the workspace
   members). (no test yet; observed by the CI job `rust`, which runs `./check`)
 - R2: When `./check rust` is run, it shall run, in this order: `cargo fmt --check`,
-  `cargo clippy -D warnings`, the privacy scan I6 (specs/academy-mcp/pc-paper-executor.md#R18),
-  the academy-mcp install-script test, the host delivery-script test, `cargo build` and
-  `cargo test`, over the default members. The offline teacher harness and lesson eval tests run in
-  the python part (R16), and the academy-mcp tests run in the typescript part (R12). (no test yet)
+  `cargo clippy -D warnings`, the privacy scan I6 (scans `specs/`,
+  `modules/academy-workbench/tools/edu-ops/src`, `modules/academy-workbench/tools/edu-ops-pdf/src`,
+  and `apps/academy/dc-gang-a/src` for secret-value patterns and, when `CHECK_STUDYQ_ROSTER` is set,
+  roster names, printing only file/line paths and exiting 5 on match),
+  the host delivery-script test (`scripts/test-deliver-host.sh`), `cargo build` and
+  `cargo test`, over the default members. The offline teacher harness, lesson eval and content tests
+  run in the python part (R16), and the `edu-ops` / `edu-ops-pdf` / `dc-gang-a` TypeScript tests run
+  in the typescript part (R12). (no test yet)
 - R3: When `./check typescript` is run, it shall run the typescript part only, without the host's
   build lock, the disk floor or a fixture directory. (no test yet; observed by the stage check of
   a TypeScript unit)
@@ -71,9 +75,9 @@ runs the same steps on the host and in CI: no step depends on `CI`.
   test yet)
 - R16: When `./check python` is run, it shall run the python part only (`python3 -B -m unittest
   discover -s crates/edu-academy-teacher/harness`, `python3 -B -m unittest discover -s
-  evals/lesson/tests` and `python3 -B -m unittest discover -s
-  modules/academy-workbench/tools/academy-mcp/tests`), without the host's build lock, the disk
-  floor, a fixture directory, Cargo or Bun, printing `check: python <suite>: ok` or `check: python <suite>: exit <n>` per suite; if any
+  evals/lesson/tests`, and `python3 -B -m unittest discover -s content/tests`), without the host's
+  build lock, the disk floor, a fixture directory, Cargo or Bun, printing
+  `check: python <suite>: ok` or `check: python <suite>: exit <n>` per suite; if any
   suite fails it shall print `check: python: failed` on standard error and exit 1. (no test yet)
 - R17: If `python3` is not on `PATH` when the python part runs, `./check` shall end non-zero with
   `python_missing@check:<line>` on standard error. (no test yet)
@@ -123,8 +127,7 @@ runs the same steps on the host and in CI: no step depends on `CI`.
 
 - Which CI job runs `./check` and with which runner is not part of this contract; CI runs it
   unchanged, except R18 and R19, which say when CI runs or skips the jobs for a train candidate and for a push to main.
-- The lifecycle scripts of the packages do not run: the one script of the repository's own
-  packages installs a directory whose lock already has its own line.
+- The lifecycle scripts of packages do not run (`--ignore-scripts`).
 - Nothing under `imported/` is installed or compiled; no line is printed for a lock there.
 - The check does not fill or change the package cache, and does not decide which CI job runs which
   mode, except R18 and R19, which say when CI runs or skips the jobs for a train candidate and for a push to main.
@@ -139,14 +142,7 @@ change that makes the test pass, which removes the entry in the same pull reques
   under `imported/dc-gang-a/docs/`. No test may read `imported/`, and no file may be copied from it
   (AGENTS.md, Imported), so the file cannot load. Closed when the Rust migration decides what of
   `imported/` survives and the two records get an owned place, or the test is retired with them.
-- check-F2: `apps/academy/dc-gang-a/tests/lms/academyFollowupComposition.test.ts`, the test
-  `MCP C2: strict unknown/foreign/principal/date/query inputs stop before authentication or source
-  reads`, asserts `native_metadata_scope_refused` for a foreign student and a foreign lesson date.
-  The Academy server removed the student-list and date-window gates on purpose (commit 1a038a6c;
-  its tests `read-gates-removed` and `metadata-composition`): a student outside the launch now
-  refuses with `native_student_name_unresolved`, and a date outside the old window is read. The test states the old
-  contract; changing its asserted values or restoring the gates is a decision about the installed
-  server, not about the check.
+- check-F2: (closed) The quarantined `MCP C2` test in `apps/academy/dc-gang-a/tests/lms/academyFollowupComposition.test.ts` exercised the retired `academy-mcp` server boundary and was removed when `academy-mcp` was retired.
 - check-F3: `modules/academy-workbench/context/academy-inquiry/context.test.ts` (whole file) builds
   its validator from a checkout of agent-platform at the commit pinned in
   `modules/academy-workbench/harness/agent-platform.lock.json`, found at `AGENT_PLATFORM_ROOT` or

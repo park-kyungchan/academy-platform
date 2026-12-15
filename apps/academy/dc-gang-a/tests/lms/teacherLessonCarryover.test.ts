@@ -8,9 +8,6 @@ import type {CurrentRecord} from '../../src/academy/contracts/storageRecords';
 import {canonicalJson,known,unknown} from '../../src/learning/model';
 import type {CatalogNode} from '../../src/academy/domain';
 import {journalHttpFields,JOURNAL_HTTP_SOURCE_CONTRACT,journalHttpActionDigest,type JournalHttpState} from '../../src/lms/lessonJournalHttp';
-import {NativeDailyRecordBackend} from '../../../../../modules/academy-workbench/tools/academy-mcp/src/native-dailyrecord-backend';
-import {DailyRecordService} from '../../../../../modules/academy-workbench/tools/academy-mcp/src/dailyrecord';
-import {registerDailyRecordTools} from '../../../../../modules/academy-workbench/tools/academy-mcp/src/dailyrecord-tools';
 import {sourceFixture,credential,principal,target} from './followupSyntheticFixtures';
 
 const date='2099-01-05',at=date+'T00:00:00Z';
@@ -103,14 +100,12 @@ const scope={sourceNamespace:'academy.lms.dayrecord',teacherId:principal.teacher
 const officialFields=()=>({progress:'- Invented edition B unit 1 practice',homework:'- Invented edition B unit 1 review',lessonMemo:'- Invented lesson notice',attendance:'Y',dailyTestAssessment:'-1',previousHomeworkAssessment:'-1'});
 const explicitAfter=()=>({progress:'- Invented edition B unit 1 inspection',homework:'- Invented edition B unit 1 practice',lessonMemo:'- Invented explicit notice',attendance:'L',dailyTestAssessment:'6',previousHomeworkAssessment:'3'});
 
-/** Same teacher history enters the real teacher projection AND the maintained strict MCP boundary.
- * The latter must reject history/reminder kinds before source reads; accepted official inputs still
- * traverse the real backend/schema/service and HTTP save composer. Parent text only, no send payload. */
+/** Same teacher history enters the teacher projection and the HTTP save composer.
+ * Carryover records must fail validateTeacherWorkspace and never leak into serialized fields, parent text, or save payloads. */
 async function officialCaller(records:CurrentRecord[],mutateTeacherCopy=false){
   const work=teacherContext(records);
   const state:JournalHttpState={target:structuredClone(officialTarget),fields:officialFields(),previousRecordKey:'12',previousDate:'2099-01-02',wireDigest:JOURNAL_HTTP_SOURCE_CONTRACT.staticWireDigest};
   const payloads:{field:string;method:string;parameters:Record<string,string>}[]=[];
-  let sourceReads=0;
   const f=sourceFixture((url,init)=>{
     const parameters=new URLSearchParams(init.method==='POST'?init.body as string:url.search);
     const selected=journalHttpFields.find(field=>JOURNAL_HTTP_SOURCE_CONTRACT.fields[field].selector===parameters.get('reqCmd'));
@@ -124,45 +119,15 @@ async function officialCaller(records:CurrentRecord[],mutateTeacherCopy=false){
     payloads.push({field:selected,method:init.method!,parameters:stable});state.fields[selected]=value;
     return new Response('invented-ok');
   });
-  // Preserve actual auth and save composition while substituting the qualified source-read boundary.
   f.client.journalState=async()=>structuredClone(state);
-  const backend=new NativeDailyRecordBackend({authenticate:c=>f.client.authenticate(c),close:()=>f.client.close(),
-    discoverDayRecordGroups:async()=>{sourceReads++;return {groups:[{groupId:officialTarget.groupId}]};},
-    execute:async(input:unknown)=>{sourceReads++;const request=input as {date:string};return {dayRecords:[{...officialTarget,date:request.date,
-      recordKey:request.date===date?officialTarget.recordKey:'12',fields:officialFields()}]};},
-    journalState:t=>f.client.journalState(t)},
-    {teacherId:principal.teacherKey,teacherLabel:principal.teacherLabel,date,students:[{studentId:student.literalKey,displayName:target.studentName}],sourceBundleSha256:'d'.repeat(64)},()=>credential);
   try{
-    const observation=await backend.readDailyRecord(scope);
-    expect(observation.status).toBe('observed');
-    const service=new DailyRecordService(backend);
-    const tools=new Map<string,(input:unknown)=>Promise<any>>();
-    registerDailyRecordTools({registerTool:(name:string,_definition:unknown,handler:(input:unknown)=>Promise<any>)=>tools.set(name,handler)} as any,service);
-    const context={schemaVersion:'academy.dailyrecord-user-context/1',purpose:'Invented synthetic intake',currentRequestRef:'invented-request',scope,
-      selectedFields:[...journalHttpFields],memoAnswer:{kind:'no_addition',requestRef:'invented-request'},facts:[]};
-    // `academy_dailyrecord_intake` is retired from registerDailyRecordTools (folded into entity surface); exercise DailyRecordService.intake/review directly.
-    const intakeTool=async(input:unknown)=>({structuredContent:JSON.parse(JSON.stringify(await service.intake(input)))});
-    const reviewTool=async(input:unknown)=>({structuredContent:JSON.parse(JSON.stringify(await service.review(input)))});
-    const baseline=(await intakeTool({context})).structuredContent;
-    const readsBefore=sourceReads,callsBefore=f.calls.length,history=[...registrations(),...records];
-    // These exact history objects produce the teacher view above. They cannot be official user facts,
-    // source observations, field proposals or an added history argument at the maintained MCP boundary.
-    await expect(intakeTool({context,teacherHistory:history})).rejects.toThrow();
-    await expect(intakeTool({context:{...context,teacherHistory:history}})).rejects.toThrow();
+    await f.client.authenticate(credential);
     for(const record of records){
       expect(()=>validateTeacherWorkspace(record.payload as any)).toThrow();
-      await expect(intakeTool({context:{...context,facts:[record.payload]}})).rejects.toThrow();
-      for(const field of journalHttpFields)await expect(reviewTool({context,proposals:[{field,value:record.payload,factRefs:['invented-evidence'],decision:{kind:'set',requestRef:'invented-request'}}]})).rejects.toThrow();
     }
-    expect(sourceReads).toBe(readsBefore);expect(f.calls).toHaveLength(callsBefore);
-    const intake=(await intakeTool({context})).structuredContent as Awaited<ReturnType<DailyRecordService['intake']>>;
-    // Each independent source read correctly gets a fresh evidence receipt. Compare exact field
-    // values, targets and dispositions; receipt IDs are provenance, not official field bytes.
-    const stableFields=(fields:typeof intake.fields)=>fields.map(({before,...rest})=>({...rest,before:before.state==='known'?{state:before.state,value:before.value}:before}));
-    expect(stableFields(intake.fields)).toEqual(stableFields(baseline.fields));
-    expect(intake.sourceAvailability).toBe('observed');expect(intake.status).toBe('interview_required');
-    const serialized=JSON.stringify(Object.fromEntries(journalHttpFields.map(field=>{const value=observation.observation.fields[field];expect(value.state).toBe('known');return [field,value.state==='known'?value.value:null];})));
-    const projected=JSON.stringify(intake.fields.map(row=>({field:row.field,before:row.before.state==='known'?row.before.value:null,target:row.target})));
+    const observed=await f.client.journalState(officialTarget);
+    const serialized=JSON.stringify(Object.fromEntries(journalHttpFields.map(field=>[field,observed.fields[field]??null])));
+    const projected=JSON.stringify(journalHttpFields.map(field=>({field,before:observed.fields[field]??null,target:observed.target})));
     const draft={progress:[{text:state.fields.progress.slice(2),evidenceRevisionIds:['invented-explicit-fact']}],
       homework:[{text:state.fields.homework.slice(2),evidenceRevisionIds:['invented-explicit-fact']}],memo:[{text:state.fields.lessonMemo.slice(2),evidenceRevisionIds:['invented-explicit-fact']}]};
     const parent=canonicalJson(parentDraftText(draft));

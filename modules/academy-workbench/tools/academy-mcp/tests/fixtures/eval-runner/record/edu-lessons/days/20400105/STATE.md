@@ -1,4 +1,0 @@
----
-status: CLOSED
----
-Invented day

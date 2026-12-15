@@ -10,7 +10,6 @@ updates:
       - /apps/academy/dc-gang-a
       - /apps/academy/gang-a
       - /modules/academy-workbench
-      - /modules/academy-workbench/tools/academy-mcp
     schedule:
       interval: weekly
       day: monday
