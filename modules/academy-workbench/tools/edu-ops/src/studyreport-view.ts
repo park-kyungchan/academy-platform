@@ -398,6 +398,7 @@ export function extractDayRecordViewFunctions(
 export async function validateStudyReportViewGet(
   rawPathAndQuery: string,
   method = 'GET',
+  expectedReportSeq?: string,
 ): Promise<URL> {
   if (method.toUpperCase() !== 'GET') {
     refuse(
@@ -487,6 +488,31 @@ export async function validateStudyReportViewGet(
           `Mutating ${key} operation is forbidden in read-only studyreport view.`,
         );
       }
+    }
+  }
+
+  // DailyReport is only proven read-only for an existing report_seq > 0; never allow report_seq=0,
+  // missing/repeated report_seq, or a report_seq that disagrees with --report-seq.
+  if (
+    parsed.pathname === '/servlet/controller.cct.common.CourseCommonServlet' &&
+    parsed.searchParams.get('reqCmd') === 'DailyReport'
+  ) {
+    const seqValues = parsed.searchParams.getAll('report_seq').map((v) => v.trim());
+    if (seqValues.length !== 1 || !KEY_DIGITS.test(seqValues[0]!)) {
+      refuse(
+        'permission_block',
+        'studyreport_view_path_forbidden',
+        [parsed.pathname, 'report_seq'],
+        'DailyReport may only be opened with a single positive existing report_seq (> 0); report_seq 0 is unproven and forbidden.',
+      );
+    }
+    if (expectedReportSeq && seqValues[0] !== expectedReportSeq) {
+      refuse(
+        'permission_block',
+        'studyreport_view_path_forbidden',
+        [parsed.pathname, 'report_seq'],
+        'DailyReport query report_seq must match --report-seq.',
+      );
     }
   }
 
@@ -738,7 +764,7 @@ async function runStudyReportViewGet(
   assertOutputNotExists(input.outPath);
 
   // Strict pre-request validation + existing read guard (0 HTTP calls on refusal).
-  const parsedUrl = await validateStudyReportViewGet(input.get, 'GET');
+  const parsedUrl = await validateStudyReportViewGet(input.get, 'GET', reportSeq);
 
   const response = await executeInStrictReadMode(async () => {
     if (rt.alimtalkTransport && !rt.transport) {
