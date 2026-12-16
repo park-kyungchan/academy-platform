@@ -2227,7 +2227,14 @@ export async function runCli(
               : !data.dryRun && data.dispatch && data.dispatch.effectStatus === 'uncertain'
                 ? data.dispatch.reasonCode
                 : null;
-          return finishWrite('alimtalk send', data as unknown as Record<string, unknown>, uncertainReason);
+          // A dispatch whose POST answered OK may have landed: name the one read that settles it for the reader.
+          const dispatchNextAction =
+            uncertainReason !== null && data.dispatch
+              ? 'Never resend: the send POST ran once. Read the live list once: edu-ops alimtalk list --fresh --since <send date, YYYY-MM-DD>; ' +
+                'one row of the send date that is not cancelled (sentAlimKeys names its alim_key when the target page gave it) means delivered; ' +
+                'a second alimtalk plan for the same report refuses alimtalk_already_sent once the target page shows sent_alim_key.'
+              : undefined;
+          return finishWrite('alimtalk send', data as unknown as Record<string, unknown>, uncertainReason, dispatchNextAction);
         }
 
         if (sub === 'cancel') {

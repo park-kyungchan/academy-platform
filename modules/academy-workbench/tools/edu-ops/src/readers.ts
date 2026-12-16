@@ -2915,9 +2915,14 @@ function parseAlimtalkTable(html: string): Array<{
       const reportDate = dateMatch ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}` : null;
       const explicitKey = tr.getAttribute('data-alim-key') ?? cells.find((c) => /^[1-9][0-9]{3,15}$/.test(c));
       const alimKey = explicitKey && KEY_DIGITS.test(explicitKey) ? explicitKey : String(900000 + syntheticIdx++);
-      const status = cells[3] || 'observed';
-      const templateKind = cells[2] || null;
-      const isReserve = /예약|reserve/i.test(status);
+      // Live AlimtalkList rows: cells[2] is the masked recipient phone (never stored), cells[3] the template title
+      // (`스터디 리포트`, `예습영상 Ai분석`). No cell carries a delivery state, so the state is read from the row:
+      // a cancelled or reserved marker anywhere in it, else a listed (sent) dispatch.
+      const templateKind = cells[3] || null;
+      const rowText = cells.join(' ');
+      const isCancelled = /취소|cancel/i.test(rowText);
+      const isReserve = !isCancelled && /예약|reserve|scheduled|발송대기/i.test(rowText);
+      const status = isCancelled ? 'cancelled' : isReserve ? 'scheduled' : 'sent';
 
       rows.push({
         alimKey,

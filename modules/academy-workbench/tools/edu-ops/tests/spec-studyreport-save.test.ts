@@ -532,6 +532,10 @@ describe('dailyrecord_alimtalk_r12_studyreport_plan_zero_writes_deterministic_an
       expect(json.reasonCode).toBe('report_field_needs_teacher');
       expect(json.checked).toContain('daily_test');
       expect(json.checked).not.toContain('homework_rate');
+      // Codes 1..10 name a candidate for the teacher to confirm; -1 and blank name none.
+      const candidate = /^(?:[1-9]|10)$/.test(code) ? `{"daily_test":"${Number(code) * 10}점"}` : null;
+      if (candidate) expect(json.nextAction).toContain(candidate);
+      else expect(json.nextAction).not.toContain('{"daily_test"');
     }
 
     // Supplying only the two ungrounded codes via --report-input succeeds while still prefilling the 3 verbatim fields!

@@ -1106,6 +1106,16 @@ function normalizeOptionalStringKey(value: unknown): string | null {
   return null;
 }
 
+/**
+ * For a DailyRecord daily-test code 1..10 (radio label `일일 테스트 <code*10>점`): a candidate the teacher confirms,
+ * in the form a teacher used for a saved StudyReport (`90점` for code 9). It is never prefilled: no StudyReport
+ * window that the LMS itself filled for these codes has been observed.
+ */
+function dailyTestCandidateHint(code: string): string {
+  if (!/^(?:[1-9]|10)$/.test(code)) return '';
+  return `, e.g. after the teacher confirms it: {"daily_test":"${Number(code) * 10}점"}`;
+}
+
 function assessmentLabelHint(
   field: 'previousHomeworkAssessment' | 'dailyTestAssessment',
   code: string,
@@ -1262,7 +1272,7 @@ function buildPrefilledForm(params: {
     } else {
       missingFields.push('daily_test');
       missingReasons.push(
-        `daily_test (row dailyTestAssessment="${code}"${assessmentLabelHint('dailyTestAssessment', code)} has no observed StudyReport form rendering; supply daily_test in --report-input)`,
+        `daily_test (row dailyTestAssessment="${code}"${assessmentLabelHint('dailyTestAssessment', code)} has no observed StudyReport form rendering; supply daily_test in --report-input${dailyTestCandidateHint(code)})`,
       );
     }
   }

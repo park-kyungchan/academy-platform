@@ -3,7 +3,7 @@
  * so no agent picks a paper by title or names a file by hand. For each code, in order, stopping at the first failure:
  *   1. resolve: `edu-ops paper <code> --print-case student_paper` (read only) gives paperNo, title, sub_title and item count;
  *      `--set <code>` adds the neighbouring codes of the same unit set (same title and sub_title, paperNo +-8, read only);
- *   2. the PDF: the newest `print-student-paper-<paperNo>-*.pdf` that `edu-ops pdf paper --paper-no <n> --print-case student_paper` wrote;
+ *   2. the PDF: the newest `print-student-paper-<paperNo>-*.pdf` in the print dir (`edu-ops pdf merge --paper-no <n> --variant student` renders it alone);
  *      none: `pdf_not_printed` with the call that prints it (this command never prints: the PC render stays with that tool);
  *   3. page 1 of the PDF must show this code and no other (`pdftotext -f 1 -l 1`), else `pdf_code_mismatch`;
  *   4. upload through `uploadToDrive` (kind student_paper) with the title `<code> <title> <sub_title> <n>문항` ('/' becomes '-'), never
@@ -99,6 +99,8 @@ export async function resolveCodes(o:FileOptions,eduOpsBin:string):Promise<{pape
   return {papers,notFound};
 }
 
+function utcStamp():string{return new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z');}
+
 /** The newest PDF the print tool wrote for this paperNo as a student paper. */
 export function printedPdf(paperNo:string,printDir:string):string{
   const prefix=`print-student-paper-${paperNo}-`;
@@ -106,7 +108,8 @@ export function printedPdf(paperNo:string,printDir:string):string{
   // Regular files only (no link, no directory); newest by mtime, then by the UTC stamp in the name.
   const files=names.flatMap(n=>{try{const st=lstatSync(join(printDir,n));return st.isFile()?[{n,t:st.mtimeMs}]:[];}catch{return [];}});
   const newest=files.sort((a,b)=>b.t-a.t||b.n.localeCompare(a.n))[0];
-  if(!newest)throw new Refusal('pdf_not_printed',`Print it first: edu-ops pdf paper --paper-no ${paperNo} --print-case student_paper --output <pdf>.`,encodePaperCode(paperNo));
+  // `pdf paper` takes only a built --input; a single-source `pdf merge` reads the paper and renders it alone (DT/ZT included).
+  if(!newest)throw new Refusal('pdf_not_printed',`Print it first: edu-ops pdf merge --paper-no ${paperNo} --variant student --output ${join(printDir,`${prefix}${utcStamp()}.pdf`)}`,encodePaperCode(paperNo));
   return join(printDir,newest.n);
 }
 

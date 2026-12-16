@@ -79,7 +79,9 @@ describe('academy-paper-file',()=>{
     reset();
     const none=await fileStudentPapers(opts({codes:[code('1002')]}));
     expect(none.files[0]).toMatchObject({status:'failed',reasonCode:'pdf_not_printed'});
-    expect(none.files[0]!.hint).toContain('edu-ops pdf paper --paper-no 1002 --print-case student_paper');
+    // The hint names a command that exists, with the exact output name this command looks for.
+    expect(none.files[0]!.hint).toMatch(new RegExp(`^Print it first: edu-ops pdf merge --paper-no 1002 --variant student --output ${printDir.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}/print-student-paper-1002-\\d{8}T\\d{6}Z\\.pdf$`));
+    expect(none.files[0]!.hint).not.toContain('pdf paper --paper-no');
     expect((await fileStudentPapers(opts({codes:[code('1004')]}))).files[0]).toMatchObject({reasonCode:'paper_not_found'});
     expect((await fileStudentPapers(opts({codes:['IO1']}))).files[0]).toMatchObject({reasonCode:'paper_code_invalid'});
     expect((await fileStudentPapers(opts({codes:[code('1002')],set:code('1002')}))).files[0]).toMatchObject({reasonCode:'codes_or_set_required'});

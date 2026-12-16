@@ -8,7 +8,7 @@ import type { DailyReportAlimtalkTransport, AlimtalkLedgerFence } from '../../..
 
 // spec: specs/edu-ops/dailyrecord-alimtalk.md#R9
 test('dailyrecord_alimtalk_r9_post_send_readback_settles_or_stays_unverified', async () => {
-  for (const scenario of ['sent', 'scheduled', 'missing-list', 'wrong-key', 'wrong-state', 'http-error'] as const) {
+  for (const scenario of ['sent', 'scheduled', 'missing-list', 'wrong-key', 'wrong-state', 'http-error', 'live-sent', 'live-wrong-key', 'live-cancelled'] as const) {
     const dir = mkdtempSync(join(tmpdir(), 'alim-readback-'));
     try {
       const date = '2031-03-10';
@@ -23,6 +23,14 @@ test('dailyrecord_alimtalk_r9_post_send_readback_settles_or_stays_unverified', a
           calls.push(page ? 'page' : 'list');
           if (posted && scenario === 'http-error' && page) return { status: 500, body: '' };
           if (page) return { status: 200, body: `<script>var schoolKey = "88001"; var sendUserKey = "99001"; var reportDate = "${date}"; var allList = ${JSON.stringify([{ report_seq: '501', stu_pri_no: '77001', sent_alim_key: posted ? 9001 : 0, sent_is_reserve: posted && scheduled ? 'Y' : 'N', sent_datetime: '' }])};</script>` };
+          if (scenario.startsWith('live-')) {
+            // The live layout: no data-* attributes, no cancel control on a delivered row, the key in its own cell,
+            // the masked phone in cells[2], the template title in cells[3], the sent datetime a day after the report date.
+            const key = scenario === 'live-wrong-key' ? 9002 : 9001;
+            const extra = scenario === 'live-cancelled' ? '<td>취소</td>' : '';
+            const row = posted ? `<tr><td>${key}</td><td>Student A</td><td>0100000----</td><td>스터디 리포트</td><td>Teacher T1</td><td>2031-03-11 17:38</td>${extra}</tr>` : '<tr><td colspan="6">no data</td></tr>';
+            return { status: 200, body: `<table><tr><th>No</th><th>Student</th><th>Phone</th><th>Template</th><th>Sender</th><th>Sent</th></tr>${row}</table>` };
+          }
           const show = posted && scenario !== 'missing-list';
           const key = scenario === 'wrong-key' ? 9002 : 9001;
           const status = scheduled && scenario !== 'wrong-state' ? '예약발송' : '발송완료';
@@ -47,12 +55,14 @@ test('dailyrecord_alimtalk_r9_post_send_readback_settles_or_stays_unverified', a
       calls.length = 0;
       const result = await runCli(['alimtalk', 'send', '--plan', path, '--approve', sha], opts);
       const dispatch = JSON.parse(result.stdout).data.dispatch;
-      const confirmed = scenario === 'sent' || scenario === 'scheduled';
-      expect(dispatch.status).toBe(confirmed ? `${scenario}_confirmed` : 'unverified');
+      const confirmed = scenario === 'sent' || scenario === 'scheduled' || scenario === 'live-sent';
+      const outcome = scenario === 'scheduled' ? 'scheduled_confirmed' : 'sent_confirmed';
+      expect(dispatch.status).toBe(confirmed ? outcome : 'unverified');
       expect(dispatch.automaticRetryAllowed).toBe(false);
       expect(dispatch.writesAttempted).toBe(1);
       if (!confirmed) expect(JSON.parse(result.stdout).reasonCode).toBe('readback_unconfirmed');
-      expect(settled).toEqual(confirmed ? [`${scenario}_confirmed`] : []);
+      if (!confirmed) expect(JSON.parse(result.stdout).nextAction).toContain('edu-ops alimtalk list --fresh --since');
+      expect(settled).toEqual(confirmed ? [outcome] : []);
       expect(calls.filter(c => c === 'post')).toHaveLength(1);
       expect(calls.filter(c => c === 'page')).toHaveLength(2);
       expect(calls.filter(c => c === 'list')).toHaveLength(2);
