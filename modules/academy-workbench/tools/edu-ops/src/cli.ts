@@ -92,6 +92,8 @@ import {
   inspectRuntimeHealth,
   loadPrincipalFromEnv,
 } from './runner.ts';
+import type { PaperLabelsResult } from './paper-labels.ts';
+import { readPaperLabels } from './paper-labels-reader.ts';
 import { DEFAULT_WORKER_STORE_DIR, WORKER_FILES_DIR, delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
 import {
   DAILYRECORD_LEDGER_ROOT,
@@ -446,6 +448,8 @@ A plain read (no --testing-no, no --items) that leaves rows without items answer
 (status not_read, testingNos, nextAction): their correct_count/wrong_ordinals are null because the items
 were not read, not because the LMS lacks them.`,
   paper: `Usage: edu-ops paper [show] [<paperNo|code>] [flags]
+       edu-ops paper labels --paper-no <n> [--book <name>]   Labels of a book-linked paper (title, sub_title, per-item 소단원 badge),
+                                                              cached per paper; section papers of the unit come from the cache
 
 Paper exam rows, score weights, and optional item-level attempt detail (0 writes).
 
@@ -870,6 +874,8 @@ Layout & Output Flags:
   --book-labels                      Label ONE book-linked LMS paper (--paper-no) from the pinned book structure: title = book (grade,
                                      term, volume) + kind; sub_title = 대단원 (+ 중단원); per-item badge = the item's 소단원 (unit total, by
                                      pat_no in the unit's section papers; no badge when not exactly one). Each fact once; replaces the derived label.
+  --no-render-cache                  Always render on the PC: skip the rendered-PDF reuse (student papers of LMS papers are stored once by
+                                     their print item; clinics and student-named papers never are). EDU_OPS_PDF_RENDER_EPOCH bumps it.
   --book <name>                      With --book-labels: the structure book (e.g. "가우스 중1-1-1") when the paper fits several
   --title <text>                     Override examset_title
   --sub-title <text>                 Override sub_title
@@ -1601,6 +1607,19 @@ export async function runCli(
           );
         }
         return finish('assessments', data, res.cache);
+      }
+
+      // ---- paper labels --paper-no <n> [--book <name>] ----
+      if (cmd === 'paper' && rest[0] === 'labels') {
+        const parsed = parseFlagsStrict(rest.slice(1), { booleans: new Set(), values: new Set(['paper-no', 'book']) });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 1, 'paper labels');
+        const paperNoArg = strFlag(parsed.flags, 'paper-no') ?? parsed.positionals[0];
+        if (!paperNoArg || !/^[1-9][0-9]{0,8}$/.test(paperNoArg.trim())) {
+          refuse('invalid_input', 'paper_no_invalid', ['--paper-no'], 'Pass --paper-no <n> (digits).');
+        }
+        const res = await readPaperLabels(buildRuntime(parsed.flags), { paperNo: paperNoArg.trim(), bookName: strFlag(parsed.flags, 'book') });
+        return finish('paper labels', res.data as unknown as Record<string, unknown>, res.cache);
       }
 
       // ---- paper [show] ----
@@ -2476,11 +2495,44 @@ export async function runCli(
             });
             return res.data;
           };
+          const fetchPaperLabels = async (paperNo: string, book?: string): Promise<PaperLabelsResult> => {
+            // As root the whole read (cached plan, else the cached section papers of the unit) is ONE worker call.
+            if (rootMerge) {
+              const workerArgs = ['paper', 'labels', '--paper-no', paperNo, '--json'];
+              if (book) workerArgs.push('--book', book);
+              if (cacheOnlyMerge) workerArgs.push('--cache-only');
+              else if (freshMerge) workerArgs.push('--fresh');
+              const workerRes = (overrides.isolatedWorker ?? delegateToIsolatedWorker)(workerArgs, env, { storeDir: DEFAULT_WORKER_STORE_DIR });
+              let out: { ok?: boolean; data?: PaperLabelsResult; reasonCode?: string; causeClass?: string; nextAction?: string } = {};
+              try {
+                out = JSON.parse(workerRes.stdout);
+              } catch {
+                // keep the empty answer: refused below
+              }
+              if (workerRes.exitCode !== 0 || out.ok !== true || !out.data) {
+                refuse(
+                  out.causeClass === 'invalid_input' ? 'invalid_input' : 'system_error',
+                  out.reasonCode ?? 'paper_source_unavailable',
+                  ['paper', 'labels', paperNo],
+                  out.nextAction ?? `Failed to read the labels of paper ${paperNo} via the read-only worker.`,
+                );
+              }
+              const d = out.data as Partial<PaperLabelsResult>;
+              if (typeof d.title !== 'string' || typeof d.subTitle !== 'string' || typeof d.badgeByPat !== 'object' || d.badgeByPat === null) {
+                // A worker release older than `paper labels` answers the plain paper: never take that for labels.
+                refuse('system_error', 'paper_labels_worker_outdated', ['paper', 'labels', paperNo], 'The installed worker release has no "paper labels": install the release that has it (install-worker.sh from merged main).');
+              }
+              return out.data;
+            }
+            const res = await readPaperLabels(buildRuntime(parsed.flags), { paperNo, bookName: book });
+            return res.data;
+          };
           const data = await runPdfMerge(orderedSpecs, parsed.flags, {
             ...(overrides.env !== undefined ? { env: overrides.env } : {}),
             pdfDeps: overrides.pdfDeps,
             ...(rootMerge ? {} : { getCache }),
             fetchPaper,
+            fetchPaperLabels,
             cacheOnly: cacheOnlyMerge,
             fresh: freshMerge,
             allowHostPrincipalDefault: overrides.env === undefined,

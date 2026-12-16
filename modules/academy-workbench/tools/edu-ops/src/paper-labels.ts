@@ -1,4 +1,4 @@
-import { refuse } from './types.ts';
+import { EduOpsError, refuse } from './types.ts';
 
 /**
  * Book-structure labels of a book-linked LMS paper (`pdf merge --book-labels`).
@@ -252,4 +252,97 @@ export async function scanSiblingPapers(
     if (quiet >= quietReads) break;
   }
   return { siblings, reads, unreadable };
+}
+
+/** Bumped when the label format of `buildPaperLabelPlan` changes: part of the plan cache key. */
+export const PAPER_LABELS_VERSION = 'v1';
+/** An LMS number with no paper stays "absent" for this long before it is read again (a block can be registered later). */
+export const ABSENT_PAPER_TTL_MS = 7 * 24 * 3600 * 1000;
+
+export interface PaperLabelsDeps {
+  now(): number;
+  getJson(key: string): { payload: unknown; syncedAtMs: number } | null;
+  putJson(key: string, kind: 'paper_labels' | 'paper_absent', scopeKey: string, payload: unknown): void;
+  /** One LMS paper (`edu-ops paper` data): from the cache when held, else read once. Throws `paper_not_found` when it does not exist. */
+  readPaper(paperNo: string): Promise<{ data: Record<string, unknown>; live: boolean }>;
+}
+
+export interface PaperLabelsResult {
+  paperNo: string;
+  book: string;
+  title: string;
+  subTitle: string;
+  badgeByPat: Record<string, string>;
+  unbadgedItems: number;
+  warnings: string[];
+  planCache: { status: 'hit' | 'miss' | 'stored' | 'not_stored'; key: string };
+  scan: { reads: number; cached: number; live: number; absentSkipped: number; transient: number };
+}
+
+/**
+ * The labels of one book-linked paper, cached per paper. The plan derives only from the immutable paper, the immutable section
+ * papers of its unit and the pinned textbook structure, so it is stored under a key that carries the structure's sha256 and the
+ * label format version: a new structure file or a new format is a new key, and no student data is involved. A scan that read every
+ * 소단원 of the unit without a transient failure is stored; a partial one is not. Numbers with no paper are remembered
+ * (`ABSENT_PAPER_TTL_MS`) so a repeated scan of a mixed block does not ask the LMS again.
+ */
+export async function computePaperLabels(
+  input: { paperNo: string; bookName?: string; structures: readonly StructureBookLike[]; structureSha256: string; fresh?: boolean; cacheOnly?: boolean },
+  deps: PaperLabelsDeps,
+): Promise<PaperLabelsResult> {
+  const target = await deps.readPaper(input.paperNo);
+  const header = (target.data.header ?? {}) as LabelHeader;
+  const parsed = parseLabelHeader(header);
+  if (!parsed) {
+    refuse(
+      'invalid_input',
+      'book_labels_not_book_paper',
+      ['--book-labels'],
+      'The paper header is not a book-linked paper ("[<brand>] <unit> ... 대단원 총괄" or "[<brand>] <unit>-<section> ..."); keep its own labels or label it with --title/--sub-title.',
+    );
+  }
+  const book = resolveLabelBook(input.structures, parsed, input.bookName);
+  const key = `paperlabels:${input.paperNo}:${PAPER_LABELS_VERSION}:${input.structureSha256.slice(0, 16)}:${book.book}`;
+  const empty = { reads: 0, cached: 0, live: 0, absentSkipped: 0, transient: 0 };
+  if (!input.fresh) {
+    const hit = deps.getJson(key);
+    if (hit) return { ...(hit.payload as Omit<PaperLabelsResult, 'planCache' | 'scan'>), planCache: { status: 'hit', key }, scan: empty } as PaperLabelsResult;
+  }
+  const itemPats = (Array.isArray(target.data.examList) ? (target.data.examList as Record<string, unknown>[]) : []).map((e) => String(e.pat_no ?? ''));
+  const counters = { ...empty };
+  let siblings: SiblingPatMap = {};
+  if (parsed.kind === 'unit_total') {
+    const scan = await scanSiblingPapers(
+      input.paperNo,
+      parsed,
+      book,
+      {
+        fetchPaper: async (n) => {
+          // --fresh re-reads the target and recomputes the plan; a number known to be absent still waits for its TTL.
+          const absent = deps.getJson(`paperabsent:${n}`);
+          if (absent && deps.now() - absent.syncedAtMs < ABSENT_PAPER_TTL_MS) {
+            counters.absentSkipped++;
+            throw new Error('paper_absent_cached');
+          }
+          try {
+            const r = await deps.readPaper(n);
+            if (r.live) counters.live++;
+            else counters.cached++;
+            return r.data;
+          } catch (err) {
+            if (err instanceof EduOpsError && err.reasonCode === 'paper_not_found') deps.putJson(`paperabsent:${n}`, 'paper_absent', `paper_${n}`, { absent: true });
+            else counters.transient++;
+            throw err;
+          }
+        },
+      },
+    );
+    siblings = scan.siblings;
+    counters.reads = scan.reads;
+  }
+  const plan = buildPaperLabelPlan({ parsed, book, itemPats, siblings });
+  const complete = counters.transient === 0 && !input.cacheOnly && !plan.warnings.some((w) => w.startsWith('no section paper read'));
+  const body = { paperNo: input.paperNo, book: plan.book, title: plan.title, subTitle: plan.subTitle, badgeByPat: plan.badgeByPat, unbadgedItems: plan.unbadgedItems, warnings: plan.warnings };
+  if (complete) deps.putJson(key, 'paper_labels', `paperlabels_${input.paperNo}`, body);
+  return { ...body, planCache: { status: complete ? 'stored' : 'not_stored', key }, scan: counters };
 }
