@@ -618,7 +618,8 @@ describe('alimtalk list reads the live row layout without storing the masked pho
     const html =
       '<html><body><table><tr><th>No</th><th>Student</th><th>Phone</th><th>Template</th><th>Sender</th><th>Sent</th></tr>' +
       "<tr><td>500101</td><td>Student A</td><td>0100000----</td><td>스터디 리포트</td><td>Teacher T1</td><td>2026-10-15 17:38</td></tr>" +
-      '<tr><td>500102</td><td>Student B</td><td>0100000----</td><td>스터디 리포트</td><td>Teacher T1</td><td>2026-10-15 21:00 예약</td></tr>' +
+      '<tr><td>500102</td><td>Student B</td><td>0100000----</td><td>스터디 리포트</td><td>Teacher T1</td><td>2026-10-15 21:00 예약</td><td><button onclick="cancelAlimtalk(500102)">취소</button></td></tr>' +
+      '<tr><td>500103</td><td>Student C</td><td>0100000----</td><td>스터디 리포트</td><td>Teacher T1</td><td>2026-10-15 20:00 예약취소</td></tr>' +
       '</table></body></html>';
     const { transport } = createFakeLmsTransport({ alimtalkListHtml: html });
     const res = await runCli(['alimtalk', 'list', '77001', '--store-dir', storeDir], {
@@ -634,6 +635,7 @@ describe('alimtalk list reads the live row layout without storing the masked pho
     expect(rows.map(r => [r.alim_key, r.template_kind, r.status, r.is_reserve])).toEqual([
       ['500101', '스터디 리포트', 'sent', false],
       ['500102', '스터디 리포트', 'scheduled', true],
+      ['500103', '스터디 리포트', 'cancelled', false],
     ]);
   });
 });

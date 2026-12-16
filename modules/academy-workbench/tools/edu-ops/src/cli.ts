@@ -2231,7 +2231,8 @@ export async function runCli(
           const dispatchNextAction =
             uncertainReason !== null && data.dispatch
               ? 'Never resend: the send POST ran once. Read the live list once: edu-ops alimtalk list --fresh --since <send date, YYYY-MM-DD>; ' +
-                'one row of the send date that is not cancelled (sentAlimKeys names its alim_key when the target page gave it) means delivered; ' +
+                'the row whose alim_key is in data.dispatch.sentAlimKeys (when empty: the one row of the send date with template_kind 스터디 리포트 and this student) ' +
+                'with status sent (immediate) or scheduled (reserved) means delivered; ' +
                 'a second alimtalk plan for the same report refuses alimtalk_already_sent once the target page shows sent_alim_key.'
               : undefined;
           return finishWrite('alimtalk send', data as unknown as Record<string, unknown>, uncertainReason, dispatchNextAction);

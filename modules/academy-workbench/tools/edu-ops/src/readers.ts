@@ -2908,6 +2908,12 @@ function parseAlimtalkTable(html: string): Array<{
         if (!txt || ALIMTALK_NO_DATA.test(txt)) continue;
       }
       const cells = tds.map((td) => cleanAlimtalkCell(td.textContent ?? ''));
+      // Cell text without control labels: a reserved row carries a cancel button (`취소`) that is not a state.
+      const stateCells = tds.map((td) => {
+        const copy = td.cloneNode(true) as Element;
+        for (const b of [...copy.querySelectorAll('button')]) b.remove();
+        return cleanAlimtalkCell(copy.textContent ?? '');
+      });
       if (cells.every((c) => !c)) continue;
 
       const sentCell = cells.find((c) => /\b20\d{2}[-./]\d{2}[-./]\d{2}\b/.test(c)) ?? null;
@@ -2919,7 +2925,8 @@ function parseAlimtalkTable(html: string): Array<{
       // (`스터디 리포트`, `예습영상 Ai분석`). No cell carries a delivery state, so the state is read from the row:
       // a cancelled or reserved marker anywhere in it, else a listed (sent) dispatch.
       const templateKind = cells[3] || null;
-      const rowText = cells.join(' ');
+      // The student-name cell (cells[1]) and the masked phone (cells[2]) never carry the state.
+      const rowText = stateCells.filter((_, i) => i !== 1 && i !== 2).join(' ');
       const isCancelled = /취소|cancel/i.test(rowText);
       const isReserve = !isCancelled && /예약|reserve|scheduled|발송대기/i.test(rowText);
       const status = isCancelled ? 'cancelled' : isReserve ? 'scheduled' : 'sent';
