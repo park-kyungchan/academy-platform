@@ -867,6 +867,10 @@ Layout & Output Flags:
   --add-difficulty <0|1>             Show difficulty badge (default: 1)
   --add-part <0|1>                   Show dedicated exam_part badge (default: 1)
   --section-stamp <auto|exam_part|pat_name|both|none>  Per-item section badge strategy (default: auto)
+  --book-labels                      Label ONE book-linked LMS paper (--paper-no) from the pinned book structure: title = book (grade,
+                                     term, volume) + kind; sub_title = 대단원 (+ 중단원); per-item badge = the item's 소단원 (unit total, by
+                                     pat_no in the unit's section papers; no badge when not exactly one). Each fact once; replaces the derived label.
+  --book <name>                      With --book-labels: the structure book (e.g. "가우스 중1-1-1") when the paper fits several
   --title <text>                     Override examset_title
   --sub-title <text>                 Override sub_title
   --answer-title <text>              Override answer/explanation examset_title

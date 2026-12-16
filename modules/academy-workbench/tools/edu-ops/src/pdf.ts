@@ -22,7 +22,15 @@ import {
   type MergeVersion,
   type SectionStampMode,
 } from './paper-merge.ts';
+import {
+  buildPaperLabelPlan,
+  parseLabelHeader,
+  resolveLabelBook,
+  scanSiblingPapers,
+  type StructureBookLike,
+} from './paper-labels.ts';
 import { loadPrincipalFromEnv } from './runner.ts';
+import { loadDefaultTextbookIndex } from './textbook-toc.ts';
 import {
   EXIT_REFUSED,
   EXIT_UNAVAILABLE,
@@ -94,7 +102,7 @@ export const PDF_FLAG_SPEC = {
 } as const;
 
 export const PDF_MERGE_FLAG_SPEC = {
-  booleans: new Set(['dry-run', 'preview', 'no-fallback-on-busy', 'allow-paper-sources']),
+  booleans: new Set(['dry-run', 'preview', 'no-fallback-on-busy', 'allow-paper-sources', 'book-labels']),
   values: new Set([
     'source',
     'clinic',
@@ -122,6 +130,7 @@ export const PDF_MERGE_FLAG_SPEC = {
     'section-stamp',
     'title',
     'sub-title',
+    'book',
     'answer-title',
     'student-name',
     'output',
@@ -702,7 +711,45 @@ export async function runPdfMerge(
     );
   }
 
+  let bookLabels: Parameters<typeof mergePrintSources>[1]['bookLabels'];
+  if (flags['book-labels'] === true) {
+    const only = resolvedSources.length === 1 ? resolvedSources[0]! : undefined;
+    const header = only?.printItems.find((i) => i.paper_type !== 'answer' && Array.isArray(i.exam_list));
+    if (!only || !only.paperNo || !header) {
+      refuse(
+        'invalid_input',
+        'book_labels_single_paper',
+        ['--book-labels'],
+        '--book-labels labels one LMS paper: pass exactly one --paper-no <n> (or one paper JSON that carries its paperNo).',
+      );
+    }
+    const parsedHeader = parseLabelHeader(header);
+    if (!parsedHeader) {
+      refuse(
+        'invalid_input',
+        'book_labels_not_book_paper',
+        ['--book-labels'],
+        'The paper header is not a book-linked paper ("[<brand>] <unit> ... 대단원 총괄" or "[<brand>] <unit>-<section> ..."); keep its own labels or label it with --title/--sub-title.',
+      );
+    }
+    const index = loadDefaultTextbookIndex();
+    const structures = index.records
+      .map((r) => index.structures.get(r.filename) as unknown as StructureBookLike | undefined)
+      .filter((s): s is StructureBookLike => s !== undefined && Array.isArray(s.units) && Array.isArray(s.chapters));
+    const book = resolveLabelBook(structures, parsedHeader, str('book'));
+    const itemPats = (Array.isArray(header.exam_list) ? (header.exam_list as Record<string, unknown>[]) : []).map((e) => String(e.pat_no ?? ''));
+    let siblings: Record<string, string[]> = {};
+    if (parsedHeader.kind === 'unit_total') {
+      if (!deps.fetchPaper) {
+        refuse('system_error', 'paper_source_unavailable', ['paper'], 'The section papers of the unit cannot be read: no read-only paper fetcher is configured.');
+      }
+      siblings = (await scanSiblingPapers(only.paperNo, parsedHeader, book, { fetchPaper: deps.fetchPaper })).siblings;
+    }
+    bookLabels = buildPaperLabelPlan({ parsed: parsedHeader, book, itemPats, siblings });
+  }
+
   const bundle = mergePrintSources(resolvedSources, {
+    ...(bookLabels ? { bookLabels } : {}),
     schoolKey,
     examDisposeType: dispose,
     examSpacer: spacer,

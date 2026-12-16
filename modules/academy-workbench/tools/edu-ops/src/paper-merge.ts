@@ -108,6 +108,11 @@ export interface MergePrintOptions {
    * With this flag a non-clinic paper (a book section paper) may join; a DT/ZT paper never does (R12a).
    */
   allowPaperSources?: boolean;
+  /**
+   * Labels from the book structure (`paper-labels.ts`): the default title and sub_title, and one badge per item chosen by its
+   * `pat_no` (an item with no entry prints no badge). Replaces the derived section label; `title` / `subTitle` still win.
+   */
+  bookLabels?: { book: string; title: string; subTitle: string; badgeByPat: Record<string, string>; unbadgedItems: number; warnings: string[] };
 }
 
 /** `paper_type` values of the clinic print items the LMS answers (similar, advance and wrong-note papers). */
@@ -158,6 +163,8 @@ export interface MergeCountPreview {
   };
   clinicMultiplyRule: string;
   sources: MergeSourceSummary[];
+  /** Present with `--book-labels`: the book the labels come from and what could not be labelled. */
+  bookLabels?: { book: string; unbadgedItems: number; warnings: string[] };
 }
 
 export interface MergedPrintBundle {
@@ -876,7 +883,14 @@ export function mergePrintSources(
           globalSel.obj++;
         }
 
-        const stamped = stampExamSectionLabel(normalized, itemLabel || derivedLabel, stampMode);
+        const stamped = options.bookLabels
+          ? { row: { ...normalized } as Record<string, unknown>, usedPatNameFallback: false }
+          : stampExamSectionLabel(normalized, itemLabel || derivedLabel, stampMode);
+        if (options.bookLabels) {
+          const badge = options.bookLabels.badgeByPat[String(stamped.row.pat_no ?? '')];
+          if (badge) stamped.row.exam_part = badge;
+          else delete stamped.row.exam_part;
+        }
         if (stamped.usedPatNameFallback) {
           srcDesFallback++;
           totalDesFallback++;
@@ -925,7 +939,14 @@ export function mergePrintSources(
     delete base.answer_option;
   }
 
-  const addPartDefault: 0 | 1 = stampMode === 'none' || stampMode === 'pat_name' ? 0 : 1;
+  const anyBookBadge = options.bookLabels ? Object.keys(options.bookLabels.badgeByPat).length > 0 : false;
+  const addPartDefault: 0 | 1 = options.bookLabels
+    ? anyBookBadge
+      ? 1
+      : 0
+    : stampMode === 'none' || stampMode === 'pat_name'
+      ? 0
+      : 1;
   const addPart: 0 | 1 = options.addPart ?? addPartDefault;
   const addPat: 0 | 1 = options.addPat ?? 1;
   const addCode: 0 | 1 = options.addCode ?? 1;
@@ -942,8 +963,8 @@ export function mergePrintSources(
       ? sourceSummaries[0]!.derivedLabel
       : `${sourceSummaries[0]!.derivedLabel} 외 ${sources.length - 1}건 (${mergedExams.length}문항)`;
 
-  const title = options.title ?? defaultTitle;
-  const subTitle = options.subTitle ?? defaultSubTitle;
+  const title = options.title ?? options.bookLabels?.title ?? defaultTitle;
+  const subTitle = options.subTitle ?? options.bookLabels?.subTitle ?? defaultSubTitle;
   const answerTitle = options.answerTitle ?? `${title} [정답·해설]`;
 
   const commonFields: Record<string, unknown> = {
@@ -985,8 +1006,11 @@ export function mergePrintSources(
   };
   delete answerItem.answer_option;
 
-  const nativeFieldUsed: MergeCountPreview['nativeFieldUsed'] =
-    stampMode === 'none'
+  const nativeFieldUsed: MergeCountPreview['nativeFieldUsed'] = options.bookLabels
+    ? anyBookBadge
+      ? 'exam_part'
+      : 'none'
+    : stampMode === 'none'
       ? 'none'
       : stampMode === 'pat_name'
         ? 'pat_name'
@@ -1014,6 +1038,9 @@ export function mergePrintSources(
     },
     clinicMultiplyRule: CLINIC_MULTIPLY_X1_RULE,
     sources: sourceSummaries,
+    ...(options.bookLabels
+      ? { bookLabels: { book: options.bookLabels.book, unbadgedItems: options.bookLabels.unbadgedItems, warnings: options.bookLabels.warnings } }
+      : {}),
   };
 
   return { studentItem, answerItem, preview };
