@@ -2908,6 +2908,12 @@ function parseAlimtalkTable(html: string): Array<{
         if (!txt || ALIMTALK_NO_DATA.test(txt)) continue;
       }
       const cells = tds.map((td) => cleanAlimtalkCell(td.textContent ?? ''));
+      // Cell text without control labels: a reserved row carries a cancel button (`취소`) that is not a state.
+      const stateCells = tds.map((td) => {
+        const copy = td.cloneNode(true) as Element;
+        for (const b of [...copy.querySelectorAll('button')]) b.remove();
+        return cleanAlimtalkCell(copy.textContent ?? '');
+      });
       if (cells.every((c) => !c)) continue;
 
       const sentCell = cells.find((c) => /\b20\d{2}[-./]\d{2}[-./]\d{2}\b/.test(c)) ?? null;
@@ -2915,9 +2921,15 @@ function parseAlimtalkTable(html: string): Array<{
       const reportDate = dateMatch ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}` : null;
       const explicitKey = tr.getAttribute('data-alim-key') ?? cells.find((c) => /^[1-9][0-9]{3,15}$/.test(c));
       const alimKey = explicitKey && KEY_DIGITS.test(explicitKey) ? explicitKey : String(900000 + syntheticIdx++);
-      const status = cells[3] || 'observed';
-      const templateKind = cells[2] || null;
-      const isReserve = /예약|reserve/i.test(status);
+      // Live AlimtalkList rows: cells[2] is the masked recipient phone (never stored), cells[3] the template title
+      // (`스터디 리포트`, `예습영상 Ai분석`). No cell carries a delivery state, so the state is read from the row:
+      // a cancelled or reserved marker anywhere in it, else a listed (sent) dispatch.
+      const templateKind = cells[3] || null;
+      // The student-name cell (cells[1]) and the masked phone (cells[2]) never carry the state.
+      const rowText = stateCells.filter((_, i) => i !== 1 && i !== 2).join(' ');
+      const isCancelled = /취소|cancel/i.test(rowText);
+      const isReserve = !isCancelled && /예약|reserve|scheduled|발송대기/i.test(rowText);
+      const status = isCancelled ? 'cancelled' : isReserve ? 'scheduled' : 'sent';
 
       rows.push({
         alimKey,

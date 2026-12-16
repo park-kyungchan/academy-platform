@@ -64,6 +64,8 @@ function createFakeLmsTransport(options?: {
   colleagueDayRecordDenied?: boolean;
   /** report_seq of the row's onDailyReport control; '0' = StudyReport not created yet. */
   dayRecordReportSeq?: string;
+  /** AlimtalkList HTML to answer instead of the default synthetic table. */
+  alimtalkListHtml?: string;
 }) {
   const requests: RecordedRequest[] = [];
   const syntheticCookie = ['JSESSIONID', 'syn-session-cookie'].join('=') + '; Path=/';
@@ -517,6 +519,9 @@ function createFakeLmsTransport(options?: {
     }
 
     if (parsed.pathname === '/servlet/controller.appui.alimtalk.AlimtalkServlet') {
+      if (options?.alimtalkListHtml !== undefined) {
+        return new Response(options.alimtalkListHtml, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+      }
       return new Response(
         '<html><body><table>' +
           '<tr><th>No</th><th>Student</th><th>Template</th><th>Status</th><th>Sender</th></tr>' +
@@ -601,6 +606,37 @@ describe('edu_ops_r1_cli_contract_and_exit_codes', () => {
     });
     expect(table.exitCode).toBe(0);
     expect(table.stdout).toMatch(/^# edu-ops alimtalk list \[tier=.*\]\n\n\| .+ \|\n\| ---.*\|\n\| .+ \|\n$/);
+  });
+});
+
+// spec: specs/edu-ops/dailyrecord-alimtalk.md#R10
+// The live AlimtalkList row layout (observed 2026-12-16 in the read cache): cells[2] is the masked recipient phone,
+// cells[3] the template title; no cell carries a delivery state and a delivered row has no cancel control.
+describe('alimtalk list reads the live row layout without storing the masked phone', () => {
+  test('template_kind is the title cell, the state comes from the row, the phone cell is never kept', async () => {
+    const storeDir = makeTempStore();
+    const html =
+      '<html><body><table><tr><th>No</th><th>Student</th><th>Phone</th><th>Template</th><th>Sender</th><th>Sent</th></tr>' +
+      "<tr><td>500101</td><td>Student A</td><td>0100000----</td><td>스터디 리포트</td><td>Teacher T1</td><td>2026-10-15 17:38</td></tr>" +
+      '<tr><td>500102</td><td>Student B</td><td>0100000----</td><td>스터디 리포트</td><td>Teacher T1</td><td>2026-10-15 21:00 예약</td><td><button onclick="cancelAlimtalk(500102)">취소</button></td></tr>' +
+      '<tr><td>500103</td><td>Student C</td><td>0100000----</td><td>스터디 리포트</td><td>Teacher T1</td><td>2026-10-15 20:00 예약취소</td></tr>' +
+      '</table></body></html>';
+    const { transport } = createFakeLmsTransport({ alimtalkListHtml: html });
+    const res = await runCli(['alimtalk', 'list', '77001', '--store-dir', storeDir], {
+      storeDir,
+      principal: PRINCIPAL,
+      credential: syntheticCredential,
+      transport,
+      now: () => Date.parse('2026-10-15T13:00:00Z'),
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).not.toContain('0100000');
+    const rows = JSON.parse(res.stdout).data.rows as Array<Record<string, unknown>>;
+    expect(rows.map(r => [r.alim_key, r.template_kind, r.status, r.is_reserve])).toEqual([
+      ['500101', '스터디 리포트', 'sent', false],
+      ['500102', '스터디 리포트', 'scheduled', true],
+      ['500103', '스터디 리포트', 'cancelled', false],
+    ]);
   });
 });
 

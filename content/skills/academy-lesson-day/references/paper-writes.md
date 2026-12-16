@@ -76,6 +76,6 @@ Run only when the teacher asks to create and assign an exam paper (`testgubun`: 
 ## 4. Rendering Existing Papers (`edu-ops pdf paper` / `edu-ops pdf merge`)
 
 Only when the teacher asks to render an existing paper (`인쇄용 시험지`, `정답지`, `채점지`) or saved clinic paper (0 LMS writes, runs credential-free on 2-Tier PC/GCP router):
-- Single paper: `edu-ops paper <paperNo|code> --print-case student_paper|answer_paper|teacher_paper` -> `edu-ops pdf paper --input <json> --output <pdf> --target auto|pc|gcp`.
+- Single paper, one call: `edu-ops pdf merge --paper-no <paperNo> --variant student|answer|both --output <pdf>` (one source renders the paper alone, DT/ZT included). `edu-ops pdf paper` takes only a built `--input <json>` (`{item, principal}`); it has no `--paper-no`.
 - Merged clinic paper: `edu-ops pdf merge --clinic <attemptId,...> --variant student|answer|both --dispose d4 --output <pdf>`.
 - Refusals: `pc_unreachable` (teacher's PC is off — offer `--target auto|gcp`), `pc_busy` (teacher is currently printing there).

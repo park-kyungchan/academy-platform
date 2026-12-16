@@ -610,8 +610,11 @@ export interface AlimtalkListRow {
   sentAt: string | null;
   reportDate: string | null;
   templateTitle: string | null;
+  /** The 4th cell as parsed. Live rows carry the template title here (`스터디 리포트`), not a delivery state. */
   status: string | null;
   isReserved: boolean;
+  /** `attr`: `data-report-date` of the row; `sent_at`: the date of the sent/reserved datetime cell (not the report's date). */
+  reportDateSource?: 'attr' | 'sent_at' | null;
   isCancelled: boolean;
   sender: string | null;
   cells: string[];
@@ -701,8 +704,10 @@ export function parseAlimtalkListHtml(html: string): AlimtalkListRow[] {
 
       const sentAt = cells.find(c => /\b20\d{2}[-./]\d{2}[-./]\d{2}\b/.test(c)) ?? null;
       const dateMatch = sentAt ? /(20\d{2})[-./](\d{2})[-./](\d{2})/.exec(sentAt) : null;
-      const reportDate = readTagAttr(trAttrs, 'data-report-date')
+      const reportDateAttr = readTagAttr(trAttrs, 'data-report-date');
+      const reportDate = reportDateAttr
         ?? (dateMatch ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}` : null);
+      const reportDateSource = reportDateAttr ? 'attr' as const : dateMatch ? 'sent_at' as const : null;
       const studentName = cells[1] || null;
       const templateTitle = cells[2] || null;
       const status = cells[3] || null;
@@ -722,12 +727,22 @@ export function parseAlimtalkListHtml(html: string): AlimtalkListRow[] {
         status,
         isReserved,
         isCancelled,
+        reportDateSource,
         sender,
         cells,
       });
     }
   }
   return rows;
+}
+
+/**
+ * Whether a list row is the dispatch `alimKey`: the key the row's markup names (`data-alim-key`, the cancel
+ * control), or, when the markup names none (a delivered row has no cancel control), a cell that is exactly the key.
+ */
+export function alimtalkListRowHasKey(row: AlimtalkListRow, alimKey: number): boolean {
+  if (row.alimKey !== null) return row.alimKey === alimKey;
+  return row.cells.includes(String(alimKey));
 }
 
 // ---- 3. Strict Pre-Send Idempotency Gate ----------------------------------------------------------
@@ -1206,19 +1221,22 @@ export async function executeAlimtalkDispatch(
     const sentAlimKeys: number[] = [];
     const cacheRows: Array<{alimKey: number; studentKey: string; reportSeq: string; reportDate: string; isReserve: boolean}> = [];
     let allConfirmed = postPage.reportDate === plan.reportDate;
+    // Keyed on the server-assigned `sent_alim_key` of the target page and the one live list row that carries
+    // that key. The list has no delivery-state text (its 4th cell is the template title), so an immediate send
+    // is confirmed by the row's presence, not cancelled and not reserved; a scheduled one by a reserved row.
     for (const seq of plan.targetReportSeqList) {
       const entry = postBySeq.get(seq);
       const target = plan.targetSummary.find(t => t.reportSeq === seq);
-      const rows = postList.filter(r => r.alimKey === entry?.sent_alim_key && !r.isCancelled);
-      const row = rows.length === 1 ? rows[0] : undefined;
+      const key = entry?.sent_alim_key ?? 0;
+      const rows = key > 0 ? postList.filter(r => alimtalkListRowHasKey(r, key)) : [];
+      const row = rows.length === 1 && !rows[0]!.isCancelled ? rows[0] : undefined;
       const reserved = plan.mode === 'scheduled';
       if (!entry || !target?.studentKey || entry.stu_pri_no !== target.studentKey ||
           entry.sent_alim_key <= 0 || (plan.allowResend && entry.sent_alim_key === priorKeyBySeq.get(seq)) ||
           entry.sent_is_reserve !== reserved || !row || row.isReserved !== reserved ||
-          (!reserved && !/발송완료|전송완료|sent|delivered|success/i.test(row.status ?? '')) ||
           (row.reportSeq !== null && row.reportSeq !== seq) ||
           (row.studentKey !== null && row.studentKey !== target.studentKey) ||
-          (row.reportDate !== null && row.reportDate !== plan.reportDate)) {
+          (row.reportDateSource === 'attr' && row.reportDate !== plan.reportDate)) {
         allConfirmed = false;
         continue;
       }
