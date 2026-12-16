@@ -11,7 +11,7 @@ import {encodePaperCode} from '../../../../../apps/academy/dc-gang-a/src/lms/pri
 let base:string,printDir:string,state:string,folders:string,fakeEduOps:string,fakeText:string,fakeRclone:string;
 const PAPERS:Record<string,{title:string;sub:string;n:number}>={
   '1001':{title:'Invented DT/ZT',sub:'2-3 Other',n:16},'1002':{title:'Invented DT/ZT',sub:'2-4 Unit',n:16},'1003':{title:'Invented DT/ZT',sub:'2-4 Unit',n:8},
-  '1005':{title:'Invented DT/ZT',sub:'2-4 Unit',n:4},'1006':{title:'Invented DT/ZT',sub:'2-5 Next',n:16},'1020':{title:'Invented print',sub:'',n:10}};
+  '1005':{title:'Invented DT/ZT',sub:'2-4 Unit',n:4},'1006':{title:'Invented DT/ZT',sub:'2-5 Next',n:16},'1020':{title:'Invented print',sub:'',n:10},'1030':{title:'Invented unit test - total',sub:'[Invented Book] 2 Unit total',n:25}};
 const code=(n:string)=>encodePaperCode(n);
 beforeAll(()=>{
   process.env.ACADEMY_GDRIVE_UPLOAD_TEST='1';
@@ -144,7 +144,7 @@ describe('academy-paper-file',()=>{
     expect(parseFileArguments(['--student','S','--date','2040-01-16','--version','v','--codes','#3','--print-dir','/x'],{})).toEqual({error:'test_override_refused'});
     expect(parseFileArguments(['--student','S','--version','v','--codes','#3'],{})).toEqual({error:'date_required'});
     expect(parseFileArguments(['--student','S','--date','2040-01-16','--version','v','--codes','#3, 8e9sb ','--dry-run'],{})).toMatchObject({options:{codes:['#3','8e9sb'],dryRun:true}});
-    expect(paperTitle({code:'#3',paperNo:'1',title:'T',subTitle:'',items:0})).toBe('#3 T');
+    expect(paperTitle({code:'#3',paperNo:'1',title:'T',subTitle:'',items:0,kind:'unclassified'})).toBe('#3 T');
   });
 });
 
@@ -180,5 +180,23 @@ describe('academy-gdrive-upload --remove (trash only)',()=>{
     expect(run(['--kind','student_paper','--rclone-bin','/x'])).toEqual({status:'failed',reasonCode:'test_override_refused'});
     expect(run(['--kind','cism'])).toEqual({status:'failed',reasonCode:'kind_invalid'});
     expect(run(['--kind','student_paper','--kind','student_paper'])).toEqual({status:'failed',reasonCode:'duplicate_option'});
+  });
+  test('a book-linked paper (the book printed in brackets in its sub_title) is refused without --book-linked, before any upload; with the flag it is filed and its kind is shown',async()=>{
+    reset();printed('1030','Invented '+code('1030'));
+    const refused=await fileStudentPapers(opts({codes:[code('1030')],dryRun:true}));
+    expect(refused).toMatchObject({status:'failed',stoppedAt:code('1030')});
+    expect(refused.files[0]).toMatchObject({status:'failed',reasonCode:'book_linked_paper_needs_flag',kind:'book_linked'});
+    expect(refused.files[0]!.hint).toContain('IN THE BOOK');
+    expect(log('rclone.log')).toEqual([]);
+    const allowed=await fileStudentPapers(opts({codes:[code('1030')],dryRun:true,bookLinked:true}));
+    expect(allowed.status).toBe('planned');
+    expect(allowed.files[0]!.kind).toBe('book_linked');
+    expect(parseFileArguments(['--student','S','--date','2040-01-16','--version','v','--codes','#X','--book-linked'])).toMatchObject({options:{bookLinked:true}});
+  });
+  test('a server DT/ZT paper shows its kind and needs no flag',async()=>{
+    reset();printed('1002','Invented '+code('1002'));
+    const a=await fileStudentPapers(opts({codes:[code('1002')],dryRun:true}));
+    expect(a.status).toBe('planned');
+    expect(a.files[0]!.kind).toBe('server_dt_zt');
   });
 });

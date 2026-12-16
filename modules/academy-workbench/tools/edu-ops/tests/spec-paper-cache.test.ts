@@ -238,6 +238,8 @@ describe('pdf merge uses the render cache', () => {
     const first = await run(d, join(d, 'a.pdf'), calls);
     expect(calls).toHaveLength(1);
     expect((first.student as Record<string, unknown>).renderCache).toMatchObject({ status: 'stored' });
+    // The merge answer names the kind of the paper (a book-linked paper is not the server print).
+    expect(((first.preview as { sources: Record<string, unknown>[] }).sources)[0]!.paperKind).toBe('server_dt_zt');
     const second = await run(d, join(d, 'b.pdf'), calls);
     expect(calls).toHaveLength(1); // no second render
     expect((second.student as Record<string, unknown>).executor).toBe('render_cache');
