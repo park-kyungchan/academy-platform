@@ -16,6 +16,7 @@ import {
 } from '../../edu-ops-pdf/src/pdf-verify.ts';
 import { OWNER_UID } from './runner.ts';
 import { refuse } from './types.ts';
+import { classifyPaperHeader, type PaperKind } from './paper-kind.ts';
 
 /**
  * Merged clinic & paper printing helpers (`edu-ops pdf merge`):
@@ -139,6 +140,8 @@ export interface MergeSourceSummary {
   sourceTestingNo: string | null;
   paperNo: string | null;
   derivedLabel: string;
+  /** A source of kind `paper`: the kind of that paper from its header (`paper-kind.ts`); a book-linked paper is not the academy-server print. */
+  paperKind?: PaperKind;
   itemCount: number;
   distinctPatCount: number;
   bySelType: { obj: number; sbj: number; des: number };
@@ -907,6 +910,9 @@ export function mergePrintSources(
       sourceTestingNo: src.sourceTestingNo ?? null,
       paperNo: src.paperNo ?? null,
       derivedLabel,
+      ...(src.kind === 'paper'
+        ? { paperKind: classifyPaperHeader({ examset_title: firstItem.examset_title, sub_title: firstItem.sub_title }).kind }
+        : {}),
       itemCount: srcCount,
       distinctPatCount: srcPatterns.size,
       bySelType: srcSel,

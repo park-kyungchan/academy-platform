@@ -94,6 +94,8 @@ import {
 } from './runner.ts';
 import type { PaperLabelsResult } from './paper-labels.ts';
 import { readPaperLabels } from './paper-labels-reader.ts';
+import { classifyPaperHeader } from './paper-kind.ts';
+import { computePaperSet } from './paper-set.ts';
 import { DEFAULT_WORKER_STORE_DIR, WORKER_FILES_DIR, delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
 import {
   DAILYRECORD_LEDGER_ROOT,
@@ -448,6 +450,7 @@ A plain read (no --testing-no, no --items) that leaves rows without items answer
 (status not_read, testingNos, nextAction): their correct_count/wrong_ordinals are null because the items
 were not read, not because the LMS lacks them.`,
   paper: `Usage: edu-ops paper [show] [<paperNo|code>] [flags]
+       edu-ops paper set <paperNo|code>                       The server set around a paper (same title and sub_title, +-8) and its kind
        edu-ops paper labels --paper-no <n> [--book <name>]   Labels of a book-linked paper (title, sub_title, per-item 소단원 badge),
                                                               cached per paper; section papers of the unit come from the cache
 
@@ -1622,6 +1625,41 @@ export async function runCli(
         return finish('paper labels', res.data as unknown as Record<string, unknown>, res.cache);
       }
 
+      // ---- paper set <code|paperNo> ----
+      if (cmd === 'paper' && rest[0] === 'set') {
+        const parsed = parseFlagsStrict(rest.slice(1), { booleans: new Set(), values: new Set(['paper-no', 'paper-code']) });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 1, 'paper set');
+        const arg = strFlag(parsed.flags, 'paper-no') ?? parsed.positionals[0];
+        const asCode = strFlag(parsed.flags, 'paper-no') === undefined && arg !== undefined && !/^[0-9]+$/.test(arg.trim());
+        const rt = buildRuntime(parsed.flags);
+        const started = performance.now();
+        let lmsCalls = 0;
+        const readOne = async (input: { paperNo?: string; paperCode?: string }): Promise<Record<string, unknown> | null> => {
+          try {
+            const r = await readPaper({ ...rt, fresh: false }, { ...input, printCase: 'student_paper' });
+            lmsCalls += r.cache.lmsCalls;
+            return r.data;
+          } catch (err) {
+            if (err instanceof EduOpsError && err.reasonCode === 'paper_not_found') return null;
+            throw err;
+          }
+        };
+        const target = await readOne({
+          paperNo: asCode ? undefined : arg,
+          paperCode: strFlag(parsed.flags, 'paper-code') ?? (asCode ? arg : undefined),
+        });
+        if (!target) refuse('no_data', 'paper_not_found', ['paper set'], 'The LMS has no such paper.');
+        const data = await computePaperSet({ paperNo: String(target.paperNo) }, { readPaper: (n) => (n === String(target.paperNo) ? Promise.resolve(target) : readOne({ paperNo: n })) });
+        return finish('paper set', data as unknown as Record<string, unknown>, {
+          tier: 'tier0_immutable',
+          hit: lmsCalls === 0,
+          source: lmsCalls > 0 ? 'lms_live' : 'local_cache',
+          lmsCalls,
+          latencyMs: Math.round((performance.now() - started) * 100) / 100,
+        });
+      }
+
       // ---- paper [show] ----
       if (cmd === 'paper') {
         const subRest = rest[0] === 'show' ? rest.slice(1) : rest;
@@ -1645,7 +1683,7 @@ export async function runCli(
           printCase: strFlag(parsed.flags, 'print-case') as PaperPrintCase | '1' | '2' | '3' | undefined,
           testingNo: strFlag(parsed.flags, 'testing-no'),
         });
-        return finish('paper', res.data, res.cache);
+        return finish('paper', { ...res.data, ...classifyPaperHeader(res.data.header as Record<string, unknown> | undefined) }, res.cache);
       }
 
       // ---- items [info] <labels...> / item info <labels...> ----

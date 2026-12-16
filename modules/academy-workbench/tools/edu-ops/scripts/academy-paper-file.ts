@@ -13,7 +13,7 @@
  * `--dry-run` does 1 to 3 and prints each fileName; nothing is uploaded (print the papers first, or it stops at `pdf_not_printed`).
  * Output: one JSON object {status, files[], stoppedAt?, notFound?, replaced?}. Codes given twice, an empty list, and a set paper
  * without title or sub_title are refused before anything.
- * Usage: academy-paper-file --student <LMS name> --date <YYYY-MM-DD> --version <label> (--codes <c1,c2,...> | --set <code>) [--dry-run]
+ * Usage: academy-paper-file --student <LMS name> --date <YYYY-MM-DD> --version <label> (--codes <c1,c2,...> | --set <code>) [--dry-run] [--book-linked]
  *        [--replace-name <exact Drive name> --replace-id <driveFileId>]
  * Test overrides (ACADEMY_GDRIVE_UPLOAD_TEST=1 only): --edu-ops-bin, --pdftotext-bin, --print-dir, and the upload overrides --rclone-bin,
  * --config, --folders-config, --allow-root. */
@@ -22,6 +22,7 @@ import {lstatSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {OWNER_ARTIFACTS_ROOT,UploadRefusal,driveTarget,removeFromDrive,uploadToDrive,type RemoveResult,type UploadOptions,type UploadResult} from './academy-gdrive-upload.ts';
 import {decodePaperCode,encodePaperCode,normalizePaperCode} from '../../../../../apps/academy/dc-gang-a/src/lms/printedPaperCode.ts';
+import {classifyPaperHeader,BOOK_LINKED_WARNING,type PaperKind} from '../src/paper-kind.ts';
 
 export const DEFAULT_PRINT_DIR=OWNER_ARTIFACTS_ROOT+'/print-pdfs';
 export const SET_PROBE=8;
@@ -29,12 +30,12 @@ export const SET_PROBE=8;
 const CODE_IN_TEXT=/(?<![A-Za-z0-9#])#[3456789ABCDEFGHJKLMNPQRSTUVWXYZ][23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{0,10}(?![A-Za-z0-9#])/g;
 const NAME_FOLDERS={bookReport:'',cism:'',studentPaperRoot:'04-학생별'};
 
-export interface PaperFacts {code:string;paperNo:string;title:string;subTitle:string;items:number}
+export interface PaperFacts {code:string;paperNo:string;title:string;subTitle:string;items:number;kind:PaperKind}
 export interface FileOptions {
-  student:string;date:string;version:string;codes?:readonly string[];set?:string;dryRun?:boolean;replaceName?:string;replaceId?:string;
+  student:string;date:string;version:string;codes?:readonly string[];set?:string;dryRun?:boolean;replaceName?:string;replaceId?:string;bookLinked?:boolean;
   eduOpsBin?:string;pdftotextBin?:string;printDir?:string;upload?:Pick<UploadOptions,'rcloneBin'|'config'|'foldersConfig'|'allowRoots'>;
 }
-export type FileRow={code:string;paperNo?:string;title?:string;pdf?:string;fileName?:string;status:'planned'|'uploaded'|'failed';reasonCode?:string;hint?:string;driveFileId?:string;bytes?:number};
+export type FileRow={code:string;paperNo?:string;kind?:PaperKind;title?:string;pdf?:string;fileName?:string;status:'planned'|'uploaded'|'failed';reasonCode?:string;hint?:string;driveFileId?:string;bytes?:number};
 export type FileAnswer={status:'done'|'planned'|'failed';files:FileRow[];stoppedAt?:string;notFound?:string[];replaced?:RemoveResult};
 
 class Refusal extends Error {constructor(readonly reasonCode:string,readonly hint?:string,readonly code?:string){super(reasonCode);}}
@@ -55,7 +56,7 @@ export async function readFacts(code:string,eduOpsBin:string):Promise<PaperFacts
   const d=o.data,h=(d.header??{}) as Record<string,unknown>;
   const paperNo=String(d.paperNo??'');
   if(paperNo!==decodePaperCode(code))throw new Refusal('paper_read_unavailable',undefined,code);
-  return {code,paperNo,title:String(h.examset_title??'').trim(),subTitle:String(h.sub_title??'').trim(),items:Number(d.totalCount??0)};
+  return {code,paperNo,title:String(h.examset_title??'').trim(),subTitle:String(h.sub_title??'').trim(),items:Number(d.totalCount??0),kind:classifyPaperHeader(h).kind};
 }
 
 /** The codes to file: the given list, or the run of the set around one code (same title and sub_title; missing codes skipped). */
@@ -136,7 +137,9 @@ export async function fileStudentPapers(o:FileOptions):Promise<FileAnswer>{
     if(o.replaceName!==undefined&&resolved.papers.length!==1)throw new Refusal('replace_needs_one_code','A replacement files exactly one code.');
     // Steps 1 to 3 for every code before any upload: a bad PDF stops the run with nothing filed.
     for(const f of resolved.papers){
-      const row:FileRow={code:f.code,paperNo:f.paperNo,title:paperTitle(f),status:'planned'};files.push(row);
+      const row:FileRow={code:f.code,paperNo:f.paperNo,kind:f.kind,title:paperTitle(f),status:'planned'};files.push(row);
+      // The paper printed IN THE BOOK is not the academy-server print of the unit: filing it takes the caller's word (--book-linked).
+      if(f.kind==='book_linked'&&o.bookLinked!==true)throw new Refusal('book_linked_paper_needs_flag',BOOK_LINKED_WARNING+' Only when the teacher asked for the book paper itself, repeat the call with --book-linked.',f.code);
       // The Drive name is checked here too, so a refused name stops the run before the first upload.
       try{row.fileName=driveTarget({kind:'student_paper',student:o.student,title:row.title,version:o.version,date:o.date},NAME_FOLDERS).fileName;}
       catch(e){throw new Refusal(e instanceof UploadRefusal?e.reasonCode:'name_invalid','The Drive file name cannot be built from these parts.',f.code);}
@@ -168,10 +171,11 @@ export async function fileStudentPapers(o:FileOptions):Promise<FileAnswer>{
 export function parseFileArguments(argv:readonly string[],env:NodeJS.ProcessEnv=process.env):{options:FileOptions}|{error:string}{
   const valued=new Set(['--student','--date','--version','--codes','--set','--replace-name','--replace-id','--edu-ops-bin','--pdftotext-bin','--print-dir','--rclone-bin','--config','--folders-config','--allow-root']);
   const testOnly=['--edu-ops-bin','--pdftotext-bin','--print-dir','--rclone-bin','--config','--folders-config','--allow-root'];
-  const v=new Map<string,string>();let dryRun=false;
+  const v=new Map<string,string>();let dryRun=false;let bookLinked=false;
   for(let i=0;i<argv.length;){
     const flag=argv[i]!;
     if(flag==='--dry-run'){dryRun=true;i++;continue;}
+    if(flag==='--book-linked'){bookLinked=true;i++;continue;}
     if(!valued.has(flag)||i+1>=argv.length)return {error:'usage'};
     if(v.has(flag))return {error:'duplicate_option'};
     v.set(flag,argv[i+1]!);i+=2;
@@ -180,7 +184,7 @@ export function parseFileArguments(argv:readonly string[],env:NodeJS.ProcessEnv=
   for(const f of ['--student','--date','--version'])if(!v.get(f))return {error:f.slice(2)+'_required'};
   const upload={...(v.has('--rclone-bin')?{rcloneBin:v.get('--rclone-bin')!}:{}),...(v.has('--config')?{config:v.get('--config')!}:{}),
     ...(v.has('--folders-config')?{foldersConfig:v.get('--folders-config')!}:{}),...(v.has('--allow-root')?{allowRoots:[v.get('--allow-root')!]}:{})};
-  return {options:{student:v.get('--student')!,date:v.get('--date')!,version:v.get('--version')!,dryRun,
+  return {options:{student:v.get('--student')!,date:v.get('--date')!,version:v.get('--version')!,dryRun,...(bookLinked?{bookLinked}:{}),
     ...(v.has('--codes')?{codes:v.get('--codes')!.split(',').map(s=>s.trim()).filter(Boolean)}:{}),...(v.has('--set')?{set:v.get('--set')!}:{}),
     ...(v.has('--replace-name')?{replaceName:v.get('--replace-name')!}:{}),...(v.has('--replace-id')?{replaceId:v.get('--replace-id')!}:{}),
     ...(v.has('--edu-ops-bin')?{eduOpsBin:v.get('--edu-ops-bin')!}:{}),...(v.has('--pdftotext-bin')?{pdftotextBin:v.get('--pdftotext-bin')!}:{}),
