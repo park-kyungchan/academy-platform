@@ -22,15 +22,16 @@ import {
   type MergeVersion,
   type SectionStampMode,
 } from './paper-merge.ts';
+import type { PaperLabelsResult } from './paper-labels.ts';
 import {
-  buildPaperLabelPlan,
-  parseLabelHeader,
-  resolveLabelBook,
-  scanSiblingPapers,
-  type StructureBookLike,
-} from './paper-labels.ts';
+  DEFAULT_RENDER_CACHE_DIR,
+  copyFromRenderCache,
+  isStudentFreeItem,
+  lookupRenderCache,
+  renderCacheKey,
+  storeRenderCache,
+} from './render-cache.ts';
 import { loadPrincipalFromEnv } from './runner.ts';
-import { loadDefaultTextbookIndex } from './textbook-toc.ts';
 import {
   EXIT_REFUSED,
   EXIT_UNAVAILABLE,
@@ -102,7 +103,7 @@ export const PDF_FLAG_SPEC = {
 } as const;
 
 export const PDF_MERGE_FLAG_SPEC = {
-  booleans: new Set(['dry-run', 'preview', 'no-fallback-on-busy', 'allow-paper-sources', 'book-labels']),
+  booleans: new Set(['dry-run', 'preview', 'no-fallback-on-busy', 'allow-paper-sources', 'book-labels', 'no-render-cache']),
   values: new Set([
     'source',
     'clinic',
@@ -405,6 +406,10 @@ export interface PdfMergeRuntimeDeps {
   getCache?: () => AcademyReadCache;
   /** Optional read-only paper fetcher for `--paper-no` cache misses (must release LMS lock before returning). */
   fetchPaper?: (paperNo: string) => Promise<Record<string, unknown>>;
+  /** Labels of one book-linked paper (`edu-ops paper labels`), cached per paper. */
+  fetchPaperLabels?: (paperNo: string, book?: string) => Promise<PaperLabelsResult>;
+  /** Directory of the rendered-PDF cache (default `DEFAULT_RENDER_CACHE_DIR`; tests pass a temp dir). */
+  renderCacheDir?: string;
   cacheOnly?: boolean;
   fresh?: boolean;
   allowHostPrincipalDefault?: boolean;
@@ -714,8 +719,7 @@ export async function runPdfMerge(
   let bookLabels: Parameters<typeof mergePrintSources>[1]['bookLabels'];
   if (flags['book-labels'] === true) {
     const only = resolvedSources.length === 1 ? resolvedSources[0]! : undefined;
-    const header = only?.printItems.find((i) => i.paper_type !== 'answer' && Array.isArray(i.exam_list));
-    if (!only || !only.paperNo || !header) {
+    if (!only || !only.paperNo) {
       refuse(
         'invalid_input',
         'book_labels_single_paper',
@@ -723,29 +727,19 @@ export async function runPdfMerge(
         '--book-labels labels one LMS paper: pass exactly one --paper-no <n> (or one paper JSON that carries its paperNo).',
       );
     }
-    const parsedHeader = parseLabelHeader(header);
-    if (!parsedHeader) {
-      refuse(
-        'invalid_input',
-        'book_labels_not_book_paper',
-        ['--book-labels'],
-        'The paper header is not a book-linked paper ("[<brand>] <unit> ... 대단원 총괄" or "[<brand>] <unit>-<section> ..."); keep its own labels or label it with --title/--sub-title.',
-      );
+    if (!deps.fetchPaperLabels) {
+      refuse('system_error', 'paper_source_unavailable', ['paper', 'labels'], 'The labels cannot be read: no read-only labels reader is configured.');
     }
-    const index = loadDefaultTextbookIndex();
-    const structures = index.records
-      .map((r) => index.structures.get(r.filename) as unknown as StructureBookLike | undefined)
-      .filter((s): s is StructureBookLike => s !== undefined && Array.isArray(s.units) && Array.isArray(s.chapters));
-    const book = resolveLabelBook(structures, parsedHeader, str('book'));
-    const itemPats = (Array.isArray(header.exam_list) ? (header.exam_list as Record<string, unknown>[]) : []).map((e) => String(e.pat_no ?? ''));
-    let siblings: Record<string, string[]> = {};
-    if (parsedHeader.kind === 'unit_total') {
-      if (!deps.fetchPaper) {
-        refuse('system_error', 'paper_source_unavailable', ['paper'], 'The section papers of the unit cannot be read: no read-only paper fetcher is configured.');
-      }
-      siblings = (await scanSiblingPapers(only.paperNo, parsedHeader, book, { fetchPaper: deps.fetchPaper })).siblings;
-    }
-    bookLabels = buildPaperLabelPlan({ parsed: parsedHeader, book, itemPats, siblings });
+    // One read-only call (inside the uid 10000 worker as root): cached plan, else the cached section papers of the unit.
+    const labels = await deps.fetchPaperLabels(only.paperNo, str('book'));
+    bookLabels = {
+      book: labels.book,
+      title: labels.title,
+      subTitle: labels.subTitle,
+      badgeByPat: labels.badgeByPat,
+      unbadgedItems: labels.unbadgedItems,
+      warnings: labels.warnings,
+    };
   }
 
   const bundle = mergePrintSources(resolvedSources, {
@@ -878,7 +872,46 @@ export async function runPdfMerge(
     }
   };
 
+  // A rendered student paper of an LMS paper carries no student: reuse it (render-cache.ts). Clinics, student names and
+  // --no-render-cache never use it.
+  const renderEpoch = (env.EDU_OPS_PDF_RENDER_EPOCH ?? '1').trim() || '1';
+  const renderCacheDir = deps.renderCacheDir ?? env.EDU_OPS_PDF_RENDER_CACHE_DIR ?? DEFAULT_RENDER_CACHE_DIR;
+  const renderCacheOn = flags['no-render-cache'] !== true && resolvedSources.length > 0 && resolvedSources.every((src) => src.kind === 'paper');
+
   for (const job of jobs) {
+    const cacheable =
+      renderCacheOn && isStudentFreeItem(job.item) && job.item.create_answer !== 1 && job.item.create_answer !== '1';
+    const cacheKey = cacheable ? renderCacheKey(job.item, renderEpoch) : null;
+    if (cacheKey) {
+      let entry: ReturnType<typeof lookupRenderCache> = null;
+      try {
+        entry = lookupRenderCache(renderCacheDir, cacheKey);
+      } catch {
+        entry = null;
+      }
+      if (entry) {
+        try {
+          copyFromRenderCache(entry, job.outputPath);
+          const hit = {
+            status: 'rendered',
+            executor: 'render_cache',
+            renderCache: { status: 'hit', key: cacheKey },
+            outputPath: job.outputPath,
+            sha256: entry.meta.sha256,
+            bytes: entry.meta.bytes,
+            pages: entry.meta.pages,
+            paperType: entry.meta.paperType,
+            producer: entry.meta.producer,
+          };
+          if (job.role === 'student') studentResult = hit;
+          else answerResult = hit;
+          allPdfs.push({ role: job.role, ...hit });
+          continue;
+        } catch {
+          // a copy that failed (e.g. the path appeared meanwhile) falls through to a normal render, which refuses a taken path itself
+        }
+      }
+    }
     const payloadText = JSON.stringify({ item: job.item, principal, fromExamList: false });
     const forward = buildPdfForwardArgv('paper', {
       ...routerFlags,
@@ -902,6 +935,19 @@ export async function runPdfMerge(
       throwFromPdfCliFailure('merge', res.output);
     }
     const clean = redactSensitive(res.output);
+    if (cacheKey) {
+      const rendered = (Array.isArray(clean.pdfs) && clean.pdfs.length === 1 ? (clean.pdfs[0] as Record<string, unknown>) : clean) as Record<string, unknown>;
+      let status: 'stored' | 'not_stored' = 'not_stored';
+      if (typeof rendered.outputPath === 'string' && typeof rendered.sha256 === 'string' && typeof rendered.bytes === 'number') {
+        try {
+          storeRenderCache(renderCacheDir, cacheKey, { path: rendered.outputPath, sha256: rendered.sha256, bytes: rendered.bytes, pages: rendered.pages, paperType: rendered.paperType, producer: rendered.producer }, renderEpoch);
+          status = 'stored';
+        } catch {
+          // a cache that cannot be written never fails a render that succeeded
+        }
+      }
+      (clean as Record<string, unknown>).renderCache = { status, key: cacheKey };
+    }
     if (job.role === 'student') studentResult = clean;
     else answerResult = clean;
 
