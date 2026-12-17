@@ -12,20 +12,27 @@ use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 const NOW: &str = "2026-11-11T18:10:00+09:00";
 struct Scratch(PathBuf);
+// Tests run on parallel threads of one process and two of them can read the same clock value,
+// so the name carries a sequence number of this process as well.
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 impl Scratch {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "record-backend-b1-{}-{}",
+            "record-backend-b1-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&path).unwrap();
         Self(path)
