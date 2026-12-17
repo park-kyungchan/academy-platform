@@ -3,6 +3,14 @@
 Intent: `edu-paper-identity` (Medium tier). Origin: teacher words act-rq-f27cb800 (2026-12-11) and added scope act-rq-c7f531c3 (06:11Z, "Design부터").
 Entry: requirements_first for part A (agent rules), design_first for part B (filing command).
 
+## Ontology
+
+| Decision | Data | Logic | Action | Security | Answered by |
+| --- | --- | --- | --- | --- | --- |
+| Which kind is this paper: book-linked pre-registered, server DT/ZT unit set, teacher print, 학력인증평가 (certification test) or 월말평가 (monthly exam)? | The paper as `edu-ops paper` reads it (title, theme, sub_title, paperNo; for the monthly exam the fa testgubun 1161 or 1260) | `classifyPaperHeader` of modules/academy-workbench/tools/edu-ops/src/paper-kind.ts exists today (kinds book_linked, server_dt_zt, server_unit_test, daily_test, unclassified); epi-exam-kinds adds certification and monthly_exam, under the rules of content/skills/academy-lesson-day/references/paper-kinds.md sections 2 and 3. A header that matches no rule is unclassified, reported as unclassified and summed into no total; no rule guesses a kind; a certification or monthly exam result is never summed into a DT/ZT unit total | None: a read; the lesson agent reports each result under its kind | edu-ops reads the LMS read-only under its own principal; tests hold synthetic headers only, no student text | gap epi-exam-kinds |
+
+Part B (filing) gets its row when its units are planned; no unit of this wave serves it.
+
 ## 0. Facts read (2026-12-11)
 - A paper code is the paperNo in base 32 over `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (`apps/academy/dc-gang-a/src/lms/printedPaperCode.ts:2-24`, `decodePaperCode`/`encodePaperCode`). So #8E9SB=6692617, #8E9SC=6692618 (LMS: not found), #8E9SD=6692619. Code<->paperNo needs no LMS call; it is not identity proof (file comment line 1).
 - `edu-ops paper` already accepts `#code` (`modules/academy-workbench/tools/edu-ops/src/cli.ts:1167-1172`); a bare code is refused `paper_code_invalid` (`src/readers.ts:1020`).
