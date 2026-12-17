@@ -103,6 +103,12 @@ runs the same steps on the host and in CI: no step depends on `CI`.
   permissions stay `contents: read` and `checks: read` and gain nothing, the required check `rust`
   keeps its name and creator, and the build steps (`./check`, the toolchain, the cache) do not
   change. (no test yet)
+- R20: Every run of `.github/workflows/rust.yml` that runs jobs (not a draft pull request's) shall run
+  the privacy scan I6 in a job `pii` of its own, whatever paths the change touched (a docs-only or
+  content-only change included): `CHECK_I6_ROOTS` names the text directories `docs`, `content`,
+  `specs`, `evals`, `ontology`, `provenance`, `releases` and `scripts`, and the aggregate `rust`
+  requires `pii` to succeed. The roster-name part of I6 needs `CHECK_STUDYQ_ROSTER`, which CI never
+  holds: it stays a check of the host. (no test yet; observed by the job `pii` of every run)
 
 
 ## Interface
