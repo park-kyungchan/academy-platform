@@ -21,6 +21,7 @@ Fill every bracketed field from a labelled source, or leave the line out. Do not
 ```
 
 - `S` is what the server shows, with `observedAt`. For an attempt with 서술형 (`des`) items the server score assumes them correct: write `S:서버 N점(서술형 정답 가정) | 최종 M점(T)` or `서술형 채점 대기`, with M from `grades` (`score_of_record`), never the server N alone. `C` is the clinic or DailyTest record. `T` is the teacher's judgment: `TEACHER_CONFIRMED`, `UNCONFIRMED` or `PLANNED`.
+- The score in `S` is the score of record: the `## grades` line of `brief` or `score_of_record` of `grades` (a test missing from `brief`'s 6 lines is looked up with `grades`). The server score of the same test is only reference; `written_pending` reads `서술형 채점 대기`; a `server_only` score is written as the server's score (`서버 N점`), never as the teacher's final score. The teacher's final score is written once with `grade ... --final-score` on the teacher's word and is not asked again.
 - A DailyTest attempt shows its level (`기본`, `발전`), score and question count.
 - `직전 수업` is the student's previous lesson as `academy-lesson-day` (`Previous lesson`) defines it, never the previous day file.
 - A line meant for a DailyRecord uses the form `- <교재>, <단원> <활동>`.
