@@ -324,9 +324,27 @@ jobs:
         if: steps.scope.outputs.run_cargo == 'true'
         run: ./check rust
 
+  pii:
+    name: pii
+    # The privacy scan I6 over the text directories on every change, a docs-only one included (the
+    # cargo job's I6 is skipped when no Rust input changed). The roster-name part needs the roster,
+    # which CI never holds: it stays a check of the host (specs/check.md).
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Privacy scan I6 of the text directories
+        env:
+          CHECK_I6_ROOTS: docs:content:specs:evals:ontology:provenance:releases:scripts
+        run: ./check
+
   rust:
     name: rust
-    needs: [cargo, typescript, python]
+    needs: [cargo, typescript, python, pii]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -337,7 +355,8 @@ jobs:
           CARGO_RESULT: ${{ needs.cargo.result }}
           TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
+          PII_RESULT: ${{ needs.pii.result }}
         run: |
           set -euo pipefail
-          echo "cargo: $CARGO_RESULT, typescript: $TYPESCRIPT_RESULT, python: $PYTHON_RESULT"
-          [ "$CARGO_RESULT" = success ] && [ "$TYPESCRIPT_RESULT" = success ] && [ "$PYTHON_RESULT" = success ]
+          echo "cargo: $CARGO_RESULT, typescript: $TYPESCRIPT_RESULT, python: $PYTHON_RESULT, pii: $PII_RESULT"
+          [ "$CARGO_RESULT" = success ] && [ "$TYPESCRIPT_RESULT" = success ] && [ "$PYTHON_RESULT" = success ] && [ "$PII_RESULT" = success ]
