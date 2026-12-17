@@ -13,6 +13,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 const DIRS: [&str; 10] = [
@@ -31,15 +32,19 @@ fn mode(path: impl AsRef<Path>) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 struct Scratch(PathBuf);
+// Tests run on parallel threads of one process and two of them can read the same clock value,
+// so the name carries a sequence number of this process as well.
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 impl Scratch {
     fn new() -> Self {
         let p = std::env::temp_dir().join(format!(
-            "record-store-a2a-{}-{}",
+            "record-store-a2a-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         DirBuilder::new().mode(0o700).create(&p).unwrap();
         Self(p)
