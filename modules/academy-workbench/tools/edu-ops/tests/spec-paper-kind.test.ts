@@ -20,6 +20,33 @@ describe('classifyPaperHeader', () => {
     expect(classifyPaperHeader(undefined).kind).toBe('unclassified');
     expect(classifyPaperHeader({ examset_title: '[(2022 개정) 중1] DT/ZT', sub_title: '[가우스] 2' }).kind).toBe('server_dt_zt');
   });
+  test('the 학력인증평가 and 월말평가 papers are kinds of their own, never the DT/ZT unit set', () => {
+    const c = classifyPaperHeader({ examset_title: '[학력인증평가] [22개정] 중1-1학기 학기용(재시험용)', sub_title: '' });
+    expect(c.kind).toBe('certification');
+    expect(c.kindBasis).toContain('학력인증평가');
+    expect(classifyPaperHeader({ examset_title: '[학력인증평가] [22개정] 초5-2학기 학기용', sub_title: '[가우스] 1' }).kind).toBe('certification');
+    expect(classifyPaperHeader({ examset_title: '9월 월말평가 (현행)', sub_title: '' }).kind).toBe('monthly_exam');
+    expect(classifyPaperHeader({ examset_title: '[(2022 개정) 중1] 월말평가(선행)', sub_title: '1 Invented' }).kind).toBe('monthly_exam');
+  });
+  test('a header that matches no rule stays unclassified and is counted in no kind total', () => {
+    const headers = [{ examset_title: '[(2022 개정) 중1] DT/ZT', sub_title: '2 Unit' }, { examset_title: 'Invented teacher print', sub_title: '' }, { examset_title: '[학력인증평가] [22개정] 중1-1학기', sub_title: '' }];
+    const totals: Record<string, number> = {};
+    for (const h of headers) {
+      const k = classifyPaperHeader(h).kind;
+      if (k !== 'unclassified') totals[k] = (totals[k] ?? 0) + 1;
+    }
+    expect(classifyPaperHeader(headers[1]).kind).toBe('unclassified');
+    expect(totals).toEqual({ server_dt_zt: 1, certification: 1 });
+  });
+  test('a header that matches two rules takes the kind of the first rule in classifyPaperHeader (certification, monthly_exam, DT/ZT, book, unit test, daily test)', () => {
+    // certification beats DT/ZT and 월말평가; monthly_exam beats DT/ZT, the book sub_title and 단원평가
+    expect(classifyPaperHeader({ examset_title: '[학력인증평가] [22개정] 중1-1학기 DT/ZT', sub_title: '' }).kind).toBe('certification');
+    expect(classifyPaperHeader({ examset_title: '[학력인증평가] 월말평가', sub_title: '' }).kind).toBe('certification');
+    expect(classifyPaperHeader({ examset_title: '[(2022 개정) 중1] 월말평가 DT/ZT', sub_title: '2 Unit' }).kind).toBe('monthly_exam');
+    expect(classifyPaperHeader({ examset_title: '월말평가', sub_title: '[가우스] 2 Unit' }).kind).toBe('monthly_exam');
+    expect(classifyPaperHeader({ examset_title: '[(2022 개정) 초5] 단원평가 - 월말평가', sub_title: '' }).kind).toBe('monthly_exam');
+    expect(classifyPaperHeader({ examset_title: '[(2022 개정) 중1] DT/ZT', sub_title: '[가우스] 2' }).kind).toBe('server_dt_zt');
+  });
 });
 
 describe('computePaperSet', () => {
