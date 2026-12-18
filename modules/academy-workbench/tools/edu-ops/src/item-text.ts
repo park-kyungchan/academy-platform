@@ -21,7 +21,7 @@ import { EXIT_REFUSED, EXIT_UNAVAILABLE, EduOpsError, refuse, type CacheMeta } f
 export const ITEM_TEXT_CACHE_VERSION = 'v4' as const;
 export const ITEM_TEXT_ENTITY_KIND = 'item_bank_text' as const;
 /** Measured 2026-12-12 on 17 cards: stem, choices, figure and answer equal to gemini-4-neon, explanations equal but for spaces. */
-export const DEFAULT_VISION_MODEL = 'gemini-4-hydrogen' as const;
+export const DEFAULT_VISION_MODEL = 'gemini-helium' as const;
 export const MAX_ITEM_TEXT_KEYS = 200;
 export const ITEM_TEXT_CONCURRENCY = 8;
 const MAX_CARD_BYTES = 4 * 1024 * 1024;
