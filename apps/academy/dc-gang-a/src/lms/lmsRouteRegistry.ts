@@ -141,7 +141,7 @@ function resolveModuleDir(): string {
   if (typeof import.meta !== 'undefined' && import.meta.url) {
     return dirname(fileURLToPath(import.meta.url));
   }
-  return __dirname;
+  return process.cwd();
 }
 
 export const ROUTE_REGISTRY_PATH = resolve(
