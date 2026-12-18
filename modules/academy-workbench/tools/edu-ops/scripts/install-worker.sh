@@ -55,7 +55,6 @@ done
 # beside itself (src/dailyrecord-structure.ts).
 install -d -o root -g root -m 0755 "$partial/data"
 install -o root -g root -m 0644 "$tool/data/textbook-structure.json" "$partial/data/textbook-structure.json"
-install -o root -g root -m 0644 "$repo/apps/academy/dc-gang-a/research/backend-map/route-registry.json" "$partial/data/route-registry.json"
 printf '{"sourceCommit":"%s","builtAt":"%s"}\n' "$(git -C "$repo" rev-parse HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$work/provenance.json"
 install -o root -g root -m 0644 "$work/provenance.json" "$partial/provenance.json"
 cp -a "$work/node_modules" "$partial/node_modules"
