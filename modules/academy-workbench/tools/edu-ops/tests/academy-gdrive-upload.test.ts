@@ -145,6 +145,20 @@ describe('academy-gdrive-upload (PC-R4)',()=>{
     expect(log.some(l=>l.includes('--drive-root-folder-id'))).toBe(false);
   });
 
+  test('pc_executor_pcr4_class_html_goes_under_05_sicheomji_and_only_as_html',async()=>{
+    reset();
+    const html=join(root,'view.html');writeFileSync(html,'<!doctype html><html><body>invented</body></html>');
+    expect(driveTarget({kind:'class_html',folder:'월말평가/2040/2040-01 3학년',title:'T/1',version:'V'},FOLDERS)).toEqual({fileName:'T-1 (V).html',folderPath:'05-시험지/월말평가/2040/2040-01 3학년'});
+    for(const folder of ['','../x','a//b','a/b/c/d/e','/abs','a/.hidden'])expect(()=>driveTarget({kind:'class_html',folder,title:'T',version:'V'},FOLDERS)).toThrow();
+    const result=await uploadToDrive(options({kind:'class_html',file:html,folder:'월말평가/2040',title:'Invented View',version:'V1',student:undefined,book:undefined,period:undefined}));
+    expect(result).toMatchObject({status:'uploaded',fileName:'Invented View (V1).html',folderId:'05-시험지/월말평가/2040'});
+    expect(calls()[2]).toContain('gdrive-academy:05-시험지/월말평가/2040/Invented View (V1).html');
+    expect(await uploadToDrive(options({kind:'class_html',file:pdf,folder:'a',title:'T',version:'V',student:undefined,book:undefined,period:undefined}))).toMatchObject({status:'failed',reasonCode:'source_path_invalid'});
+    const fake_html=join(root,'fake.html');writeFileSync(fake_html,'%PDF-1.4 not html');
+    expect(await uploadToDrive(options({kind:'class_html',file:fake_html,folder:'a',title:'T',version:'V',student:undefined,book:undefined,period:undefined}))).toMatchObject({status:'failed',reasonCode:'source_not_html'});
+    expect(await uploadToDrive(options({kind:'course_book',file:html}))).toMatchObject({status:'failed',reasonCode:'source_path_invalid'});
+  });
+
   test('pc_executor_pcr4_student_paper_with_a_date_goes_to_the_date_folder_of_the_student',async()=>{
     expect(driveTarget({kind:'student_paper',student:'A',title:'T',version:'V',date:'2040-01-16'},FOLDERS)).toEqual({fileName:'A T (V).pdf',folderPath:'04-학생별/A/2040-01-16'});
     for(const date of ['2040-1-16','2040-13-01','2040-01-32','20400116','2040-01-16/x','../x',''])
