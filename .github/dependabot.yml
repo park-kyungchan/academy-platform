@@ -16,7 +16,8 @@ updates:
       time: "04:00"
       timezone: Asia/Seoul
     open-pull-requests-limit: 0
-  # Actions pins (SHA-pinned, sha_pinning_required) refresh weekly as one grouped pull request.
+  # Actions pins (SHA-pinned, sha_pinning_required) refresh weekly as one grouped pull request, each
+  # release only once it is 7 days old (cooldown).
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -25,6 +26,8 @@ updates:
       time: "04:00"
       timezone: Asia/Seoul
     open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
