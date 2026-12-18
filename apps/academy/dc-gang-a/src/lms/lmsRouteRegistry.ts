@@ -144,10 +144,10 @@ function resolveModuleDir(): string {
   return __dirname;
 }
 
-export const ROUTE_REGISTRY_PATH = resolve(
-  resolveModuleDir(),
-  '../../research/backend-map/route-registry.json'
-);
+const BUNDLED_ROUTE_REGISTRY_PATH = resolve(import.meta.dir, 'data/route-registry.json');
+export const ROUTE_REGISTRY_PATH = existsSync(BUNDLED_ROUTE_REGISTRY_PATH)
+  ? BUNDLED_ROUTE_REGISTRY_PATH
+  : resolve(resolveModuleDir(), '../../research/backend-map/route-registry.json');
 
 /**
  * The six read-only report views of ReportViewServlet (docs/academy-mcp/specs/direct-key-lookup.md R8):
