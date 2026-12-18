@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -12,7 +12,8 @@ import type {
   MonthlyExamSaveTransport,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/monthlyExamCuration.ts';
 import { runCli, type CliRuntimeOverrides } from '../src/cli.ts';
-import { EXIT_OK, EXIT_REFUSED } from '../src/types.ts';
+import { EXIT_OK, EXIT_REFUSED, EXIT_UNAVAILABLE } from '../src/types.ts';
+import { ReusableTestPoolCreateFailure } from '../../../../../apps/academy/dc-gang-a/src/lms/reusableTestPoolProtocol.ts';
 
 // All values are invented.
 const BASE_TIME = Date.UTC(2031, 2, 10, 10, 0, 0);
@@ -252,5 +253,116 @@ describe('monthly_exam_r4_decoupled_assign_c_student_only_zero_create_calls', ()
     expect(result.testPageRegCalls).toBe(0);
     expect(calls.filter((c) => c.includes('TestPageRegServlet'))).toHaveLength(0);
     expect(calls.filter((c) => c.startsWith('WRITE:'))).toHaveLength(1);
+  });
+});
+
+describe('exam_pool_save_reusable_etest_pool', () => {
+  test('dry-run validates 24 sbj/des rows with outerLectureKey; live save requires approval, writes dispatch journal before POST, and handles uncertain failure', async () => {
+    const dir = makeTempDir();
+    const candidates: CandidateExamItem[] = Array.from({ length: 24 }, (_, idx) => ({
+      key: String(1300001 + idx),
+      outerLectureKey: String(501300001 + idx),
+      type: idx < 19 ? 'sbj' : 'des',
+      unitName: `Unit ${(idx % 3) + 1}`,
+      difficulty: idx < 8 ? '2' : idx < 19 ? '3' : '4',
+      points: idx < 8 ? 3 : idx < 17 ? 4 : idx < 19 ? 6 : idx < 21 ? 5 : 6,
+    }));
+    const candPath = join(dir, 'pool-candidates.json');
+    const draftPath = join(dir, 'pool-blueprint.json');
+    const planPath = join(dir, 'pool-plan.json');
+    const dispatchPath = join(dir, 'pool-dispatch.json');
+    writeFileSync(candPath, JSON.stringify(candidates));
+
+    const draft = await runCli([
+      'exam', 'draft',
+      '--test-name', '2031년 12월 3학년 월말평가',
+      '--test-gubun', '1161',
+      '--candidates', candPath,
+      '--preserve-order',
+      '--out', draftPath,
+    ]);
+    expect(draft.exitCode).toBe(EXIT_OK);
+
+    let runnerCalls = 0;
+    const overrides: CliRuntimeOverrides = {
+      now: () => BASE_TIME,
+      poolSaveRunner: async (input, beforeDispatch) => {
+        runnerCalls += 1;
+        expect(input.rows).toHaveLength(24);
+        expect(input.rows[0]).toEqual({ lectureKey: '1300001', outerLectureKey: '501300001', variant: 'sbj' });
+        await beforeDispatch({
+          schemaVersion: 'academy.reusable-test-pool-dispatch/1',
+          method: 'POST',
+          path: '/servlet/controller.common.TestpageSelectServlet',
+          bodySha256: 'a'.repeat(64),
+          selectionSha256: 'b'.repeat(64),
+          tabSourceSha256: 'c'.repeat(64),
+          mainSourceSha256: 'd'.repeat(64),
+          automaticRetryAllowed: false,
+        });
+        expect(existsSync(dispatchPath)).toBe(true);
+        return { status: 'created_readback_verified', poolNo: '345678', saveRequestsSubmitted: 1 };
+      },
+    };
+
+    const dry = await runCli([
+      'exam', 'pool-save',
+      '--draft', draftPath,
+      '--title2', '4. 분수 / 5. 들이와 무게 / 6. 그림그래프',
+      '--dry-run',
+      '--plan-out', planPath,
+    ], overrides);
+    expect(dry.exitCode).toBe(EXIT_OK);
+    expect(runnerCalls).toBe(0);
+    const dryBody = JSON.parse(dry.stdout);
+    const sha = dryBody.data.planSha256 as string;
+    expect(sha).toMatch(/^[a-f0-9]{64}$/);
+    expect(dryBody.data.plan.itemCount).toBe(24);
+
+    // Without approval -> refused with 0 runner calls
+    const noApprove = await runCli([
+      'exam', 'pool-save',
+      '--draft', draftPath,
+      '--title2', '4. 분수 / 5. 들이와 무게 / 6. 그림그래프',
+      '--plan', planPath,
+    ], overrides);
+    expect(noApprove.exitCode).toBe(EXIT_REFUSED);
+    expect(JSON.parse(noApprove.stdout).reasonCode).toBe('user_approval_required');
+    expect(runnerCalls).toBe(0);
+
+    // Approved live save -> confirmed with poolNo and dispatch journal written before POST
+    const live = await runCli([
+      'exam', 'pool-save',
+      '--draft', draftPath,
+      '--title2', '4. 분수 / 5. 들이와 무게 / 6. 그림그래프',
+      '--plan', planPath,
+      '--dispatch-out', dispatchPath,
+      '--approve', sha,
+    ], overrides);
+    expect(live.exitCode).toBe(EXIT_OK);
+    expect(runnerCalls).toBe(1);
+    const liveBody = JSON.parse(live.stdout);
+    expect(liveBody.data.result.status).toBe('created_readback_verified');
+    expect(liveBody.data.result.poolNo).toBe('345678');
+
+    // Uncertain failure after dispatch -> exit 3 (EXIT_UNAVAILABLE), effectStatus uncertain
+    const uncertainOverrides: CliRuntimeOverrides = {
+      now: () => BASE_TIME,
+      poolSaveRunner: async () => {
+        throw new ReusableTestPoolCreateFailure('reusable_pool_save_response_invalid', 'save_response', true, null, undefined, false, 200, 'e'.repeat(64));
+      },
+    };
+    const uncertain = await runCli([
+      'exam', 'pool-save',
+      '--draft', draftPath,
+      '--title2', '4. 분수 / 5. 들이와 무게 / 6. 그림그래프',
+      '--plan', planPath,
+      '--dispatch-out', dispatchPath,
+      '--approve', sha,
+    ], uncertainOverrides);
+    expect(uncertain.exitCode).toBe(EXIT_UNAVAILABLE);
+    const uncBody = JSON.parse(uncertain.stdout);
+    expect(uncBody.status).toBe('unverified');
+    expect(uncBody.reasonCode).toBe('reusable_pool_save_response_invalid');
   });
 });

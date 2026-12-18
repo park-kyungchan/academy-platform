@@ -1,3 +1,4 @@
+import { dirname, join } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
 import {
   executeWithOwnerSession,
@@ -7,7 +8,13 @@ import {
   type SourceTransport,
 } from '../../../../../apps/academy/dc-gang-a/src/lms/academyHttpClient.ts';
 import type { ExpectedExamWireHashes } from '../../../../../apps/academy/dc-gang-a/src/lms/examPaperWrite.ts';
-import { GatedWriteRefusal } from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger.ts';
+import { GatedWriteRefusal, canonicalJson, sha256Hex } from '../../../../../apps/academy/dc-gang-a/src/lms/gatedWriteLedger.ts';
+import {
+  ReusableTestPoolCreateFailure,
+  reusableTestPoolRequest,
+  type ReusablePoolDispatch,
+  type ReusableTestPoolInput,
+} from '../../../../../apps/academy/dc-gang-a/src/lms/reusableTestPoolProtocol.ts';
 import {
   assignMonthlyExamPaper,
   createMonthlyExamBlueprint,
@@ -44,6 +51,10 @@ export interface ExamCommandRuntime {
   transport?: SourceTransport;
   examSaveTransport?: MonthlyExamSaveTransport;
   examAssignTransport?: MonthlyExamAssignTransport;
+  poolSaveRunner?: (
+    input: ReusableTestPoolInput,
+    beforeDispatch: (admission: ReusablePoolDispatch) => Promise<void>,
+  ) => Promise<Record<string, unknown>>;
   saveLedgerFence?: MonthlyExamSaveLedgerFence;
   assignLedgerFence?: MonthlyExamAssignLedgerFence;
   expectedWireHashes?: ExpectedExamWireHashes;
@@ -613,6 +624,235 @@ export async function runExamAssign(
       planSha256: recomputed.planSha256,
       result,
     });
+  } catch (error) {
+    mapExamRefusal(error, checked);
+  }
+}
+
+export interface ExamPoolSaveCommandInput {
+  draftPath: string;
+  title1?: string;
+  title2: string;
+  keywordTitle?: string;
+  planPath?: string;
+  planOutPath?: string;
+  dispatchOutPath?: string;
+  dryRun?: boolean;
+  approve?: string;
+}
+
+export interface ReusableTestPoolSavePlan {
+  protocol: 'reusable_test_pool_save_v1';
+  schemaVersion: 'academy.reusable-test-pool-create/1';
+  title1: string;
+  title2: string;
+  keywordTitle: string;
+  rows: readonly { lectureKey: string; outerLectureKey: string; variant: 'sbj' | 'des' }[];
+  itemCount: number;
+  bodySha256: string;
+  selectionSha256: string;
+  planSha256: string;
+  createdAt: string;
+  expiresAt: string;
+  writesAttempted: 0;
+  automaticRetryAllowed: false;
+}
+
+export interface ExamPoolSaveCommandOutput {
+  dryRun: boolean;
+  plan?: ReusableTestPoolSavePlan;
+  planSha256: string;
+  savedPlanPath?: string;
+  dispatchPath?: string;
+  result?: Record<string, unknown> & { effectStatus?: string; reasonCode?: string };
+}
+
+const POOL_PLAN_TTL_MS = 15 * 60 * 1000;
+
+function buildReusablePoolPlan(
+  blueprint: MonthlyExamBlueprint,
+  title1: string,
+  title2: string,
+  keywordTitle: string,
+  nowMs: number,
+  checked: readonly string[],
+): { input: ReusableTestPoolInput; plan: ReusableTestPoolSavePlan } {
+  const rows = blueprint.items.map((item) => {
+    if (item.type !== 'sbj' && item.type !== 'des') {
+      refuse('invalid_input', 'reusable_pool_input_invalid', checked, `Reusable test pool supports only sbj/des variants (got ${item.type} for ${item.key}).`);
+    }
+    if (!item.outerLectureKey) {
+      refuse('invalid_input', 'reusable_pool_identity_invalid', checked, `Item ${item.key} is missing outerLectureKey required by TestPoolServlet SaveTestPool.`);
+    }
+    return {
+      lectureKey: item.key,
+      outerLectureKey: item.outerLectureKey,
+      variant: item.type as 'sbj' | 'des',
+    };
+  });
+
+  const poolInput: ReusableTestPoolInput = {
+    schemaVersion: 'academy.reusable-test-pool-create/1',
+    title1,
+    title2,
+    keywordTitle,
+    rows,
+  };
+
+  let req: ReturnType<typeof reusableTestPoolRequest>;
+  try {
+    req = reusableTestPoolRequest(poolInput);
+  } catch (error) {
+    const code = error instanceof Error && /^[a-z_]{1,100}$/.test(error.message) ? error.message : 'reusable_pool_input_invalid';
+    refuse('invalid_input', code, checked, `Reusable test pool input refused: ${code}.`);
+  }
+
+  const planSha256 = sha256Hex(canonicalJson({
+    protocol: 'reusable_test_pool_save_v1',
+    schemaVersion: poolInput.schemaVersion,
+    title1: req.title1,
+    title2: req.title2,
+    keywordTitle: req.keywordTitle,
+    rows: req.rows,
+    bodySha256: req.bodySha256,
+  }));
+
+  return {
+    input: poolInput,
+    plan: {
+      protocol: 'reusable_test_pool_save_v1',
+      schemaVersion: 'academy.reusable-test-pool-create/1',
+      title1: req.title1,
+      title2: req.title2,
+      keywordTitle: req.keywordTitle,
+      rows: req.rows,
+      itemCount: req.rows.length,
+      bodySha256: req.bodySha256,
+      selectionSha256: req.selectionSha256,
+      planSha256,
+      createdAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + POOL_PLAN_TTL_MS).toISOString(),
+      writesAttempted: 0,
+      automaticRetryAllowed: false,
+    },
+  };
+}
+
+/**
+ * `edu-ops exam pool-save`: Save a 24-item exam to the reusable test pool (`TestPoolServlet` / `etest`).
+ * - `--dry-run`: 0 HTTP calls, validates 24 sbj/des rows with `outerLectureKey`, emits deterministic `planSha256`.
+ * - Live: requires `--approve <planSha256>`, writes durable dispatch journal before POST, and verifies readback.
+ */
+export async function runExamPoolSave(
+  rt: ExamCommandRuntime,
+  input: ExamPoolSaveCommandInput,
+): Promise<ExamPoolSaveCommandOutput> {
+  const checked = ['exam pool-save'];
+  try {
+    if (!input.draftPath) {
+      refuse('invalid_input', 'tool_input_invalid', checked, 'Pass --draft <blueprint-json>.');
+    }
+    const blueprint = readBlueprintFile(input.draftPath, checked);
+    const title1 = input.title1 ?? blueprint.testName;
+    const title2 = input.title2;
+    const keywordTitle = input.keywordTitle ?? '';
+    if (!title2) {
+      refuse('invalid_input', 'reusable_pool_title_invalid', checked, 'Pass --title2 <subtitle>.');
+    }
+
+    const nowMs = rt.now?.() ?? Date.now();
+    const { input: poolInput, plan: computedPlan } = buildReusablePoolPlan(blueprint, title1, title2, keywordTitle, nowMs, checked);
+
+    if (input.dryRun) {
+      if (input.planOutPath) {
+        writeFileSync(input.planOutPath, JSON.stringify(computedPlan, null, 2) + '\n', { mode: 0o600 });
+      }
+      return redactSensitive({
+        dryRun: true,
+        plan: computedPlan,
+        planSha256: computedPlan.planSha256,
+        ...(input.planOutPath ? { savedPlanPath: input.planOutPath } : {}),
+      });
+    }
+
+    if (!input.approve || !/^[a-f0-9]{64}$/.test(input.approve)) {
+      throw new GatedWriteRefusal('user_approval_required');
+    }
+
+    let plan = computedPlan;
+    if (input.planPath) {
+      const loaded = readJsonFile(input.planPath, checked) as Record<string, unknown>;
+      if (!loaded || typeof loaded !== 'object' || loaded.protocol !== 'reusable_test_pool_save_v1') {
+        refuse('invalid_input', 'tool_input_invalid', checked, 'Invalid pool-save plan JSON.');
+      }
+      plan = loaded as unknown as ReusableTestPoolSavePlan;
+    }
+
+    if (plan.planSha256 !== computedPlan.planSha256 || input.approve !== computedPlan.planSha256) {
+      throw new GatedWriteRefusal('approval_plan_mismatch');
+    }
+    const expiresMs = Date.parse(plan.expiresAt);
+    if (!Number.isFinite(expiresMs) || nowMs > expiresMs) {
+      throw new GatedWriteRefusal('approval_expired');
+    }
+
+    const dispatchPath =
+      input.dispatchOutPath ??
+      join(dirname(input.planPath ?? input.draftPath), `reusable-pool-dispatch-${computedPlan.planSha256.slice(0, 12)}.json`);
+
+    const beforeDispatch = async (admission: ReusablePoolDispatch): Promise<void> => {
+      writeFileSync(
+        dispatchPath,
+        JSON.stringify({ ...admission, planSha256: computedPlan.planSha256, recordedAt: new Date(rt.now?.() ?? Date.now()).toISOString() }, null, 2) + '\n',
+        { mode: 0o600 },
+      );
+    };
+
+    try {
+      const rawResult = rt.poolSaveRunner
+        ? await rt.poolSaveRunner(poolInput, beforeDispatch)
+        : await runInRequestMode('write', () =>
+            executeWithOwnerSession({
+              mode: 'write',
+              principal: rt.principal,
+              credential: rt.credential,
+              transport: rt.transport ?? fetch,
+              sessionCache: null,
+              noSessionCache: true,
+              run: (client) => client.createReusableTestPool(poolInput, beforeDispatch),
+            }),
+          );
+
+      return redactSensitive({
+        dryRun: false,
+        planSha256: computedPlan.planSha256,
+        dispatchPath,
+        result: { ...(rawResult as Record<string, unknown>), effectStatus: 'confirmed' },
+      });
+    } catch (error) {
+      if (error instanceof ReusableTestPoolCreateFailure) {
+        if (!error.dispatchAttempted) {
+          throw new EduOpsError(EXIT_UNAVAILABLE, 'parser_drift', error.code, checked, `Reusable test pool preflight failed (${error.code}) before dispatch; 0 writes sent.`);
+        }
+        return redactSensitive({
+          dryRun: false,
+          planSha256: computedPlan.planSha256,
+          dispatchPath,
+          result: {
+            status: 'uncertain',
+            effectStatus: 'uncertain',
+            reasonCode: error.code,
+            phase: error.phase,
+            poolNo: error.poolNo,
+            membershipVerified: error.membershipVerified,
+            httpStatus: error.httpStatus,
+            saveResponseSha256: error.saveResponseSha256,
+            automaticRetryAllowed: false,
+          },
+        });
+      }
+      throw error;
+    }
   } catch (error) {
     mapExamRefusal(error, checked);
   }
