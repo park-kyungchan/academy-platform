@@ -479,9 +479,11 @@ export function deriveSectionLabel(input: SectionLabelInput): string {
     if (rangeMatch) {
       return compactLabel(`DT/ZT ${subTag}${rangeMatch[1]}~${rangeMatch[2]}`);
     }
-    const secMatch = /^(\d+-\d+(?:-\d+)?)/.exec(body);
+    const secMatch = /^(\d+-\d+(?:-\d+)?)(?:\s+(.*))?$/.exec(body);
     if (secMatch) {
-      return compactLabel(`DT/ZT ${subTag}${secMatch[1]}`);
+      // Keep the Korean subsection name after the number (teachers and students tell DT papers apart by it).
+      const secName = (secMatch[2] ?? '').trim();
+      return compactLabel(`DT/ZT ${subTag}${secMatch[1]}${secName ? ` ${secName}` : ''}`);
     }
     const unitMatch = /^(\d+)\s*(?:단원)?\s+/.exec(body);
     if (unitMatch && /대단원\s*총괄/.test(body)) {
