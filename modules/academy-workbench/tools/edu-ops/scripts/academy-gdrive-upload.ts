@@ -22,6 +22,10 @@
  *   academy-gdrive-upload --kind student_paper --file <pdf> --student <name> --title <title> --version <label> [--date <YYYY-MM-DD>]
  *   academy-gdrive-upload --kind class_html --file <html> --folder <name[/name...]> --title <title> --version <label>
  *     (a class paper view with no student data, one .html file filed under 05-시험지/<folder>; the source must start with <!doctype html> or <html>; hotfix 2026-12-18)
+ *   academy-gdrive-upload --kind class_pdf --file <pdf> --folder <name[/name...]> --title <title> --version <label>
+ *     (a class paper such as a monthly exam with no student data, one .pdf file filed under 05-시험지/<folder>)
+ *   academy-gdrive-upload --remove --kind class_html|class_pdf --folder <name[/name...]> --file-name <exact name> --drive-file-id <id>
+ *     (the same trash move for a class file under 05-시험지)
  *   academy-gdrive-upload --remove --kind student_paper --student <name> [--date <YYYY-MM-DD>] --file-name <exact name> --drive-file-id <id>
  *     (a wrong upload goes to the Drive trash, restorable for 30 days; exactly one file of that name and ID must be listed; readback: gone)
  * Overrides for offline tests only (need ACADEMY_GDRIVE_UPLOAD_TEST=1): `--allow-root <dir>` (repeatable), `--rclone-bin <path>`, `--config <path>`,
@@ -39,7 +43,7 @@ export const DEFAULT_FOLDERS_CONFIG='/root/.config/edu-ops/gdrive-folders.json';
 export const STUDENT_PAPER_ROOT='04-학생별';
 const LESSON_DATE=/^20[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$/;
 export const CLASS_PAPER_ROOT='05-시험지';
-export type UploadKind='course_book'|'cism'|'student_paper'|'class_html';
+export type UploadKind='course_book'|'cism'|'student_paper'|'class_html'|'class_pdf';
 /** The Drive folders of the teacher, read from the host-owned config file (never from this source). */
 export interface DriveFolders {bookReport:string;cism:string;studentPaperRoot:string}
 export interface UploadOptions {
@@ -119,11 +123,11 @@ export function driveTarget(o:Pick<UploadOptions,'kind'|'student'|'book'|'title'
     // A title like 'DT/ZT' is a paper title, not a path: '/' becomes '-' (DT-ZT) rather than a refusal.
     return {fileName:`${student} ${part('title',o.title?.replace(/\//g,'-'))} (${version}).pdf`,folderPath:`${folders.studentPaperRoot}/${student}${o.date!==undefined?'/'+o.date:''}`};
   }
-  if(o.kind==='class_html'){
-    // A class paper view (no student data), one .html file under 05-시험지: --folder is 1 to 4 plain folder names joined by "/".
+  if(o.kind==='class_html'||o.kind==='class_pdf'){
+    // A class paper (no student data), one .html (class_html) or .pdf (class_pdf) file under 05-시험지: --folder is 1 to 4 plain folder names joined by "/".
     const segments=(o.folder??'').split('/').map(segment=>part('folder',segment));
     if(segments.length>4)throw new UploadRefusal('folder_invalid');
-    return {fileName:`${part('title',o.title?.replace(/\//g,'-'))} (${version}).html`,folderPath:`${CLASS_PAPER_ROOT}/${segments.join('/')}`};
+    return {fileName:`${part('title',o.title?.replace(/\//g,'-'))} (${version}).${o.kind==='class_html'?'html':'pdf'}`,folderPath:`${CLASS_PAPER_ROOT}/${segments.join('/')}`};
   }
   throw new UploadRefusal('kind_invalid');
 }
@@ -172,7 +176,7 @@ function listing(text:string):Listing[]{
 }
 
 export interface RemoveOptions {
-  kind:'student_paper';student:string;date?:string;fileName:string;driveFileId:string;
+  kind:'student_paper'|'class_html'|'class_pdf';student?:string;folder?:string;date?:string;fileName:string;driveFileId:string;
   config?:string;foldersConfig?:string;rcloneBin?:string;env?:NodeJS.ProcessEnv;timeoutMs?:number;
 }
 export type RemoveResult=
@@ -181,7 +185,7 @@ export type RemoveResult=
 const REMOVE_HINT:Readonly<Record<string,string>>={
   drive_target_mismatch:'The folder must hold exactly one file of that name, and its ID must be --drive-file-id (the driveFileId of the upload answer). Nothing was moved.',
   drive_remove_readback_present:'The file is still listed after the move to trash; look in Drive before any retry.',
-  file_name_invalid:'--file-name is the exact Drive file name ending in .pdf (at most 200 characters, none of \\ / : * ? " < > |).',
+  file_name_invalid:'--file-name is the exact Drive file name ending in .pdf (.html for class_html; at most 200 characters, none of \\ / : * ? " < > |).',
   drive_file_id_invalid:'--drive-file-id is the driveFileId of the upload answer.',
 };
 /** Moves one student paper the agent uploaded by mistake to the Drive trash (restorable for 30 days), never deleting it for good:
@@ -189,14 +193,14 @@ const REMOVE_HINT:Readonly<Record<string,string>>={
 export async function removeFromDrive(o:RemoveOptions):Promise<RemoveResult>{
   const fail=(reasonCode:string,extra:Record<string,unknown>={}):RemoveResult=>({status:'failed',reasonCode,fileName:o.fileName,...extra,...(REMOVE_HINT[reasonCode]!==undefined?{hint:REMOVE_HINT[reasonCode]}:{})});
   try{
-    refuseOverrides({kind:'student_paper',file:'',...(o.config!==undefined?{config:o.config}:{}),...(o.foldersConfig!==undefined?{foldersConfig:o.foldersConfig}:{}),...(o.rcloneBin!==undefined?{rcloneBin:o.rcloneBin}:{})},process.env);
-    if(o.kind!=='student_paper')throw new UploadRefusal('kind_invalid');
+    refuseOverrides({kind:o.kind,file:'',...(o.config!==undefined?{config:o.config}:{}),...(o.foldersConfig!==undefined?{foldersConfig:o.foldersConfig}:{}),...(o.rcloneBin!==undefined?{rcloneBin:o.rcloneBin}:{})},process.env);
+    if(o.kind!=='student_paper'&&o.kind!=='class_html'&&o.kind!=='class_pdf')throw new UploadRefusal('kind_invalid');
     const name=typeof o.fileName==='string'?o.fileName.normalize('NFC'):'';
-    if(name.length<5||name.length>200||!name.endsWith('.pdf')||/[\x00-\x1f\x7f/\\:*?"<>|]/.test(name)||name.startsWith('.')||name.includes('..'))return fail('file_name_invalid');
+    if(name.length<5||name.length>200||!name.endsWith(o.kind==='class_html'?'.html':'.pdf')||/[\x00-\x1f\x7f/\\:*?"<>|]/.test(name)||name.startsWith('.')||name.includes('..'))return fail('file_name_invalid');
     if(typeof o.driveFileId!=='string'||!DRIVE_ID.test(o.driveFileId))return fail('drive_file_id_invalid');
     const folders=loadDriveFolders(o.foldersConfig??process.env.ACADEMY_GDRIVE_FOLDERS_CONFIG??DEFAULT_FOLDERS_CONFIG);
     // The folder of the upload: driveTarget checks student and date exactly as the upload did.
-    const folderPath=driveTarget({kind:'student_paper',student:o.student,title:'x',version:'x',...(o.date!==undefined?{date:o.date}:{})},folders).folderPath!;
+    const folderPath=driveTarget({kind:o.kind,title:'x',version:'x',...(o.student!==undefined?{student:o.student}:{}),...(o.folder!==undefined?{folder:o.folder}:{}),...(o.date!==undefined?{date:o.date}:{})},folders).folderPath!;
     const config=o.config??process.env.RCLONE_CONFIG??DEFAULT_RCLONE_CONFIG;
     if(!isAbsolute(config))throw new UploadRefusal('config_path_invalid');
     const bin=o.rcloneBin??'rclone',timeout=o.timeoutMs??180000;
@@ -231,7 +235,7 @@ export async function uploadToDrive(o:UploadOptions):Promise<UploadResult>{
     // The environment is fixed: no HOME-dependent config, no inherited RCLONE_* option, the config path is both an option and the variable.
     const env:NodeJS.ProcessEnv={PATH:'/usr/local/bin:/usr/bin:/bin',LANG:'C.UTF-8',HOME:o.env?.HOME??process.env.HOME??'/root',RCLONE_CONFIG:config};
     const where=target.folderId?{base:`${RCLONE_REMOTE}:`,flags:['--drive-root-folder-id',target.folderId],folderId:target.folderId,dir:''}
-      :{base:`${RCLONE_REMOTE}:${target.folderPath}`,flags:[] as string[],folderId:o.kind==='class_html'?target.folderPath!:folders.studentPaperRoot,dir:target.folderPath!};
+      :{base:`${RCLONE_REMOTE}:${target.folderPath}`,flags:[] as string[],folderId:o.kind==='class_html'||o.kind==='class_pdf'?target.folderPath!:folders.studentPaperRoot,dir:target.folderPath!};
     const common=['--config',config,...where.flags];
     const list=async()=>listing(await run(bin,['lsjson','--files-only',...common,where.base],env,timeout)).filter(e=>e.Name===fileName&&e.IsDir!==true);
     // A path target is made first (idempotent): `rclone lsjson` of a folder that does not exist yet is an error, not an empty list.
@@ -262,7 +266,7 @@ function parseArguments(argv:readonly string[]):{options:UploadOptions}|{error:s
   for(const [flag,list] of values)if(list.length>1&&flag!=='--allow-root')return {error:'duplicate_option'};
   const one=(flag:string)=>values.get(flag)?.[0];
   const kind=one('--kind');
-  if(kind!=='course_book'&&kind!=='cism'&&kind!=='student_paper'&&kind!=='class_html')return {error:'kind_invalid'};
+  if(kind!=='course_book'&&kind!=='cism'&&kind!=='student_paper'&&kind!=='class_html'&&kind!=='class_pdf')return {error:'kind_invalid'};
   const file=one('--file');if(file===undefined)return {error:'source_path_invalid'};
   const testing=process.env.ACADEMY_GDRIVE_UPLOAD_TEST==='1';
   if(!testing&&values.has('--folders-config')||!testing&&process.env.ACADEMY_GDRIVE_FOLDERS_CONFIG!==undefined)return {error:'gdrive_folders_config_override_forbidden'};
@@ -276,7 +280,7 @@ function parseArguments(argv:readonly string[]):{options:UploadOptions}|{error:s
 }
 
 function parseRemove(argv:readonly string[]):{options:RemoveOptions}|{error:string}{
-  const valued=new Set(['--kind','--student','--date','--file-name','--drive-file-id','--config','--folders-config','--rclone-bin']);
+  const valued=new Set(['--kind','--student','--folder','--date','--file-name','--drive-file-id','--config','--folders-config','--rclone-bin']);
   const values=new Map<string,string>();
   for(let i=0;i<argv.length;i+=2){
     const flag=argv[i]!;
@@ -284,10 +288,11 @@ function parseRemove(argv:readonly string[]):{options:RemoveOptions}|{error:stri
     if(values.has(flag))return {error:'duplicate_option'};
     values.set(flag,argv[i+1]!);
   }
-  if(values.get('--kind')!=='student_paper')return {error:'kind_invalid'};
+  const rkind=values.get('--kind');
+  if(rkind!=='student_paper'&&rkind!=='class_html'&&rkind!=='class_pdf')return {error:'kind_invalid'};
   const testing=process.env.ACADEMY_GDRIVE_UPLOAD_TEST==='1';
   if(!testing&&(values.has('--folders-config')||values.has('--config')||values.has('--rclone-bin')))return {error:'test_override_refused'};
-  const o:RemoveOptions={kind:'student_paper',student:values.get('--student')??'',fileName:values.get('--file-name')??'',driveFileId:values.get('--drive-file-id')??'',
+  const o:RemoveOptions={kind:rkind,...(rkind==='student_paper'?{student:values.get('--student')??''}:{folder:values.get('--folder')??''}),fileName:values.get('--file-name')??'',driveFileId:values.get('--drive-file-id')??'',
     ...(values.has('--date')?{date:values.get('--date')!}:{}),...(values.has('--config')?{config:values.get('--config')!}:{}),
     ...(values.has('--folders-config')?{foldersConfig:values.get('--folders-config')!}:{}),...(values.has('--rclone-bin')?{rcloneBin:values.get('--rclone-bin')!}:{})};
   return {options:o};

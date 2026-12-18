@@ -3,7 +3,7 @@ import {chmodSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,symlink
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
-import {DEFAULT_FOLDERS_CONFIG,DEFAULT_RCLONE_CONFIG,classifyRcloneError,driveTarget,loadDriveFolders,uploadToDrive,type DriveFolders,type UploadOptions} from '../scripts/academy-gdrive-upload.ts';
+import {DEFAULT_FOLDERS_CONFIG,DEFAULT_RCLONE_CONFIG,classifyRcloneError,driveTarget,loadDriveFolders,removeFromDrive,uploadToDrive,type DriveFolders,type UploadOptions} from '../scripts/academy-gdrive-upload.ts';
 
 // scripts/academy-gdrive-upload.ts (docs/academy-mcp/specs/pc-executor.md PC-R4) against a fake `rclone` shell script: no network, no Drive, no credential.
 const script=resolve(import.meta.dir,'../scripts/academy-gdrive-upload.ts');
@@ -44,6 +44,7 @@ case "$1" in
       [ "$mode" = dup ] && printf ',{"Name":"%s","Size":%s,"ID":"FILEID_TWO","IsDir":false}' "$name" "$size" >> $S/remote.json
       printf ']' >> $S/remote.json
     fi ;;
+  deletefile) echo '[]' > $S/remote.json ;;
   *) exit 3 ;;
 esac
 `);
@@ -157,6 +158,31 @@ describe('academy-gdrive-upload (PC-R4)',()=>{
     const fake_html=join(root,'fake.html');writeFileSync(fake_html,'%PDF-1.4 not html');
     expect(await uploadToDrive(options({kind:'class_html',file:fake_html,folder:'a',title:'T',version:'V',student:undefined,book:undefined,period:undefined}))).toMatchObject({status:'failed',reasonCode:'source_not_html'});
     expect(await uploadToDrive(options({kind:'course_book',file:html}))).toMatchObject({status:'failed',reasonCode:'source_path_invalid'});
+  });
+
+  test('class_pdf_goes_under_05_sicheomji_as_pdf_and_class_files_can_be_trashed_by_exact_name_and_id',async()=>{
+    reset();
+    expect(driveTarget({kind:'class_pdf',folder:'월말평가/2040/2040-01 3학년',title:'T/1',version:'V'},FOLDERS)).toEqual({fileName:'T-1 (V).pdf',folderPath:'05-시험지/월말평가/2040/2040-01 3학년'});
+    for(const folder of ['','../x','a//b','a/b/c/d/e','/abs','a/.hidden'])expect(()=>driveTarget({kind:'class_pdf',folder,title:'T',version:'V'},FOLDERS)).toThrow();
+    const result=await uploadToDrive(options({kind:'class_pdf',file:pdf,folder:'월말평가/2040',title:'Invented Exam',version:'V1',student:undefined,book:undefined,period:undefined}));
+    expect(result).toMatchObject({status:'uploaded',fileName:'Invented Exam (V1).pdf',folderId:'05-시험지/월말평가/2040'});
+    expect(calls()[2]).toContain('gdrive-academy:05-시험지/월말평가/2040/Invented Exam (V1).pdf');
+    const html=join(root,'view2.html');writeFileSync(html,'<!doctype html><html></html>');
+    expect(await uploadToDrive(options({kind:'class_pdf',file:html,folder:'a',title:'T',version:'V',student:undefined,book:undefined,period:undefined}))).toMatchObject({status:'failed',reasonCode:'source_path_invalid'});
+    // trash: exact file name and ID in the class folder, then gone
+    const id=(result as {driveFileId:string}).driveFileId;
+    const ro=(over:Record<string,unknown>={})=>({kind:'class_pdf' as const,folder:'월말평가/2040',fileName:'Invented Exam (V1).pdf',driveFileId:id,rcloneBin:fake,foldersConfig:foldersPath,...over});
+    expect(await removeFromDrive(ro({driveFileId:'WRONGID_0123456789'}))).toMatchObject({status:'failed',reasonCode:'drive_target_mismatch',matches:1});
+    expect(await removeFromDrive(ro({fileName:'Invented Exam (V1).html'}))).toMatchObject({status:'failed',reasonCode:'file_name_invalid'});
+    expect(await removeFromDrive(ro({folder:'../x'}))).toMatchObject({status:'failed'});
+    expect(await removeFromDrive(ro())).toMatchObject({status:'trashed',driveFileId:id,folderPath:'05-시험지/월말평가/2040'});
+    const log=calls();expect(log.some(l=>l.includes('deletefile --drive-use-trash=true')&&l.includes('gdrive-academy:05-시험지/월말평가/2040/Invented Exam (V1).pdf'))).toBe(true);
+    // a class_html file is trashed the same way, and only with a .html name
+    reset();
+    const h=await uploadToDrive(options({kind:'class_html',file:html,folder:'월말평가/2040',title:'Invented View',version:'V1',student:undefined,book:undefined,period:undefined}));
+    const hid=(h as {driveFileId:string}).driveFileId;
+    expect(await removeFromDrive({kind:'class_html',folder:'월말평가/2040',fileName:'Invented View (V1).pdf',driveFileId:hid,rcloneBin:fake,foldersConfig:foldersPath})).toMatchObject({status:'failed',reasonCode:'file_name_invalid'});
+    expect(await removeFromDrive({kind:'class_html',folder:'월말평가/2040',fileName:'Invented View (V1).html',driveFileId:hid,rcloneBin:fake,foldersConfig:foldersPath})).toMatchObject({status:'trashed'});
   });
 
   test('pc_executor_pcr4_student_paper_with_a_date_goes_to_the_date_folder_of_the_student',async()=>{
