@@ -41,6 +41,7 @@ import {
   runExamAssign,
   runExamCurate,
   runExamDraft,
+  runExamPoolSave,
   runExamSave,
   type ExamCommandRuntime,
 } from './exam.ts';
@@ -175,6 +176,7 @@ export interface CliRuntimeOverrides {
   alimtalkLedgerFence?: AlimtalkLedgerFence;
   examSaveTransport?: MonthlyExamSaveTransport;
   examAssignTransport?: MonthlyExamAssignTransport;
+  poolSaveRunner?: ExamCommandRuntime['poolSaveRunner'];
   examSaveLedgerFence?: MonthlyExamSaveLedgerFence;
   examAssignLedgerFence?: MonthlyExamAssignLedgerFence;
   expectedExamWireHashes?: ExpectedExamWireHashes;
@@ -741,6 +743,7 @@ Subcommands:
   draft                  Create local JSON blueprint (max 60 items, 0 writes)
   curate                 Apply add/remove/swap/reorder/set_points to blueprint (0 writes)
   save                   Decoupled Steps A+B ONLY -> paperNo (0 TestHangServlet calls)
+  pool-save              Save 24-item exam to reusable test pool (TestPoolServlet / etest) -> poolNo
   assign                 Decoupled Step C ONLY -> student-only iden=1 (0 TestPageRegServlet calls)
 
 Run "edu-ops exam <subcommand> --help" for subcommand flags.`,
@@ -783,6 +786,20 @@ Flags:
   --plan <file>          Saved plan JSON to execute
   --approve <sha256>     64-hex planSha256 approved by teacher
   --allow-non-100-points Allow total points != 100`,
+  'exam pool-save': `Usage: edu-ops exam pool-save --draft <file> --title2 <subtitle> (--dry-run | --approve <planSha256>) [flags]
+
+Save a 24-item exam to the reusable test pool (TestPoolServlet / etest; SaveTestPool + membership/Main readback).
+
+Flags:
+  --draft / --blueprint <file>  Blueprint JSON with 24 sbj/des items and outerLectureKey (required)
+  --title1 <text>               Pool title 1 (defaults to blueprint testName)
+  --title2 <text>               Pool title 2 / subtitle (required)
+  --keyword-title <text>        Optional keyword_title (default: empty string)
+  --dry-run                     Emit deterministic planSha256 with 0 HTTP calls
+  --plan-out <file>             Save dry-run plan JSON
+  --plan <file>                 Saved plan JSON to execute
+  --dispatch-out <file>         Durable dispatch journal path written before POST
+  --approve <sha256>            64-hex planSha256 approved by teacher`,
   'exam assign': `Usage: edu-ops exam assign --paper-no <n> (--targets <file> | --target-json <json>) --start <dt> --end <dt> --minutes <n> (--dry-run | --approve <sha256>)
 
 Decoupled Step C ONLY (TestHangServlet Main -> Validate -> Save -> Validate readback; student-only iden=1).
@@ -1249,7 +1266,8 @@ export async function runCli(
           overrides.transport ??
           overrides.alimtalkTransport ??
           overrides.examSaveTransport ??
-          overrides.examAssignTransport;
+          overrides.examAssignTransport ??
+          overrides.poolSaveRunner;
         // Only tests inject these; the real CLI (bin/edu-ops, the worker bundle) never does.
         if (process.getuid?.() === 0 && injected === undefined) {
           // R2 fail-closed, before any OwnerSessionCache is built: as root its uid check would unlink the
@@ -1349,6 +1367,7 @@ export async function runCli(
           transport: overrides.transport,
           examSaveTransport: overrides.examSaveTransport,
           examAssignTransport: overrides.examAssignTransport,
+          poolSaveRunner: overrides.poolSaveRunner,
           saveLedgerFence: overrides.examSaveLedgerFence,
           assignLedgerFence: overrides.examAssignLedgerFence,
           expectedWireHashes: overrides.expectedExamWireHashes,
@@ -2475,6 +2494,31 @@ export async function runCli(
               ? data.result.reasonCode
               : null;
           return finishWrite('exam save', data as unknown as Record<string, unknown>, uncertainReason);
+        }
+
+        if (sub === 'pool-save') {
+          const parsed = parseFlagsStrict(subRest, {
+            booleans: new Set(['dry-run']),
+            values: new Set(['draft', 'blueprint', 'title1', 'title2', 'keyword-title', 'plan', 'plan-out', 'dispatch-out', 'approve']),
+          });
+          format = resolveOutputFormat(parsed.flags);
+          assertMaxPositionals(parsed.positionals, 0, 'exam pool-save');
+          const data = await runExamPoolSave(buildExamRuntime(), {
+            draftPath: strFlag(parsed.flags, 'draft') ?? strFlag(parsed.flags, 'blueprint') ?? '',
+            title1: strFlag(parsed.flags, 'title1'),
+            title2: strFlag(parsed.flags, 'title2') ?? '',
+            keywordTitle: strFlag(parsed.flags, 'keyword-title'),
+            planPath: strFlag(parsed.flags, 'plan'),
+            planOutPath: strFlag(parsed.flags, 'plan-out'),
+            dispatchOutPath: strFlag(parsed.flags, 'dispatch-out'),
+            dryRun: boolFlag(parsed.flags, 'dry-run'),
+            approve: strFlag(parsed.flags, 'approve'),
+          });
+          const uncertainReason =
+            !data.dryRun && data.result && data.result.effectStatus === 'uncertain'
+              ? (data.result.reasonCode ?? 'reusable_pool_save_uncertain')
+              : null;
+          return finishWrite('exam pool-save', data as unknown as Record<string, unknown>, uncertainReason);
         }
 
         if (sub === 'assign') {
