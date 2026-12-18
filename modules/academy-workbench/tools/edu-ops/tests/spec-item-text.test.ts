@@ -122,7 +122,7 @@ describe('edu_ops_item_bank_text', () => {
     });
     const t = await ex.transcribe(new Uint8Array([1]));
     expect(t.stem).toBe('s');
-    expect(seen!.url).toBe('https://aiplatform.googleapis.com/v1/projects/invented-project/locations/global/publishers/google/models/gemini-4-hydrogen:generateContent');
+    expect(seen!.url).toBe('https://aiplatform.googleapis.com/v1/projects/invented-project/locations/global/publishers/google/models/gemini-helium:generateContent');
     expect((seen!.init.headers as Record<string, string>).authorization).toBe('Bearer invented-token');
   });
 
