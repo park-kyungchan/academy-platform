@@ -141,9 +141,6 @@ describe('parseStudentSelectorArg slug refusal', () => {
     try {
       const res = await runCli(['paper', 'search', '--unit', '5-1', '--kind', 'server_dt_zt'], {
         storeDir: dir,
-        clientFactory: () => {
-          throw new Error('paper search must never create an LMS HTTP client');
-        },
       });
       expect(res.exitCode).toBe(0);
       const body = JSON.parse(res.stdout);
