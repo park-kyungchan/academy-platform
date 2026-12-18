@@ -9,6 +9,7 @@ import {
   autoPageTestno,
   autoPath,
   checkMunhangPath,
+  diagnoseSaveMunhang,
   examPageSha256,
   examScopeKey,
   expectedExamPageHash,
@@ -30,6 +31,7 @@ import {
   type ExamItemType,
   type ExamTarget,
   type ExpectedExamWireHashes,
+  type SaveMunhangDiagnostic,
   type StagedPaper,
 } from './examPaperWrite';
 import {GatedWriteRefusal,canonicalJson,sha256Hex} from './gatedWriteLedger';
@@ -118,8 +120,10 @@ const CLASS_FIELD_RE = /class|cls|group/i;
 const OMR_RANK: Readonly<Record<ExamItemType, number>> = {obj: 0, sbj: 1, des: 2};
 
 export interface CandidateExamItem {
-  /** LMS `lecture_key` (1..MAX_EXAM_KEY). */
+  /** LMS `lecture_key` (1..MAX_EXAM_KEY) used for `storage.studyq.net` preview URLs. */
   key: string;
+  /** Optional LMS `outer_lecture_key` (9-digit key staged by `SaveMunhang`; also read from `sourceFields.outer_lecture_key`). */
+  outerLectureKey?: string;
   type: ExamItemType;
   unitName: string;
   patNo?: string;
@@ -148,6 +152,8 @@ export interface ItemCardPreviewRef {
 
 export interface CuratedExamItem {
   key: string;
+  /** Optional LMS `outer_lecture_key` staged by `SaveMunhang` when distinct from `key`. */
+  outerLectureKey?: string;
   type: ExamItemType;
   unitName: string;
   patNo?: string;
@@ -261,6 +267,12 @@ function toCuratedItem(
   pins?: {selectorSha256?: string; helpersSha256?: string},
 ): CuratedExamItem {
   const key = validateItemKey(candidate.key);
+  const rawOuter = candidate.outerLectureKey ?? (
+    candidate.sourceFields?.outer_lecture_key !== undefined && candidate.sourceFields?.outer_lecture_key !== null
+      ? String(candidate.sourceFields.outer_lecture_key)
+      : undefined
+  );
+  const outerLectureKey = rawOuter !== undefined ? validateItemKey(rawOuter) : undefined;
   const type = validateItemType(candidate.type);
   const unitName = typeof candidate.unitName === 'string' && candidate.unitName.trim()
     ? candidate.unitName.trim()
@@ -276,6 +288,7 @@ function toCuratedItem(
 
   return {
     key,
+    ...(outerLectureKey ? {outerLectureKey} : {}),
     type,
     unitName,
     ...(candidate.patNo ? {patNo: candidate.patNo} : {}),
@@ -734,7 +747,7 @@ export function planMonthlyExamSave(
 
   const seen = new Set<string>();
   const items: ExamItem[] = blueprint.items.map(item => {
-    const key = validateItemKey(item.key);
+    const key = validateItemKey(item.outerLectureKey ?? item.key);
     const type = validateItemType(item.type);
     if (seen.has(key)) throw new GatedWriteRefusal('duplicate_item');
     seen.add(key);
@@ -855,6 +868,7 @@ export type SaveMonthlyExamPaperResult =
     readbackVerified: false;
     writesAttempted: number;
     automaticRetryAllowed: false;
+    stageDiagnostic?: SaveMunhangDiagnostic;
   };
 
 /**
@@ -946,6 +960,7 @@ export async function saveMonthlyExamPaper(
   const stagedAnswer = parseSaveMunhang(stagedBody);
   if (stagedAnswer.kind === 'conflict' || stagedAnswer.kind === 'unreadable') {
     const reasonCode = stagedAnswer.kind === 'conflict' ? 'stage_conflict' : 'exam_response_unverified';
+    const stageDiagnostic = stagedAnswer.kind === 'unreadable' ? diagnoseSaveMunhang(stagedBody) : undefined;
     await params.ledgerFence?.markUncertain?.({planSha256: recomputedPlan.planSha256, paperNo: page.testno, reasonCode});
     return {
       status: 'uncertain',
@@ -959,6 +974,7 @@ export async function saveMonthlyExamPaper(
       readbackVerified: false,
       writesAttempted: 2,
       automaticRetryAllowed: false,
+      ...(stageDiagnostic ? {stageDiagnostic} : {}),
     };
   }
   try {

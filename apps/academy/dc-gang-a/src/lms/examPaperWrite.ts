@@ -302,6 +302,27 @@ export function parseCoursePaperNo(body: string): string {
 export const xmlValues = (body: string): Map<string, string> => xmlLeaves(body);
 const xmlOrNull = (body: string): Map<string, string> | null => { try { return xmlValues(body); } catch { return null; } };
 
+export interface SaveMunhangDiagnostic {
+  xmlParsed: boolean;
+  result: string | null;
+  missingFields?: string[];
+  bodyLength: number;
+}
+const SAVE_MUNHANG_NUMERIC_FIELDS = [
+  'start_bunit_no', 'start_munit_no', 'end_bunit_no', 'end_munit_no',
+  'total_cnt', 'total_object', 'total_subject', 'total_descript',
+  'book_no', 'subject_no', 'grade_no',
+] as const;
+/** Sanitized diagnostic for an unreadable `SaveMunhang` response (no raw HTML, no student data, no credentials). */
+export function diagnoseSaveMunhang(body: string): SaveMunhangDiagnostic {
+  const v = xmlOrNull(body);
+  if (!v) return {xmlParsed: false, result: null, bodyLength: body.length};
+  const rawResult = v.get('result');
+  const result = rawResult === undefined ? null : (/^[A-Za-z0-9_.-]{1,40}$/.test(rawResult) ? rawResult : 'non_token');
+  const missingFields = SAVE_MUNHANG_NUMERIC_FIELDS.filter(name => digits(v.get(name)) === null);
+  return {xmlParsed: true, result, ...(missingFields.length > 0 ? {missingFields} : {}), bodyLength: body.length};
+}
+
 export interface StagedPaper {startBunitNo: string; startMunitNo: string; endBunitNo: string; endMunitNo: string; totalCnt: number; totalObject: string; totalSubject: string; totalDescript: string; bookNo: string; subjectNo: string; gradeNo: string}
 /** The answer of step A's `SaveMunhang`: `result_ok` with the staged totals, `result_sqlerr` (`stage_conflict`), anything else unreadable. */
 export function parseSaveMunhang(body: string): {kind: 'ok'; staged: StagedPaper} | {kind: 'conflict'} | {kind: 'unreadable'} {

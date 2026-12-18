@@ -429,4 +429,106 @@ describe('monthlyExamCuration — Strictly Decoupled Save (Steps A+B) vs Assign 
     expect(observedPaths.some(p => p.includes('TestPageRegServlet'))).toBe(false);
     expect(observedPaths.filter(p => p.includes(MONTHLY_EXAM_HANG_PATH)).length).toBe(4); // Main + Validate + Save + Validate
   });
+
+  test('outerLectureKey from candidate or sourceFields is staged to SaveMunhang while previewUrls keep lecture_key', async () => {
+    const bp = createMonthlyExamBlueprint({
+      testName: 'Outer Key Monthly Exam',
+      testgubunNo: 1161,
+      candidates: [
+        {key: '1325940', outerLectureKey: '501325940', type: 'sbj', unitName: 'U1', difficulty: '2', points: 50, sourceFields: {sbj_option: 'Y'}},
+        {key: '1341502', type: 'des', unitName: 'U2', difficulty: '3', points: 50, sourceFields: {des_option: 'Y', outer_lecture_key: 501341502}},
+      ],
+      preserveInputOrder: true,
+    });
+
+    expect(bp.items[0]!.key).toBe('1325940');
+    expect(bp.items[0]!.outerLectureKey).toBe('501325940');
+    expect(bp.items[0]!.previewUrls[0]!.url).toContain('1325940-examcard-');
+    expect(bp.items[1]!.outerLectureKey).toBe('501341502');
+
+    const savePlan = planMonthlyExamSave(bp, {now: BASE_TIME, expectedWireHashes: SYNTHETIC_WIRE_HASHES});
+    expect(savePlan.items).toEqual([
+      {key: '501325940', type: 'sbj'},
+      {key: '501341502', type: 'des'},
+    ]);
+
+    let saveMunhangUrl = '';
+    const transport: MonthlyExamSaveTransport = {
+      async requireFreshAuth() {},
+      async readPaperExamList() {
+        return [{outerLectureKey: 501325940, selType: 'sbj'}, {outerLectureKey: 501341502, selType: 'des'}];
+      },
+      async writeGet(path) {
+        if (path.includes('p_process=Auto')) return SYNTHETIC_CREATION_HTML('880202');
+        if (path.includes('reqCmd=SaveMunhang')) {
+          saveMunhangUrl = path;
+          return stagedXml(2, 0, 1, 1);
+        }
+        throw new Error(`unexpected writeGet ${path}`);
+      },
+      async readRoute(path) {
+        if (path.includes('reqCmd=CheckMunhang')) return '<root><count>2</count></root>';
+        if (path.includes('p_process=AutoModify')) {
+          return `<form name="form1"><input name="p_original_testno" value="880202" /><input name="testname" value="Outer Key Monthly Exam" /></form>`;
+        }
+        throw new Error(`unexpected readRoute ${path}`);
+      },
+      async writeMultipart() {
+        return '<script>alert("UPLOAD_OK");</script>';
+      },
+    };
+
+    const saved = await saveMonthlyExamPaper(transport, {
+      blueprint: bp,
+      plan: savePlan,
+      approvedPlanSha256: savePlan.planSha256,
+      now: BASE_TIME + 1000,
+      expectedWireHashes: SYNTHETIC_WIRE_HASHES,
+    });
+    expect(saved.status).toBe('saved_unassigned');
+    expect(decodeURIComponent(saveMunhangUrl)).toContain('exam_list=501325940|_|2|,|501341502|_|3');
+  });
+
+  test('unreadable SaveMunhang response attaches sanitized stageDiagnostic without raw body', async () => {
+    const bp = createMonthlyExamBlueprint({
+      testName: 'Unreadable Stage Exam',
+      testgubunNo: 1161,
+      candidates: [{key: '1325940', outerLectureKey: '501325940', type: 'sbj', unitName: 'U1', difficulty: '2', points: 100}],
+    });
+    const savePlan = planMonthlyExamSave(bp, {now: BASE_TIME, expectedWireHashes: SYNTHETIC_WIRE_HASHES});
+
+    const transport: MonthlyExamSaveTransport = {
+      async requireFreshAuth() {},
+      async readPaperExamList() { return []; },
+      async writeGet(path) {
+        if (path.includes('p_process=Auto')) return SYNTHETIC_CREATION_HTML('880203');
+        if (path.includes('reqCmd=SaveMunhang')) return '<root><result>result_err</result></root>';
+        throw new Error(`unexpected writeGet ${path}`);
+      },
+      async readRoute() { throw new Error('should not reach readRoute'); },
+      async writeMultipart() { throw new Error('should not reach writeMultipart'); },
+    };
+
+    const res = await saveMonthlyExamPaper(transport, {
+      blueprint: bp,
+      plan: savePlan,
+      approvedPlanSha256: savePlan.planSha256,
+      now: BASE_TIME + 1000,
+      expectedWireHashes: SYNTHETIC_WIRE_HASHES,
+    });
+    expect(res.status).toBe('uncertain');
+    if (res.status !== 'saved_unassigned') {
+      expect(res.reasonCode).toBe('exam_response_unverified');
+      expect(res.stageDiagnostic).toEqual({
+        xmlParsed: true,
+        result: 'result_err',
+        missingFields: [
+          'start_bunit_no', 'start_munit_no', 'end_bunit_no', 'end_munit_no',
+          'total_cnt', 'total_object', 'total_subject', 'total_descript',
+          'book_no', 'subject_no', 'grade_no',
+        ],
+        bodyLength: '<root><result>result_err</result></root>'.length,
+      });
+    }
+  });
 });
