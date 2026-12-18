@@ -157,8 +157,9 @@ describe('monthly_exam_r12_pdf_merge_ordered_sources_section_labels_and_multiply
       [{ testingName: '[강아워크북평가] 3-3 [유형 19] 일차식의 덧셈과 뺄셈의 활용 - 홍길동' }, '가우스플러스 3-3 유형19'],
       [{ testingName: '[강아워크북평가] 2-3 [유형 18] 유리수의 덧셈과 뺄셈의 활용 - 수직선 - 홍길동' }, '가우스플러스 2-3 유형18'],
       // DT/ZT (regular, advanced, range, grand unit)
-      [{ testingName: '[DT/ZT] 2-4-4 (자연수)×(1보다 큰 소수)의 계산 - 박영희' }, 'DT/ZT 2-4-4'],
-      [{ testingName: '[DT/ZT] [발전] 2-4-6 (소수)×(소수)의 계산 - 박영희' }, 'DT/ZT 발전 2-4-6'],
+      [{ testingName: '[DT/ZT] 2-4-4 (자연수)×(1보다 큰 소수)의 계산 - 박영희' }, 'DT/ZT 2-4-4 (자연수)×(1보다 큰'],
+      [{ testingName: '[DT/ZT] [발전] 2-4-6 (소수)×(소수)의 계산 - 박영희' }, 'DT/ZT 발전 2-4-6 (소수)×(소수)'],
+      [{ testingName: '[DT/ZT] 5-1 점, 선, 면 - 박영희' }, 'DT/ZT 5-1 점, 선, 면'],
       [{ testingName: '[DT/ZT] 2-2-3 진분수의 곱셈~2-2-4 여러 가지 분수의 곱셈 - 박영희' }, 'DT/ZT 2-2-3~4'],
       [{ testingName: '[DT/ZT] 2 정수와 유리수 대단원 총괄 - 박영희' }, 'DT/ZT 2단원 총괄'],
       // 단원평가
