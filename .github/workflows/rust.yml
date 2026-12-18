@@ -1,4 +1,4 @@
-name: Rust
+name: CI
 # Budget rule (private repository, the plan's included minutes): a push to a DRAFT pull request does not run the job;
 # the agent's run of `./check` on the host is the evidence for a part. The job runs when the pull request is
 # ready for review, on every push after that, on main, and on demand (`gh workflow run rust.yml --ref <branch>`).
