@@ -170,8 +170,15 @@ export interface ClinicSelection {
  * Clinic candidates: attempts since `since` with at least one wrong item, newest first. Selected: the candidates not yet clinicked;
  * with `range` [min, max] whole sections are taken newest first while the total is under min, never past max (a section is never split).
  */
-export function selectClinics(sections: readonly LessonSection[], since: string, range?: { min: number; max: number }): ClinicSelection {
-  const candidates = sections.filter((s) => s.takenDate >= since && s.wrongOrdinals.length > 0);
+export function selectClinics(
+  sections: readonly LessonSection[],
+  since: string,
+  range?: { min: number; max: number },
+  opts?: { excludeDtClinics?: boolean },
+): ClinicSelection {
+  const candidates = sections.filter(
+    (s) => s.takenDate >= since && s.wrongOrdinals.length > 0 && (!opts?.excludeDtClinics || s.family !== 'dt_zt'),
+  );
   const open = candidates.filter((s) => !s.clinicked);
   let selected: LessonSection[];
   if (!range) selected = open;
@@ -189,7 +196,7 @@ export function selectClinics(sections: readonly LessonSection[], since: string,
   return {
     candidates,
     selected,
-    rule: `${CLINIC_MULTIPLY_X1_RULE} Candidates: attempts since ${since} with wrong items, newest first; clinicked sections are listed but not selected${range ? `; whole sections newest first up to ${range.min}-${range.max} items` : ''}.`,
+    rule: `${CLINIC_MULTIPLY_X1_RULE} Candidates: attempts since ${since} with wrong items${opts?.excludeDtClinics ? ' (excluding DT/ZT)' : ''}, newest first; clinicked sections are listed but not selected${range ? `; whole sections newest first up to ${range.min}-${range.max} items` : ''}.`,
   };
 }
 
@@ -446,6 +453,7 @@ export interface LessonPlanParts {
   range?: { min: number; max: number };
   clinicMode?: 'multiply' | 'divide';
   clinicCount?: number;
+  excludeDtClinics?: boolean;
   dt: DtDiscovery;
   lmsCalls: number;
   /** Reads the cache could not answer in an offline (--cache-only) plan. */
@@ -485,7 +493,7 @@ export function buildLessonPlan(p: LessonPlanParts): LessonPlan {
                 ? s.predictedItems * count
                 : null,
         }));
-  const sel = selectClinics(adjustedSections, p.since, p.range);
+  const sel = selectClinics(adjustedSections, p.since, p.range, { excludeDtClinics: p.excludeDtClinics });
   const clinics: ClinicGateEntry[] = sel.selected.map((s) => ({
     testingNo: s.testingNo,
     paperNo: s.paperNo,
@@ -563,6 +571,7 @@ export interface LessonPlanInput {
   range?: { min: number; max: number };
   clinicMode?: 'multiply' | 'divide';
   clinicCount?: number;
+  excludeDtClinics?: boolean;
   dtMaxReads?: number;
   ledgerPath?: string | null;
   reprintRoot?: string | null;
@@ -670,6 +679,7 @@ export async function runLessonPlan(rt: ReaderRuntime, input: LessonPlanInput, r
     sections,
     since: input.since ?? addDays(date, -DEFAULT_CLINIC_WINDOW_DAYS),
     range: input.range,
+    excludeDtClinics: input.excludeDtClinics,
     clinicMode: input.clinicMode,
     clinicCount: input.clinicCount,
     dt,
@@ -1102,7 +1112,18 @@ export async function renderLessonOutputs(stage: LessonStage, opts: RenderOption
     if (!schoolKey || !teacherKey) refuse('invalid_input', 'invalid_arguments', ['school-key', 'teacher-key'], 'Configure EDU_OPS_COLLEGE_KEY / EDU_OPS_TEACHER_KEY (or the owner identity) for paper rendering.');
     for (const d of stage.dtSources) {
       const header = rec(d.record.header);
-      const item = paperPrintItem({ ...header, exam_list: arr(d.record.examList) }, d.printCase, schoolKey);
+      const isAnswer = d.printCase === 'answer_paper';
+      const normalizedHeader: Record<string, unknown> = {
+        ...header,
+        add_answer: header.add_answer ?? (isAnswer ? 1 : 0),
+        add_explain: header.add_explain ?? (isAnswer ? 1 : 0),
+        add_code: header.add_code ?? 1,
+        add_difficulty: header.add_difficulty ?? 1,
+        add_pat: header.add_pat ?? 1,
+        exam_dispose_type: header.exam_dispose_type ?? (isAnswer ? 'line' : 'd4'),
+        exam_spacer: header.exam_spacer ?? 5,
+      };
+      const item = paperPrintItem({ ...normalizedHeader, exam_list: arr(d.record.examList) }, d.printCase, schoolKey);
       const variant = d.printCase === 'answer_paper' ? 'answer' : 'student';
       const path = join(outDir, `dt-${(d.paperCode ?? d.paperNo).replace(/^#/, '')}-${variant}.pdf`);
       const payloadText = JSON.stringify({ item, principal: { schoolKey, teacherKey }, fromExamList: false });
