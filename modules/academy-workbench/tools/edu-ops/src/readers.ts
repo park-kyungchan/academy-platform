@@ -389,10 +389,20 @@ export interface ResolvedStudent {
   source: 'roster' | 'name_search' | 'explicit_key';
 }
 
+const MEMORY_SLUG_RE = /^[a-z]+(?:-[a-z0-9]+)+$/;
+
 export function parseStudentSelectorArg(raw: string | undefined): StudentSelector {
   if (!raw || !raw.trim()) return {};
   const trimmed = raw.trim();
   if (KEY_DIGITS.test(trimmed)) return { studentKey: trimmed };
+  if (MEMORY_SLUG_RE.test(trimmed)) {
+    refuse(
+      'invalid_input',
+      'student_slug_not_supported',
+      ['student'],
+      `Pass a numeric studentKey or Korean studentName instead of the academy-memory slug "${trimmed}".`,
+    );
+  }
   return { studentName: trimmed };
 }
 
@@ -1599,13 +1609,18 @@ export async function readAssessments(
 
 // ---- 4. paper (show) ---------------------------------------------------------------------------------
 
-const PRINT_CASE_MAP: Readonly<Record<string, '1' | '2' | '3'>> = {
-  '1': '1',
-  '2': '2',
-  '3': '3',
+const LEGACY_PRINT_CASE_NUM: Readonly<Record<string, '1' | '2' | '3'>> = {
   teacher_paper: '1',
   student_paper: '2',
   answer_paper: '3',
+};
+const PRINT_CASE_MAP: Readonly<Record<string, '1' | '2' | '3' | PaperPrintCase>> = {
+  '1': '1',
+  '2': '2',
+  '3': '3',
+  teacher_paper: 'teacher_paper',
+  student_paper: 'student_paper',
+  answer_paper: 'answer_paper',
 };
 
 export interface PaperReadInput extends StudentSelector {
@@ -1659,7 +1674,17 @@ export async function readPaper(
     const hit =
       rt.cache.getEnvelope<Record<string, unknown>>(baseCacheKey) ??
       rt.cache.getEnvelope<Record<string, unknown>>(legacyBaseCacheKey);
-    return hit ? { ...hit.payload, paperCode: encodePaperCode(paperNo!) } : null;
+    if (hit) return { ...hit.payload, paperCode: encodePaperCode(paperNo!) };
+    const legacyNum = LEGACY_PRINT_CASE_NUM[printCase];
+    if (legacyNum) {
+      const numHit =
+        rt.cache.getEnvelope<Record<string, unknown>>(`paper:${paperNo}:${legacyNum}`) ??
+        rt.cache.getEnvelope<Record<string, unknown>>(`paper:${paperNo}:${legacyNum}:`);
+      if (numHit) {
+        return { ...numHit.payload, paperCode: encodePaperCode(paperNo!) };
+      }
+    }
+    return null;
   };
 
   let cachedBase = !rt.fresh ? readCachedBasePaper() : null;

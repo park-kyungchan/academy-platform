@@ -1010,6 +1010,36 @@ export class AcademyReadCache {
     };
   }
 
+  listEnvelopesByPrefix<T = Record<string, unknown>>(
+    prefix: string,
+  ): Array<{ cacheKey: string; payload: T; tier: CacheTier; syncedAtMs: number }> {
+    const rows = this.#db
+      .query(
+        `SELECT cache_key, payload_json, tier, synced_at_ms
+         FROM cache_payload_envelope WHERE cache_key LIKE ?`,
+      )
+      .all(`${prefix}%`) as Array<{
+      cache_key: string;
+      payload_json: string;
+      tier: CacheTier;
+      synced_at_ms: number;
+    }>;
+    const out: Array<{ cacheKey: string; payload: T; tier: CacheTier; syncedAtMs: number }> = [];
+    for (const row of rows) {
+      try {
+        out.push({
+          cacheKey: row.cache_key,
+          payload: JSON.parse(row.payload_json) as T,
+          tier: row.tier,
+          syncedAtMs: row.synced_at_ms,
+        });
+      } catch {
+        // Ignore malformed envelope rows.
+      }
+    }
+    return out;
+  }
+
   putEnvelope(params: {
     cacheKey: string;
     tier: CacheTier;

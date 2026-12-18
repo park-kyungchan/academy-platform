@@ -96,6 +96,7 @@ import type { PaperLabelsResult } from './paper-labels.ts';
 import { readPaperLabels } from './paper-labels-reader.ts';
 import { classifyPaperHeader } from './paper-kind.ts';
 import { computePaperSet } from './paper-set.ts';
+import { isValidPaperSearchKind, searchCachedPapers } from './paper-search.ts';
 import { DEFAULT_WORKER_STORE_DIR, WORKER_FILES_DIR, delegateToIsolatedWorker, shouldDelegateToWorker } from './delegate.ts';
 import {
   DAILYRECORD_LEDGER_ROOT,
@@ -451,6 +452,8 @@ A plain read (no --testing-no, no --items) that leaves rows without items answer
 were not read, not because the LMS lacks them.`,
   paper: `Usage: edu-ops paper [show] [<paperNo|code>] [flags]
        edu-ops paper set <paperNo|code>                       The server set around a paper (same title and sub_title, +-8) and its kind
+       edu-ops paper search [--unit <u>] [--query <q>] [--kind <k>] [--grade <g>] [--limit <n>]
+                                                              Tier-0 offline search across locally cached papers (0 LMS calls)
        edu-ops paper labels --paper-no <n> [--book <name>]   Labels of a book-linked paper (title, sub_title, per-item 소단원 badge),
                                                               cached per paper; section papers of the unit come from the cache
 
@@ -543,7 +546,8 @@ Flags:
   --date <YYYY-MM-DD>    Single date (default: today)
   --dates <d1,d2,...>    Comma-separated dates
   --for-write            Bypass cache and fetch live authoritative record + reportSeq
-  --teacher <teacherKey> Colleague/transfer read scope`,
+  --teacher <teacherKey> Colleague/transfer read scope
+  --out <file>           Write the whole answer to a new 0600 file; stdout carries a short receipt`,
   cism: `Usage: edu-ops cism <get|plan|save|reconcile> [flags]
 
 Subcommands:
@@ -929,6 +933,7 @@ One student's lesson run with two gates (specs/edu-ops/lesson-and-print.md).
     --clinic-items <min>-<max> Take whole sections newest first up to this many predicted items
     --clinic-mode multiply|divide  Clinic generation mode for G1 (default: multiply)
     --clinic-count <n>        Count per clinic (multiply: 1..20 default 1; divide: 1..100 default 10)
+    --no-dt-clinics           Exclude DT/ZT attempts from clinic candidates and G1
     --dt-max-reads <n>        Paper headers read at most for the DT/ZT search (default 16; cache first)
     --out <file>              Write the plan (new 0600 file; as root under /var/lib/academy-read/edu-ops/files/)
   apply --plan <f> --gate G1 --approve <G1 planSha256>
@@ -1660,6 +1665,50 @@ export async function runCli(
         });
       }
 
+      // ---- paper search (Tier-0 offline cache search, 0 LMS calls) ----
+      if (cmd === 'paper' && rest[0] === 'search') {
+        const parsed = parseFlagsStrict(rest.slice(1), {
+          booleans: new Set(),
+          values: new Set(['unit', 'query', 'kind', 'grade', 'limit']),
+        });
+        format = resolveOutputFormat(parsed.flags);
+        assertMaxPositionals(parsed.positionals, 0, 'paper search');
+        const kindRaw = strFlag(parsed.flags, 'kind');
+        if (kindRaw !== undefined && !isValidPaperSearchKind(kindRaw)) {
+          refuse(
+            'invalid_input',
+            'paper_kind_invalid',
+            ['--kind'],
+            'Use all, server_dt_zt, book_linked, server_unit_test, certification, monthly_exam, daily_test, or unclassified.',
+          );
+        }
+        const limit = intFlag(parsed.flags, 'limit');
+        if (limit !== undefined && (limit < 1 || limit > 500)) {
+          refuse('invalid_input', 'limit_invalid', ['--limit'], 'Use --limit 1..500.');
+        }
+        const started = performance.now();
+        const storeDir = strFlag(parsed.flags, 'store-dir') ?? overrides.storeDir ?? env.EDU_OPS_STORE_DIR ?? DEFAULT_STORE_DIR;
+        const cache = new AcademyReadCache({ storeDir, now: overrides.now });
+        try {
+          const data = searchCachedPapers(cache, {
+            unit: strFlag(parsed.flags, 'unit'),
+            query: strFlag(parsed.flags, 'query'),
+            kind: kindRaw,
+            grade: strFlag(parsed.flags, 'grade'),
+            limit,
+          });
+          return finish('paper search', data as unknown as Record<string, unknown>, {
+            tier: 'tier0_immutable',
+            hit: true,
+            source: 'local_cache',
+            lmsCalls: 0,
+            latencyMs: Math.round((performance.now() - started) * 100) / 100,
+          });
+        } finally {
+          cache.close();
+        }
+      }
+
       // ---- paper [show] ----
       if (cmd === 'paper') {
         const subRest = rest[0] === 'show' ? rest.slice(1) : rest;
@@ -1896,7 +1945,7 @@ export async function runCli(
         }
         const parsed = parseFlagsStrict(rest.slice(1), {
           booleans: new Set(['for-write']),
-          values: new Set(['date', 'dates', 'teacher', 'student-key', 'student-name']),
+          values: new Set(['date', 'dates', 'teacher', 'student-key', 'student-name', 'out']),
         });
         format = resolveOutputFormat(parsed.flags);
         assertMaxPositionals(parsed.positionals, 1, 'dailyrecord get');
@@ -1914,6 +1963,16 @@ export async function runCli(
           teacherKey: strFlag(parsed.flags, 'teacher'),
           forWrite: boolFlag(parsed.flags, 'for-write'),
         });
+        const drOut = strFlag(parsed.flags, 'out');
+        if (drOut) {
+          const body = JSON.stringify({ ok: true, status: 'ok', schemaVersion: SCHEMA_VERSION, command: 'dailyrecord get', cache: res.cache, data: res.data }, null, 2) + '\n';
+          writeNewFile(drOut, body);
+          return finish(
+            'dailyrecord get',
+            { out: drOut, bytes: Buffer.byteLength(body), totalCount: res.data.totalCount ?? null },
+            res.cache,
+          );
+        }
         return finish('dailyrecord get', res.data, res.cache);
       }
 
@@ -2599,7 +2658,7 @@ export async function runCli(
         };
         if (sub === 'plan') {
           const parsed = parseFlagsStrict(rest.slice(1), {
-            booleans: new Set(),
+            booleans: new Set(['no-dt-clinics']),
             values: new Set(['date', 'since', 'clinic-items', 'clinic-mode', 'clinic-count', 'dt-max-reads', 'out', 'student-key', 'student-name']),
           });
           format = resolveOutputFormat(parsed.flags);
@@ -2636,6 +2695,7 @@ export async function runCli(
             range,
             clinicMode,
             clinicCount,
+            excludeDtClinics: boolFlag(parsed.flags, 'no-dt-clinics'),
             dtMaxReads: intFlag(parsed.flags, 'dt-max-reads'),
             ...('ledgerPath' in lessonOpts ? { ledgerPath: lessonOpts.ledgerPath } : {}),
             ...('reprintRoot' in lessonOpts ? { reprintRoot: lessonOpts.reprintRoot } : {}),
@@ -2858,7 +2918,7 @@ export async function runCli(
           repeatable: new Set(['file']),
         });
         format = resolveOutputFormat(parsed.flags);
-        assertMaxPositionals(parsed.positionals, 0, `print ${sub ?? ''}`.trim());
+        if (sub !== 'plan') assertMaxPositionals(parsed.positionals, 0, `print ${sub ?? ''}`.trim());
         // The print queue is the host's (root's) store, never the academy_read SQLite file.
         const printStore = strFlag(parsed.flags, 'store-dir') ?? overrides.storeDir ?? env.EDU_OPS_STORE_DIR ?? DEFAULT_STORE_DIR;
         const cfg = () =>
@@ -2878,7 +2938,8 @@ export async function runCli(
           ...(overrides.now ? { now: overrides.now } : {}),
         };
         if (sub === 'plan') {
-          const files = Array.isArray(parsed.flags.file) ? (parsed.flags.file as string[]) : [];
+          const flagFiles = Array.isArray(parsed.flags.file) ? (parsed.flags.file as string[]) : [];
+          const files = [...flagFiles, ...parsed.positionals];
           const config = cfg();
           let transport = deps.transport;
           if (!transport && config.pc && !deps.skipPrinterState) transport = createPcIppTransport(config);
